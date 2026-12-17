@@ -2168,123 +2168,15 @@ std::optional<exprt> python_convertert::try_method_call(
           // PLR 6.3.4: bind the arguments as a call of the function by its
           // name does (keyword-only defaults, *args, **kwargs, a tagged
           // argument for an unannotated parameter): one implementation for
-          // both forms. convert_user_call resolves the name in the
-          // enclosing function scopes first; a nested def of that name
-          // keeps the binding below.
-          bool nested = false;
-          for(const std::string &scope : enclosing_functions)
-            nested =
-              nested || symbol_table.lookup(irep_idt{
-                          "python::" + scope + "::" + method_name}) != nullptr;
-          if(!current_function.empty())
-            nested =
-              nested ||
-              symbol_table.lookup(irep_idt{
-                "python::" + current_function + "::" + method_name}) != nullptr;
-          if(!nested)
+          // both forms (convert_user_call looks the name up at module scope
+          // only, as named through its module)
           {
+            const jsont *saved_mac = module_attribute_call;
             module_attribute_call = &expr;
             exprt r = convert_user_call(expr, method_name, args);
-            module_attribute_call = nullptr;
+            module_attribute_call = saved_mac;
             return r;
           }
-          const code_typet &ft = to_code_type(sym->type);
-          const std::size_t nparams = ft.parameters().size();
-          exprt::operandst arguments;
-          if(args.is_array())
-          {
-            for(const auto &arg : as_array(args))
-              arguments.push_back(convert_expression(arg));
-          }
-          // Keyword arguments: match each `name=value` to the imported
-          // function's parameter base name (mirrors the local-call path).
-          // Without this, kwargs to imported functions were dropped -- the body
-          // saw the parameter as nondet/default (e.g. `mod.foo(a=5)` returned a
-          // wrong value) and the annotation check never ran.
-          const jsont &kws = json_member(expr, "keywords");
-          if(kws.is_array() && !as_array(kws).empty())
-          {
-            if(arguments.size() < nparams)
-              arguments.resize(nparams, nil_exprt{});
-            auto pname = [&](std::size_t i) -> std::string {
-              std::string bn = id2string(ft.parameters()[i].get_base_name());
-              if(!bn.empty())
-                return bn;
-              std::string pid =
-                id2string(ft.parameters()[i].get_identifier());
-              auto pos = pid.rfind("::");
-              return pos == std::string::npos ? pid : pid.substr(pos + 2);
-            };
-            for(const auto &kw : as_array(kws))
-            {
-              const jsont &an = json_member(kw, "arg");
-              if(an.is_null()) // **kwargs spread — not handled here
-                continue;
-              const std::string kw_name = json_string(an);
-              exprt kw_val = convert_expression(json_member(kw, "value"));
-              for(std::size_t i = 0; i < nparams; i++)
-                if(pname(i) == kw_name)
-                {
-                  arguments[i] = kw_val;
-                  break;
-                }
-            }
-          }
-          // Fill any not-supplied parameter (trailing, or a nil slot left by a
-          // positional+keyword mix) with its default value; anything still
-          // unsupplied becomes a sound nondet of the parameter type (the body
-          // would otherwise read an invalid nil operand).
-          for(std::size_t i = 0; i < nparams; i++)
-          {
-            if(i < arguments.size() && !arguments[i].is_nil())
-              continue;
-            auto def_it = default_values.find({method_name, i});
-            if(i >= arguments.size())
-              arguments.resize(i + 1, nil_exprt{});
-            if(def_it != default_values.end())
-              arguments[i] = def_it->second;
-          }
-          for(std::size_t i = 0; i < arguments.size() && i < nparams; i++)
-          {
-            if(arguments[i].is_nil())
-              arguments[i] = side_effect_expr_nondett{
-                ft.parameters()[i].type(), get_location(expr)};
-          }
-          for(std::size_t i = 0; i < arguments.size() && i < nparams; i++)
-          {
-            // PLR §3.1 (--python-check-annotations): flag an argument whose
-            // type is incompatible with the imported function's declared
-            // parameter type. Mirrors the local-call path
-            // (python_converter_call_user.cpp); without it a cross-module call
-            // `mod.foo(5)` with `foo(a: str)` was silently coerced.
-            const typet &pt = ft.parameters()[i].type();
-            const bool vararg_collect =
-              is_python_list_type(pt) &&
-              !is_python_list_type(arguments[i].type());
-            if(
-              python_check_annotations && !vararg_collect &&
-              annotation_types_incompatible(pt, arguments[i].type()))
-            {
-              add_check(
-                false_exprt{},
-                "annotation-mismatch",
-                "argument " + std::to_string(i) +
-                  "'s type does not match declared parameter type of '" +
-                  method_name + "'",
-                get_location(expr));
-            }
-            if(arguments[i].type() != pt)
-              arguments[i] = is_python_value_type(pt) &&
-                                 is_python_list_type(arguments[i].type())
-                               ? wrap_argument(arguments[i])
-                               : safe_typecast(arguments[i], pt);
-          }
-          side_effect_expr_function_callt call{
-            sym->symbol_expr(),
-            std::move(arguments),
-            ft.return_type(),
-            get_location(expr)};
-          return std::move(call);
         }
         // PLR stdlib: math module functions — the attribute-style
         // math.X(...) form has its own inline handler below. The

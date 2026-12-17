@@ -1,0 +1,17 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 6.3.4: `mod.f(...)` is the module's f even where a function nested
+in the caller has the name f. convert_user_call looks a callee named
+through its module (or a method through its receiver) up at module scope
+only, so the call goes through the one binding (keyword-only defaults
+included); try_method_call's own binding for this case is removed. The
+call `f(0)` of the nested f raised NameError: the import-scoping check
+(a module's function the main module did not import) took the nested
+function for the module's (spurious at 43e67a737c5).

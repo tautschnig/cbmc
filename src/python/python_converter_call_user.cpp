@@ -525,12 +525,17 @@ exprt python_convertert::convert_user_call(
   };
   irep_idt symbol_id;
   const symbolt *sym = nullptr;
-  if(!current_function.empty())
+  // a function named through its module (`mod.f`) or a method through
+  // its receiver: the name is not resolved in the caller's scopes (a
+  // function nested in the caller may have the same name)
+  const bool qualified_callee =
+    module_attribute_call == &expr || explicit_receiver_call == &expr;
+  if(!current_function.empty() && !qualified_callee)
   {
     if((sym = try_function_scope(current_function)) != nullptr)
       symbol_id = irep_idt{"python::" + current_function + "::" + func_name};
   }
-  if(sym == nullptr)
+  if(sym == nullptr && !qualified_callee)
   {
     for(auto it = enclosing_functions.rbegin();
         sym == nullptr && it != enclosing_functions.rend();
@@ -803,7 +808,9 @@ exprt python_convertert::convert_user_call(
     (current_function.empty() || main_module_defs.count(current_function) > 0))
   {
     const std::string bn = id2string(sym->base_name);
+    // (a function nested in the caller's scopes is the caller's own name)
     if(
+      id2string(sym->name) == "python::" + bn &&
       imported_module_defs.count(bn) > 0 &&
       explicitly_imported_names.count(bn) == 0 &&
       main_module_defs.count(bn) == 0)
