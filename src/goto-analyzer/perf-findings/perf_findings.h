@@ -83,7 +83,8 @@ class optionst;
   "(perf-summaries-meta):(perf-interface-out):(perf-callee-report):" \
   "(perf-critical-sections)(perf-critical-sections-only)" \
   "(perf-critical-sections-no-bounds)" \
-  "(perf-loop-callees):(perf-client-loops):"
+  "(perf-loop-callees):(perf-client-loops):" \
+  "(perf-memory-probe):"
 
 #define HELP_PERF_FINDINGS \
   " {y--perf-findings} \t report loops whose result could be computed with" \
@@ -189,7 +190,12 @@ class optionst;
   " separated by commas); short regions of global locks on paths from" \
   " such functions rank by the number of clients, and regions on" \
   " per-object paths (from functions that free, unref, destroy or delete" \
-  " an object) count the clients of those functions once more\n"
+  " an object) count the clients of those functions once more\n" \
+  " {y--perf-memory-probe} {ufile} \t only write the candidates of the" \
+  " memory-inefficiency probe (perf_memory_probe.h: string" \
+  " representations, struct padding, small allocations, retention," \
+  " duplication) to {ufile} as JSON lines ({y-} for the standard" \
+  " output); no other detector runs\n"
 // clang-format on
 
 /// Set the options of perf_findings from \p cmdline (OPT_PERF_FINDINGS).

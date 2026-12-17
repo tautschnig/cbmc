@@ -1,0 +1,24 @@
+CORE
+main.c
+--perf-findings --perf-memory-probe -
+^EXIT=0$
+^SIGNAL=0$
+^\{"align":8,.*"best":16,"chunk":32,"chunkBest":32,"class":"L","file":"main.c","holes":\[\{"bytes":7,"offset":1\},\{"bytes":4,"offset":20\}\],"line":"\d+","padding":11,"size":24,"tag":"padded"\}$
+^\{"allocator":"checked_alloc","at":"main.c:\d+","chunk":32,"class":"G","evidence":"loop","function":"main","size":8,"waste":24,
+^\{.*"class":"R",.*"formatted":\{"ipv4":1\},"key":"connection.peer",.*"parsed":\{"inet_pton":1\},.*"sub":"roundtrip","tag":"connection","type":"char\[46\]"\}$
+^\{.*"class":"R",.*"formatted":\{"ipv4":1\},"key":"record.source",.*"sub":"roundtrip","tag":"record","type":"char\*"\}$
+^\{.*"class":"R",.*"key":"connection.state",.*"literals":\["closed","new"\],.*"sub":"string-enum",
+^\{.*"class":"RT","container":"global:connections",.*"style":"linked-list","sub":"strict",
+^\{.*"class":"RT","container":"global:seen",.*"style":"glib-hash","sub":"strict",
+^\{.*"callee":"strdup","class":"D","destination":"global:names","evidence":"loop","function":"main","source":"literal",.*"sub":"constant",
+^\{"allocations":5,"class":"summary",.*"formatHelpers":1,"library":false,"wrappers":1\}$
+--
+^warning: ignoring
+--
+The memory-inefficiency probe (--perf-memory-probe) prints one JSON line per
+candidate: struct padding (L), small allocations per item (G), integer and
+address values kept as text and string enums (R), insertions without removal
+into containers hung off globals (RT), and copies of literals (D), with the
+evidence that they happen per item (a loop around the site or a caller's
+call). The helper ip_text returns a formatted static buffer, and
+checked_alloc is an allocation wrapper, both found by the fixpoint.

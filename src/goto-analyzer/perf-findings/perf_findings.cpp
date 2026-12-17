@@ -55,6 +55,7 @@ Author: Michael Tautschnig
 #include "perf_jvm.h"
 #include "perf_library.h"
 #include "perf_library_ops.h"
+#include "perf_memory_probe.h"
 #include "perf_output.h"
 #include "perf_rust.h"
 #include "perf_small_io.h"
@@ -491,6 +492,11 @@ void perf_findings_options(const cmdlinet &cmdline, optionst &options)
       options.set_option(
         "perf-client-loops", cmdline.get_value("perf-client-loops"));
     }
+    if(cmdline.isset("perf-memory-probe"))
+    {
+      options.set_option(
+        "perf-memory-probe", cmdline.get_value("perf-memory-probe"));
+    }
   }
   else if(cmdline.isset("sarif"))
   {
@@ -517,6 +523,12 @@ void perf_findings_options(const cmdlinet &cmdline, optionst &options)
     throw invalid_command_line_argument_exceptiont(
       "the critical-section census is only supported with --perf-findings",
       "--perf-critical-sections");
+  }
+  else if(cmdline.isset("perf-memory-probe"))
+  {
+    throw invalid_command_line_argument_exceptiont(
+      "the memory probe is only supported with --perf-findings",
+      "--perf-memory-probe");
   }
   else
   {
@@ -725,6 +737,40 @@ int perf_findings(
 
   perf_function_pointerst function_pointers;
   function_pointers.collect(goto_model);
+
+  // the memory-inefficiency probe runs alone
+  if(options.is_set("perf-memory-probe"))
+  {
+    std::optional<std::set<irep_idt>> exported;
+    const auto files = options.get_list_option("perf-input-files");
+    if(files.size() == 1 && !options.get_bool_option("perf-no-visibility"))
+    {
+      if(const auto e = perf_read_exported_functions(files.front()))
+        exported = e->functions;
+    }
+    const std::string file = options.get_option("perf-memory-probe");
+    if(file == "-")
+    {
+      perf_memory_probe(
+        goto_model, ns, function_pointers, exported, std::cout, log);
+    }
+    else
+    {
+      std::ofstream out{file};
+      perf_memory_probe(goto_model, ns, function_pointers, exported, out, log);
+      if(!out)
+      {
+        log.error() << "failed to write '" << file << "'" << messaget::eom;
+        return CPROVER_EXIT_INTERNAL_ERROR;
+      }
+    }
+    const auto end = std::chrono::steady_clock::now();
+    statistics.seconds = std::chrono::duration<double>(end - start).count();
+    statistics.detectors_seconds = statistics.seconds;
+    statistics.peak_rss_kb_end = peak_rss_kb();
+    return perf_write_reports(
+      findings, dropped, std::move(statistics), options, log);
+  }
 
   // P1 (perf_address_space.h), X1 (perf_library_ops.h) and S1
   // (perf_small_io.h): with detector-only options, the loop detectors do not
