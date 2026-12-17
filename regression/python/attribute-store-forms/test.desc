@@ -1,0 +1,14 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 7.2.1, 8.3: an attribute stored on an instance outside its class
+(through a tuple target, a for target, setattr) is a field of its
+class's layout. The pre-pass recorded only Assign and AnnAssign targets
+of the attribute itself: these stores were lost (spurious failures at
+43e67a737c5). attribute_stores_of lists the store forms once.

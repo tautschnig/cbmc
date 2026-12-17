@@ -306,7 +306,9 @@ exprt python_convertert::convert_bin_op(const jsont &expr)
       left = lsym;
     }
   }
+  const std::size_t before_right = pending_checks.size();
   exprt right = convert_expression(json_member(expr, "right"));
+  keep_earlier_operands({&left}, before_right);
   bind_nondet(right);
   // Instances held by reference dispatch their arithmetic dunders on the
   // objects they point to (see the compare analogue in convert_compare).
@@ -3103,6 +3105,9 @@ exprt python_convertert::convert_bool_op(const jsont &expr)
         checks_before,
         op == "And" ? left_truthy : exprt{not_exprt{left_truthy}});
     }
+    // PLR 6.16: the left operand's value is the one before the right is
+    // evaluated
+    keep_earlier_operands({&result}, checks_before);
     // Each successive AND-operand can also enrich the bounds
     // for the operands that follow. (e.g. `len(L) >= 3 and
     // len(M) >= 2 and L[2] == M[1]`.)

@@ -1026,7 +1026,13 @@ exprt python_convertert::convert_user_call(
           }
         }
       }
+      // PLR 6.16: the arguments are evaluated left to right
+      const std::size_t before_arg = pending_checks.size();
       arguments.push_back(convert_expression(arg));
+      std::vector<exprt *> earlier;
+      for(std::size_t ai = 0; ai + 1 < arguments.size(); ++ai)
+        earlier.push_back(&arguments[ai]);
+      keep_earlier_operands(earlier, before_arg);
     }
   }
 

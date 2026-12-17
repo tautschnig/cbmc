@@ -102,7 +102,16 @@ codet python_convertert::convert_statement(const jsont &stmt)
   // statement that had one.
   const std::size_t saved_events = unknown_variable_events;
   unknown_variable_events = 0;
+  // A statement converted inside another statement's conversion (a
+  // desugaring, an inlined body, a branch): its own checks go into its own
+  // code (convert_statement_body); the enclosing statement's pending ones
+  // stay pending (they were dropped: convert_statement_body clears them).
+  std::vector<codet> enclosing_checks;
+  enclosing_checks.swap(pending_checks);
   codet result = convert_statement_inner(stmt);
+  for(auto &c : pending_checks)
+    enclosing_checks.push_back(std::move(c));
+  pending_checks.swap(enclosing_checks);
   const std::size_t own_events = unknown_variable_events;
   unknown_variable_events = saved_events;
   if(own_events == 0)

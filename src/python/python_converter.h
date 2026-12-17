@@ -3280,11 +3280,30 @@ private:
   /// address is not taken; a generator's locals outlive its call and are
   /// not declared. Runs once every body is converted.
   void declare_function_locals();
+  /// PLR 6.16: the operands of an expression are evaluated left to right.
+  /// A call (or another lowering with effects) nested in a later operand
+  /// is evaluated into pending_checks from \p from on, while an earlier
+  /// operand that is a plain read is evaluated where the expression is:
+  /// after it. Each operand in \p earlier whose value those statements may
+  /// change (it reads a symbol they assign, a global or the heap while
+  /// they call a function or store through a pointer, or it has a side
+  /// effect of its own) is read into a temporary before them.
+  void
+  keep_earlier_operands(const std::vector<exprt *> &earlier, std::size_t from);
   /// PLR 4.2.2: the local names of the function or method \p funcdef
   /// (current_function_locals) and those whose binding is tracked by an
   /// is-bound flag (current_function_bit_locals: bound by a plain Assign
   /// only).
   void analyse_function_locals(const jsont &funcdef);
+  /// PLR 7.2, 7.2.1, 8.3, 8.5: the attribute stores `obj.attr` the
+  /// statement \p stmt makes itself (not its nested statements): its
+  /// targets (an Assign's, through tuple, list and starred targets; an
+  /// AnnAssign's; an AugAssign's; a for loop's; a with item's) and a
+  /// `setattr(obj, "attr", v)` statement. \p store gets the node of obj and
+  /// attr.
+  void attribute_stores_of(
+    const jsont &stmt,
+    const std::function<void(const jsont &, const std::string &)> &store) const;
   /// The is-bound flags of current_function_bit_locals, false at the entry
   /// of \p body.
   void initialise_bound_flags(code_blockt &body);

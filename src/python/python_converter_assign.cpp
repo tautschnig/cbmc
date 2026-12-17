@@ -3262,6 +3262,13 @@ codet python_convertert::convert_assign(const jsont &stmt)
         }
         symbol_exprt rhs_snapshot =
           symbol_table.lookup_ref(tmpid).symbol_expr();
+        // the statements that evaluate the right side come first (the
+        // target stores below emit the pending ones where they are: a
+        // call's result or an operand's value would be read before it
+        // was computed)
+        for(auto &c : pending_checks)
+          block.add(std::move(c));
+        pending_checks.clear();
         block.add(code_frontend_assignt{rhs_snapshot, rhs});
         exprt src = rhs_snapshot;
         std::size_t idx = 0;
@@ -3395,7 +3402,8 @@ codet python_convertert::convert_assign(const jsont &stmt)
             tgt.push_back(elt);
             an["targets"] = tgt;
             an["value"] = name_node;
-            block.add(convert_assign(assign_node));
+            // (a statement of its own: its checks before its store)
+            block.add(convert_statement(assign_node));
           }
           else
           {
@@ -4430,6 +4438,11 @@ codet python_convertert::convert_assign(const jsont &stmt)
               rt.id() == ID_integer || is_python_string_type(rt);
             if(scalar_rhs && is_python_value_type(data_type.element_type()))
               typed_rhs = coerce_element(typed_rhs, data_type.element_type());
+            // a tagged value into a typed slot: by its tag (a value of
+            // another type there is a model bound; a raw cast read its bits)
+            else if(is_python_value_type(rt))
+              typed_rhs =
+                coerce_to_typed_slot(typed_rhs, data_type.element_type());
             else
               typed_rhs = typecast_exprt{typed_rhs, data_type.element_type()};
           }

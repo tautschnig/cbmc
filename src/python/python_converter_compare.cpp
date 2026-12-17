@@ -639,7 +639,13 @@ exprt python_convertert::convert_compare(const jsont &expr)
       right = (*range_bounds_of_comparator)[1];
     }
     else
+    {
+      const std::size_t before_right = pending_checks.size();
       right = convert_expression(*comp_it);
+      // PLR 6.16: the left operand (and the comparisons of the chain so
+      // far) are evaluated before the right
+      keep_earlier_operands({&current_left, &result}, before_right);
+    }
 
     if(current_left.is_nil() || right.is_nil())
       return nil_exprt{};

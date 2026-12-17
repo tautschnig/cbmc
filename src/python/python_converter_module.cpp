@@ -1851,29 +1851,16 @@ bool python_convertert::convert()
           return;
         for(const auto &s : as_array(b))
         {
-          auto record_target = [&](const jsont &target)
-          {
-            if(!is_node_type(target, "Attribute"))
-              return;
-            const jsont &tv = json_member(target, "value");
-            if(!is_node_type(tv, "Name"))
-              return;
-            std::string base = json_string(json_member(tv, "id"));
-            auto it = param_to_class.find(base);
-            if(it == param_to_class.end())
-              return;
-            std::string attr = json_string(json_member(target, "attr"));
-            dynamic_class_attrs[it->second].insert(attr);
-          };
-          if(is_node_type(s, "Assign"))
-          {
-            const jsont &targets = json_member(s, "targets");
-            if(targets.is_array())
-              for(const auto &t : as_array(targets))
-                record_target(t);
-          }
-          else if(is_node_type(s, "AnnAssign"))
-            record_target(json_member(s, "target"));
+          attribute_stores_of(
+            s,
+            [&](const jsont &tv, const std::string &attr)
+            {
+              if(!is_node_type(tv, "Name"))
+                return;
+              auto it = param_to_class.find(json_string(json_member(tv, "id")));
+              if(it != param_to_class.end())
+                dynamic_class_attrs[it->second].insert(attr);
+            });
           // Recurse into nested control-flow blocks.
           if(
             is_node_type(s, "If") || is_node_type(s, "While") ||
@@ -2004,11 +1991,8 @@ bool python_convertert::convert()
     {
       if(!b.is_array())
         return;
-      auto record = [&](const jsont &target)
+      auto record = [&](const jsont &tv, const std::string &attr)
       {
-        if(!is_node_type(target, "Attribute"))
-          return;
-        const jsont &tv = json_member(target, "value");
         if(!is_node_type(tv, "Name"))
           return;
         const std::string base = json_string(json_member(tv, "id"));
@@ -2017,7 +2001,6 @@ bool python_convertert::convert()
         auto vit = var_classes.find(base);
         if(vit == var_classes.end())
           return;
-        const std::string attr = json_string(json_member(target, "attr"));
         for(const std::string &cn : vit->second)
         {
           auto mit = class_method_names.find(cn);
@@ -2035,15 +2018,7 @@ bool python_convertert::convert()
       };
       for(const auto &s : as_array(b))
       {
-        if(is_node_type(s, "Assign"))
-        {
-          const jsont &tgts = json_member(s, "targets");
-          if(tgts.is_array())
-            for(const auto &t : as_array(tgts))
-              record(t);
-        }
-        else if(is_node_type(s, "AnnAssign"))
-          record(json_member(s, "target"));
+        attribute_stores_of(s, record);
         for(const char *k : {"body", "orelse", "finalbody"})
         {
           const jsont &sub = json_member(s, k);

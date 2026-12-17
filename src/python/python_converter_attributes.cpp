@@ -609,3 +609,78 @@ void python_convertert::collect_presence_tracked_attrs(const jsont &body)
         presence_tracked_attrs.insert(f);
   }
 }
+
+void python_convertert::attribute_stores_of(
+  const jsont &stmt,
+  const std::function<void(const jsont &, const std::string &)> &store) const
+{
+  std::function<void(const jsont &)> target = [&](const jsont &t)
+  {
+    if(is_node_type(t, "Attribute"))
+      store(json_member(t, "value"), json_string(json_member(t, "attr")));
+    else if(is_node_type(t, "Tuple") || is_node_type(t, "List"))
+    {
+      const jsont &elts = json_member(t, "elts");
+      if(elts.is_array())
+        for(const auto &e : as_array(elts))
+          target(e);
+    }
+    else if(is_node_type(t, "Starred"))
+      target(json_member(t, "value"));
+  };
+  if(is_node_type(stmt, "Assign"))
+  {
+    const jsont &targets = json_member(stmt, "targets");
+    if(targets.is_array())
+      for(const auto &t : as_array(targets))
+        target(t);
+  }
+  else if(is_node_type(stmt, "AnnAssign") || is_node_type(stmt, "AugAssign"))
+    target(json_member(stmt, "target"));
+  else if(is_node_type(stmt, "For") || is_node_type(stmt, "AsyncFor"))
+    target(json_member(stmt, "target"));
+  else if(is_node_type(stmt, "With") || is_node_type(stmt, "AsyncWith"))
+  {
+    const jsont &items = json_member(stmt, "items");
+    if(items.is_array())
+      for(const auto &it : as_array(items))
+        target(json_member(it, "optional_vars"));
+  }
+  // setattr(obj, "attr", v) anywhere in the statement's own expressions
+  std::function<void(const jsont &)> calls = [&](const jsont &n)
+  {
+    if(n.is_array())
+    {
+      for(const auto &e : as_array(n))
+        calls(e);
+      return;
+    }
+    if(!n.is_object())
+      return;
+    if(
+      is_node_type(n, "Lambda") || is_node_type(n, "FunctionDef") ||
+      is_node_type(n, "AsyncFunctionDef") || is_node_type(n, "ClassDef"))
+      return;
+    const jsont &f = json_member(n, "func");
+    const jsont &a = json_member(n, "args");
+    if(
+      is_node_type(n, "Call") && is_node_type(f, "Name") &&
+      json_string(json_member(f, "id")) == "setattr" && a.is_array() &&
+      as_array(a).size() == 3)
+    {
+      auto it = as_array(a).begin();
+      const jsont &obj = *it;
+      const jsont &name = *++it;
+      if(
+        is_node_type(name, "Constant") &&
+        json_member(name, "value").is_string())
+        store(obj, json_string(json_member(name, "value")));
+    }
+    for(const auto &kv : to_json_object(n))
+      if(
+        kv.first != "body" && kv.first != "orelse" && kv.first != "finalbody" &&
+        kv.first != "handlers")
+        calls(kv.second);
+  };
+  calls(stmt);
+}

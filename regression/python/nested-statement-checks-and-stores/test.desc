@@ -1,0 +1,20 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+A statement converted inside another's conversion (setattr's desugared
+store, an inlined super().__init__, a tuple target's store) cleared the
+enclosing statement's pending statements: g()'s call before them was
+dropped (`len(log) == 0` held). convert_statement keeps them now, and a
+desugared store's checks are its own. A tagged value stored into a typed
+list slot was a raw cast of its bits (`xs[0] = vs[0]` gave any value);
+it is read by its tag. setattr in an expression, and tuple and for
+targets, add the attribute to the class's layout (attribute_stores_of,
+one list of the store forms for the pre-passes). At 43e67a737c5 the
+negation of line 31 verified (a false proof: the call before an inlined
+super().__init__ was dropped); lines 29, 34 and 37 failed (spurious).

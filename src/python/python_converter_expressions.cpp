@@ -3129,7 +3129,15 @@ exprt python_convertert::convert_tuple(const jsont &expr)
   std::vector<typet> element_types;
   for(const auto &elt : as_array(elts))
   {
+    // PLR 6.16: the elements are evaluated left to right
+    const std::size_t before_elt = pending_checks.size();
     exprt e = convert_expression(elt);
+    {
+      std::vector<exprt *> earlier;
+      for(auto &x : elements)
+        earlier.push_back(&x);
+      keep_earlier_operands(earlier, before_elt);
+    }
     if(e.is_nil())
       return nil_exprt{};
     // PLR 3.1: a tuple holds references. A list held by pointer at every
@@ -3236,7 +3244,15 @@ exprt python_convertert::convert_list(const jsont &expr)
       }
     }
 
+    // PLR 6.16: the elements are evaluated left to right
+    const std::size_t before_elt = pending_checks.size();
     exprt e = convert_expression(elt);
+    {
+      std::vector<exprt *> earlier;
+      for(auto &x : elements)
+        earlier.push_back(&x);
+      keep_earlier_operands(earlier, before_elt);
+    }
     if(e.is_nil())
       return nil_exprt{};
     // SPIKE (--python-ref-mutables): a mutable list element (a nested list
