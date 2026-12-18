@@ -1086,6 +1086,11 @@ void perf_gatingt::gate(
     gate.work = "a kept copy whose size grows with the iterations";
     small_or_unknown(trips);
     break;
+  case perf_workt::kindt::MEMORY:
+    gate.saving = "n items x the bytes per item in the cost";
+    gate.work = "one item stored";
+    small_or_unknown(trips);
+    break;
   case perf_workt::kindt::TRAVERSAL:
   {
     const perf_quantityt work = work_size(context, loop, finding);

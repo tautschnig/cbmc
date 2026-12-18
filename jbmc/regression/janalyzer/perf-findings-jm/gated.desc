@@ -1,0 +1,23 @@
+CORE
+Memory1
+--no-lazy-methods --perf-findings --perf-jm-only --perf-show-small -cp target/classes
+^EXIT=0$
+^SIGNAL=0$
+^large-saving candidates:$
+^Memory1\.java:31: J-M \[proven\] in Memory1\.boxedKeys
+^  score: 117\.60$
+^findings of unknown size:$
+^Memory1\.java:63: J-M \[proven\] in Memory1\.nested\(
+^  size reason: the saving per value assumes that the inner collections stay small, which the analysis does not see$
+^Memory1\.java:169: J-M \[proven\] in Memory1\.register\(
+^  size reason: the item is stored once per call of an exported method: the items are its calls \(per request\), the repetition is in the callers$
+^small findings \(not reported by default\):$
+^Memory1\.java:182: J-M \[proven\] in Memory1\.three\(java\.lang\.String\): put of a boxed Long key
+^  size reason: at most 3 iterations \(loop bounds\)$
+--
+--
+With the size gating, J-M findings are categorised by the trip count of their
+loop (a loop over a parameter of a public method: large; three iterations:
+small); a site executed once per call of a public method is of unknown size;
+nested collections are of unknown size at most, as their inner sizes are not
+seen. The score is the bytes per item saved times 3 for a large loop.

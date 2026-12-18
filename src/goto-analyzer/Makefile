@@ -39,6 +39,7 @@ SRC = goto_analyzer_languages.cpp \
       perf-findings/perf_output.cpp \
       perf-findings/perf_path.cpp \
       perf-findings/perf_jvm.cpp \
+      perf-findings/perf_jvm_memory.cpp \
       perf-findings/perf_rust.cpp \
       perf-findings/perf_small_io.cpp \
       perf-findings/perf_summary.cpp \

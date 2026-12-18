@@ -1,0 +1,15 @@
+CORE
+Memory1
+--no-lazy-methods --perf-findings --perf-jm-only --perf-no-gating --json - -cp target/classes
+^EXIT=0$
+^SIGNAL=0$
+"class": "J-M"
+"pattern": "linked-list"
+"savingPerItem": 19\.1
+"costModel": "OpenJDK 21, 64-bit, compressed references and class pointers, 8-byte alignment; bytes measured with JOL 0\.17"
+"retained": "the field Memory1\.log"
+"score": 38\.20
+--
+--
+The JSON report carries the bytes per item, the saving, the cost model, the
+retention and the score of each J-M finding in "details".

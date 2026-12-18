@@ -1,0 +1,14 @@
+CORE
+Memory1
+--no-lazy-methods --perf-findings --perf-jm-only --perf-no-gating -cp target/classes
+^EXIT=0$
+^SIGNAL=0$
+^Memory1\.java:31: J-M \[proven\] in Memory1\.boxedKeys
+^Memory1\.java:107: J-M \[proven\] in Memory1\.append
+^Memory1\.java:271: J-M \[proven\] in Records\.items
+--
+^Memory1\.java:\d+: F\d
+in Memory1\.primitive
+--
+--perf-jm-only reports the J-M findings and no other class: the F6 search
+and the J1 bulk operation of the source are not reported.

@@ -1,0 +1,13 @@
+CORE
+Memory1
+--no-lazy-methods --perf-findings --perf-jm-only --perf-j1-only --perf-no-gating -cp target/classes
+^EXIT=0$
+^SIGNAL=0$
+^Memory1\.java:31: J-M \[proven\] in Memory1\.boxedKeys
+^Memory1\.java:304: F6 \[proven\] in Records\.drop\(java\.util\.ArrayList, java\.util\.List\): removeAll
+^  pattern: J1$
+--
+in Records\.search
+--
+The detector-only options combine: --perf-jm-only with --perf-j1-only reports
+the J-M and J1 findings, not the F6 search of the loop detectors.

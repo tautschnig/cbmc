@@ -1,0 +1,2047 @@
+/*******************************************************************\
+
+Module: Performance findings: memory overhead per item in JVM collections
+
+Author: Michael Tautschnig
+
+\*******************************************************************/
+
+/// \file
+/// Performance findings: memory overhead per item in JVM collections (see
+/// perf_jvm_memory.h).
+
+#include "perf_jvm_memory.h"
+
+#include <util/arith_tools.h>
+#include <util/expr_iterator.h>
+#include <util/namespace.h>
+#include <util/pointer_expr.h>
+#include <util/std_expr.h>
+#include <util/symbol_table_base.h>
+
+#include <goto-programs/goto_model.h>
+
+#include <analyses/natural_loops.h>
+
+#include "perf_jvm.h"
+#include "perf_path.h"
+
+#include <algorithm>
+#include <cstring>
+#include <functional>
+#include <iomanip>
+#include <memory>
+#include <optional>
+#include <sstream>
+#include <string>
+
+namespace
+{
+/// The cost model: bytes on OpenJDK 21 (64-bit, compressed references and
+/// class pointers, 8-byte alignment), measured with JOL 0.17's GraphLayout
+/// over one million items (payload objects shared, so that they count once).
+const char *const cost_model =
+  "OpenJDK 21, 64-bit, compressed references and class pointers, 8-byte "
+  "alignment; bytes measured with JOL 0.17";
+
+/// \return \p n rounded up to a multiple of 8 (the object alignment)
+std::size_t align8(std::size_t n)
+{
+  return (n + 7) / 8 * 8;
+}
+
+/// \return the bytes of an object array of \p n elements (16 bytes of
+///   header and length, 4 per reference)
+std::size_t array_bytes(std::size_t n)
+{
+  return align8(16 + 4 * n);
+}
+
+/// \return the bytes of an object with \p n reference or int fields
+std::size_t object_bytes(std::size_t n)
+{
+  return align8(12 + 4 * n);
+}
+
+/// A method of a Java function identifier `java::p.C.m:(I)V`.
+struct jm_methodt
+{
+  std::string class_name;
+  std::string name;
+  /// The parameter part of the descriptor, `(I)`.
+  std::string parameters;
+};
+
+std::optional<jm_methodt> split_method(std::string identifier)
+{
+  const std::string opaque = "perf_jvm::opaque::";
+  if(identifier.compare(0, opaque.size(), opaque) == 0)
+    identifier = identifier.substr(opaque.size());
+  if(identifier.compare(0, 6, "java::") != 0)
+    return {};
+  const std::size_t colon = identifier.find(':', 6);
+  if(colon == std::string::npos)
+    return {};
+  const std::size_t dot = identifier.rfind('.', colon);
+  const std::size_t close = identifier.find(')', colon);
+  if(dot == std::string::npos || dot < 6 || close == std::string::npos)
+    return {};
+  jm_methodt method;
+  method.class_name = identifier.substr(6, dot - 6);
+  method.name = identifier.substr(dot + 1, colon - dot - 1);
+  method.parameters = identifier.substr(colon + 1, close - colon);
+  return method;
+}
+
+/// \return the identifier of the function that \p call calls
+irep_idt callee_of(const goto_programt::instructiont &call)
+{
+  const exprt &function = call.call_function();
+  if(function.id() == ID_symbol)
+    return to_symbol_expr(function).identifier();
+  return function.get(ID_identifier);
+}
+
+/// Strip typecasts and upcasts to a base class (`&p->@java.lang.Object`).
+const exprt &strip(const exprt &expr)
+{
+  const exprt *e = &expr;
+  while(true)
+  {
+    if(e->id() == ID_typecast)
+      e = &to_typecast_expr(*e).op();
+    else if(
+      e->id() == ID_address_of &&
+      to_address_of_expr(*e).object().id() == ID_member &&
+      id2string(
+        to_member_expr(to_address_of_expr(*e).object()).get_component_name())
+          .compare(0, 1, "@") == 0 &&
+      to_member_expr(to_address_of_expr(*e).object()).compound().id() ==
+        ID_dereference)
+    {
+      e = &to_dereference_expr(
+             to_member_expr(to_address_of_expr(*e).object()).compound())
+             .pointer();
+    }
+    else
+      return *e;
+  }
+}
+
+/// \return \p word with an indefinite article ("an ArrayList")
+std::string article(const std::string &word)
+{
+  return (!word.empty() && std::strchr("AEIOUaeiou", word.front()) != nullptr
+            ? "an "
+            : "a ") +
+         word;
+}
+
+/// \return the class (without `java::`) that \p type points to, if any
+std::string pointed_class(const typet &type)
+{
+  if(type.id() != ID_pointer)
+    return {};
+  const typet &base = to_pointer_type(type).base_type();
+  if(base.id() != ID_struct_tag)
+    return {};
+  const std::string tag = id2string(to_struct_tag_type(base).get_identifier());
+  return tag.compare(0, 6, "java::") == 0 ? tag.substr(6) : std::string{};
+}
+
+/// A call of a function of the JVM table (perf_jvm_lower):
+/// `perf_jvm::HashMap.put:(Ljava/lang/Object;Ljava/lang/Object;)`.
+struct table_callt
+{
+  /// The kind of the receiver as the table names it (ArrayList, LinkedList,
+  /// List, ArrayDeque, PriorityQueue, HashSet, HashMap, Collection, ...).
+  std::string kind;
+  std::string method;
+  std::string parameters;
+  perf_rust_operationt operation;
+};
+
+std::optional<table_callt>
+table_call(const goto_programt::instructiont &call, const namespacet &ns)
+{
+  if(!call.is_function_call())
+    return {};
+  const irep_idt callee = callee_of(call);
+  const std::string &name = id2string(callee);
+  const std::string prefix = "perf_jvm::";
+  if(name.compare(0, prefix.size(), prefix) != 0)
+    return {};
+  const auto operation = perf_jvm_operation(callee, ns);
+  if(!operation.has_value())
+    return {};
+  const std::size_t colon = name.find(':', prefix.size());
+  const std::size_t dot = name.rfind('.', colon);
+  if(colon == std::string::npos || dot == std::string::npos)
+    return {};
+  table_callt result;
+  result.kind = name.substr(prefix.size(), dot - prefix.size());
+  const std::size_t assumed = result.kind.find('(');
+  if(assumed != std::string::npos)
+    result.kind = result.kind.substr(0, assumed);
+  result.method = name.substr(dot + 1, colon - dot - 1);
+  result.parameters = name.substr(colon + 1);
+  result.operation = *operation;
+  return result;
+}
+
+/// The collection classes of the JDK whose allocation the rules recognise.
+bool collection_class(const std::string &c)
+{
+  static const std::set<std::string> classes = {
+    "java.util.ArrayList",
+    "java.util.LinkedList",
+    "java.util.Vector",
+    "java.util.ArrayDeque",
+    "java.util.HashSet",
+    "java.util.LinkedHashSet",
+    "java.util.TreeSet",
+    "java.util.HashMap",
+    "java.util.LinkedHashMap",
+    "java.util.TreeMap",
+    "java.util.Hashtable",
+    "java.util.IdentityHashMap",
+    "java.util.concurrent.ConcurrentHashMap",
+    "java.util.concurrent.CopyOnWriteArrayList"};
+  return classes.count(c) != 0;
+}
+
+/// \return the short name of a class (`java.util.HashMap` -> `HashMap`)
+std::string short_name(const std::string &c)
+{
+  const std::size_t dot = c.rfind('.');
+  return dot == std::string::npos ? c : c.substr(dot + 1);
+}
+
+/// The bytes of a collection of class \p c (short name) holding \p k items
+/// (k at most 10), payload not counted: the per-object cost of `new C()`.
+std::size_t collection_bytes(const std::string &c, std::size_t k)
+{
+  // HashMap: 48 bytes, the table of 16 slots (80 bytes) at the first put,
+  // 32 per entry (measured: 48, 160 with 1 entry, 224 with 3)
+  if(c == "HashMap" || c == "IdentityHashMap" || c == "Hashtable")
+    return k == 0 ? 48 : 48 + 80 + 32 * k;
+  if(c == "ConcurrentHashMap")
+    return k == 0 ? 64 : 64 + 80 + 32 * k;
+  // LinkedHashMap: 64 bytes, entries of 40
+  if(c == "LinkedHashMap")
+    return k == 0 ? 64 : 64 + 80 + 40 * k;
+  // HashSet: 16 bytes and a HashMap (measured: 64, 176 with 1 element)
+  if(c == "HashSet")
+    return k == 0 ? 64 : 64 + 80 + 32 * k;
+  if(c == "LinkedHashSet")
+    return k == 0 ? 80 : 80 + 80 + 40 * k;
+  // TreeMap: 48 bytes, entries of 40; TreeSet: 16 more
+  if(c == "TreeMap")
+    return 48 + 40 * k;
+  if(c == "TreeSet")
+    return 64 + 40 * k;
+  // ArrayList: 24 bytes, an array of 10 slots (56 bytes) at the first add
+  // (measured: 24 without the shared empty array, 80 with 1 to 3 items)
+  if(c == "ArrayList" || c == "CopyOnWriteArrayList")
+    return k == 0 ? 24 : 24 + array_bytes(10);
+  // Vector: 32 bytes and an array of 10 slots from the start
+  if(c == "Vector")
+    return 32 + array_bytes(10);
+  // LinkedList: 32 bytes, nodes of 24 (measured: 32)
+  if(c == "LinkedList")
+    return 32 + 24 * k;
+  // ArrayDeque: 24 bytes and an array of 17 slots from the start
+  if(c == "ArrayDeque")
+    return 24 + array_bytes(17);
+  return 0;
+}
+
+/// \return true for map classes
+bool map_class(const std::string &c)
+{
+  return c.find("Map") != std::string::npos || c == "Hashtable";
+}
+
+/// The bytes of the smallest replacement of a collection with \p k items:
+/// nothing (allocated when first needed) for k = 0, else an exact array of
+/// the items (two slots per entry of a map).
+std::size_t compact_bytes(const std::string &c, std::size_t k)
+{
+  if(k == 0)
+    return 0;
+  return array_bytes(map_class(c) ? 2 * k : k);
+}
+
+/// The items per inner collection for which the nested rule states its
+/// saving (application S of Mitchell and Sevitsky, OOPSLA 2007: 4 to 5).
+const std::size_t nested_items = 4;
+
+/// The saving per value of replacing inner collections of class \p c with
+/// nested_items items by exact arrays (measured with HashSet: 82.1 bytes per
+/// value against 22.1 with arrays, the outer map included in both).
+double nested_saving(const std::string &c)
+{
+  const std::size_t inner = collection_bytes(c, nested_items);
+  const std::size_t compact = compact_bytes(c, nested_items);
+  return inner > compact ? double(inner - compact) / nested_items : 0;
+}
+
+/// \return the bytes of the boxed object of class \p c (short name)
+std::size_t box_bytes(const std::string &c)
+{
+  return c == "Long" || c == "Double" ? 24 : 16;
+}
+
+/// What a value comes from, through the locals of one function.
+struct origint
+{
+  enum class kindt
+  {
+    /// `new C` (a `new_tmp` local): `name` is the class, `symbol` the local.
+    ALLOCATION,
+    /// `new T[n]`: `symbol` is the `newarray_tmp` local.
+    ARRAY,
+    /// The result of a call.
+    CALL,
+    /// A field of an object.
+    FIELD,
+    /// A static field: `name` is the symbol.
+    STATIC,
+    PARAMETER,
+    NULL_VALUE,
+    OTHER
+  };
+  kindt kind = kindt::OTHER;
+  std::string name;
+  irep_idt symbol;
+  goto_programt::const_targett call;
+  perf_fieldt field;
+};
+
+/// One use of a collection or object (perf_jvm_memoryt::uses).
+enum class uset
+{
+  /// The first argument of a call: the call's receiver.
+  RECEIVER,
+  /// Another argument of a call that may keep it.
+  ARGUMENT,
+  /// Copied into a local.
+  COPY,
+  /// Stored into a field, an array or a static field.
+  STORE,
+  RETURN,
+  /// Read without passing it on: its size, a null test, a class test.
+  READ
+};
+
+struct use_recordt
+{
+  uset kind;
+  goto_programt::const_targett at;
+  /// COPY: the local; ARGUMENT: the callee.
+  irep_idt name;
+};
+
+/// The facts of one function that the rules need.
+struct functiont
+{
+  irep_idt id;
+  const goto_programt *body = nullptr;
+  std::map<irep_idt, std::vector<goto_programt::const_targett>> definitions;
+  std::unique_ptr<natural_loopst> loops;
+  /// The innermost loop header of each instruction in a loop.
+  std::map<
+    goto_programt::const_targett,
+    goto_programt::const_targett,
+    goto_programt::target_less_than>
+    innermost;
+};
+
+class jm_analysist
+{
+public:
+  jm_analysist(
+    const goto_modelt &goto_model,
+    const std::set<irep_idt> &exported,
+    bool recall)
+    : goto_model(goto_model),
+      ns(goto_model.symbol_table),
+      exported(exported),
+      recall(recall)
+  {
+  }
+
+  std::map<irep_idt, std::vector<perf_jm_candidatet>> operator()();
+
+private:
+  const goto_modelt &goto_model;
+  const namespacet ns;
+  const std::set<irep_idt> &exported;
+  const bool recall;
+  std::map<irep_idt, functiont> functions;
+  std::map<irep_idt, std::vector<perf_jm_candidatet>> result;
+
+  /// A table call and where it is.
+  struct sitet
+  {
+    functiont *function;
+    goto_programt::const_targett at;
+    table_callt call;
+    std::vector<origint> receiver;
+  };
+  std::vector<sitet> sites;
+  /// The indices into `sites` of the sites of each function.
+  std::map<const functiont *, std::vector<std::size_t>> function_sites;
+  /// The classes stored into each field (allocations; `?` for anything
+  /// else that is not null).
+  std::map<perf_fieldt, std::set<std::string>> field_stores;
+  /// Collections allocated with their default capacity in a constructor and
+  /// stored into a field of the object: field -> (class, constructor site).
+  std::map<perf_fieldt, std::pair<std::string, goto_programt::const_targett>>
+    constructor_fields;
+  /// The classes whose constructors allocate such fields.
+  std::map<std::string, std::set<perf_fieldt>> per_object_classes;
+
+  functiont &function(const irep_idt &id);
+  void compute_loops(functiont &f);
+  bool in_loop(functiont &f, goto_programt::const_targett t);
+  std::optional<goto_programt::const_targett>
+  innermost(functiont &f, goto_programt::const_targett t);
+  void origins(
+    const functiont &f,
+    const exprt &expr,
+    std::size_t depth,
+    std::vector<origint> &out) const;
+  std::optional<origint>
+  single_origin(const functiont &f, const exprt &expr) const;
+  /// The uses of the values for which \p is_root holds in \p f, following
+  /// copies into locals.
+  std::vector<use_recordt> uses(
+    const functiont &f,
+    const std::function<bool(const exprt &)> &is_root) const;
+  void walk_uses(
+    const exprt &expr,
+    const std::function<bool(const exprt &)> &is_root,
+    goto_programt::const_targett at,
+    std::vector<use_recordt> &out) const;
+  /// The uses of the fields \p fields in all functions, following copies
+  /// into locals.
+  std::map<perf_fieldt, std::vector<std::pair<const functiont *, use_recordt>>>
+  field_uses(const std::set<perf_fieldt> &fields) const;
+  /// \return a description of how the uses \p records pass the value out
+  ///   of the code that is analysed, if they do
+  std::optional<std::string>
+  escape(const functiont &f, const std::vector<use_recordt> &records) const;
+  /// \return how the collection with \p receiver origins outlives the
+  ///   function (a field, returned, stored, passed on), if it does
+  std::optional<std::string>
+  retention(const functiont &f, const std::vector<origint> &receiver) const;
+
+  void scan_stores();
+  void scan_sites();
+  void item_rules(sitet &site);
+  void linked_lists();
+  void per_object();
+
+  perf_jm_candidatet make_candidate(
+    functiont &f,
+    goto_programt::const_targett at,
+    const std::string &rule,
+    const std::vector<origint> &receiver,
+    double bytes,
+    double alternative,
+    const std::string &structure,
+    const std::string &alternative_text);
+  void add(functiont &f, perf_jm_candidatet candidate);
+  std::string location_text(goto_programt::const_targett t) const;
+  /// \return the pretty name of the function \p id
+  std::string pretty(const irep_idt &id) const;
+  std::string field_text(const perf_fieldt &field) const;
+};
+
+functiont &jm_analysist::function(const irep_idt &id)
+{
+  auto entry = functions.find(id);
+  if(entry != functions.end())
+    return entry->second;
+  functiont &f = functions[id];
+  f.id = id;
+  f.body = &goto_model.goto_functions.function_map.at(id).body;
+  forall_goto_program_instructions(it, *f.body)
+  {
+    if(it->is_assign() && it->assign_lhs().id() == ID_symbol)
+      f.definitions[to_symbol_expr(it->assign_lhs()).identifier()].push_back(
+        it);
+    else if(it->is_function_call() && it->call_lhs().id() == ID_symbol)
+      f.definitions[to_symbol_expr(it->call_lhs()).identifier()].push_back(it);
+  }
+  return f;
+}
+
+void jm_analysist::compute_loops(functiont &f)
+{
+  if(f.loops != nullptr)
+    return;
+  f.loops = std::make_unique<natural_loopst>();
+  (*f.loops)(*f.body);
+  for(const auto &loop : f.loops->loop_map)
+  {
+    // a loop whose back edge is never taken (`do { } while(false)`) is not a
+    // loop
+    bool iterates = false;
+    for(const auto &t : loop.second)
+    {
+      iterates |= t->is_goto() && t->get_target() == loop.first &&
+                  !t->condition().is_false();
+    }
+    if(!iterates)
+      continue;
+    for(const auto &t : loop.second)
+    {
+      auto entry = f.innermost.find(t);
+      if(
+        entry == f.innermost.end() ||
+        f.loops->loop_map.at(entry->second).size() > loop.second.size())
+      {
+        f.innermost[t] = loop.first;
+      }
+    }
+  }
+}
+
+bool jm_analysist::in_loop(functiont &f, goto_programt::const_targett t)
+{
+  compute_loops(f);
+  return f.innermost.count(t) != 0;
+}
+
+std::optional<goto_programt::const_targett>
+jm_analysist::innermost(functiont &f, goto_programt::const_targett t)
+{
+  compute_loops(f);
+  const auto entry = f.innermost.find(t);
+  if(entry == f.innermost.end())
+    return {};
+  return entry->second;
+}
+
+void jm_analysist::origins(
+  const functiont &f,
+  const exprt &expr,
+  std::size_t depth,
+  std::vector<origint> &out) const
+{
+  const exprt &e = strip(expr);
+  origint o;
+  if(e.is_constant() && e.type().id() == ID_pointer)
+  {
+    o.kind = origint::kindt::NULL_VALUE;
+    out.push_back(o);
+    return;
+  }
+  if(e.id() == ID_member)
+  {
+    const auto field = perf_member_field(e, ns);
+    if(field.has_value())
+    {
+      o.kind = origint::kindt::FIELD;
+      o.field = *field;
+    }
+    out.push_back(o);
+    return;
+  }
+  if(e.id() != ID_symbol)
+  {
+    out.push_back(o);
+    return;
+  }
+  const irep_idt &id = to_symbol_expr(e).identifier();
+  const std::string &name = id2string(id);
+  const symbolt *symbol = goto_model.symbol_table.lookup(id);
+  if(name.find("::new_tmp") != std::string::npos)
+  {
+    o.kind = origint::kindt::ALLOCATION;
+    o.name = pointed_class(e.type());
+    o.symbol = id;
+    out.push_back(o);
+    return;
+  }
+  if(name.find("::newarray_tmp") != std::string::npos)
+  {
+    o.kind = origint::kindt::ARRAY;
+    o.symbol = id;
+    out.push_back(o);
+    return;
+  }
+  if(symbol != nullptr && symbol->is_parameter)
+  {
+    o.kind = origint::kindt::PARAMETER;
+    o.symbol = id;
+    out.push_back(o);
+    return;
+  }
+  if(symbol != nullptr && symbol->is_static_lifetime)
+  {
+    o.kind = origint::kindt::STATIC;
+    o.symbol = id;
+    o.name = name;
+    out.push_back(o);
+    return;
+  }
+  const auto d = f.definitions.find(id);
+  if(d == f.definitions.end() || depth > 6)
+  {
+    out.push_back(o);
+    return;
+  }
+  for(const auto &definition : d->second)
+  {
+    if(definition->is_assign())
+      origins(f, definition->assign_rhs(), depth + 1, out);
+    else
+    {
+      origint call;
+      call.kind = origint::kindt::CALL;
+      call.call = definition;
+      out.push_back(call);
+    }
+  }
+}
+
+std::optional<origint>
+jm_analysist::single_origin(const functiont &f, const exprt &expr) const
+{
+  std::vector<origint> all;
+  origins(f, expr, 0, all);
+  std::optional<origint> result;
+  for(const auto &o : all)
+  {
+    if(o.kind == origint::kindt::NULL_VALUE)
+      continue;
+    if(result.has_value())
+      return {};
+    result = o;
+  }
+  return result;
+}
+
+void jm_analysist::walk_uses(
+  const exprt &expr,
+  const std::function<bool(const exprt &)> &is_root,
+  goto_programt::const_targett at,
+  std::vector<use_recordt> &out) const
+{
+  if(is_root(strip(expr)))
+  {
+    out.push_back({uset::READ, at, irep_idt{}});
+    return;
+  }
+  for(const auto &operand : expr.operands())
+    walk_uses(operand, is_root, at, out);
+}
+
+std::vector<use_recordt> jm_analysist::uses(
+  const functiont &f,
+  const std::function<bool(const exprt &)> &is_root) const
+{
+  std::vector<use_recordt> out;
+  std::set<irep_idt> copies;
+  std::function<bool(const exprt &)> root_or_copy = [&](const exprt &e)
+  {
+    return is_root(e) || (e.id() == ID_symbol &&
+                          copies.count(to_symbol_expr(e).identifier()) != 0);
+  };
+  // two rounds: the copies found in the first are roots in the second
+  for(std::size_t round = 0; round < 2; ++round)
+  {
+    out.clear();
+    forall_goto_program_instructions(it, *f.body)
+    {
+      if(it->is_function_call())
+      {
+        const auto &arguments = it->call_arguments();
+        for(std::size_t i = 0; i < arguments.size(); ++i)
+        {
+          if(root_or_copy(strip(arguments[i])))
+          {
+            out.push_back(
+              {i == 0 ? uset::RECEIVER : uset::ARGUMENT, it, callee_of(*it)});
+          }
+          else
+            walk_uses(arguments[i], root_or_copy, it, out);
+        }
+        if(it->call_lhs().is_not_nil() && it->call_lhs().id() != ID_symbol)
+          walk_uses(it->call_lhs(), root_or_copy, it, out);
+      }
+      else if(it->is_assign())
+      {
+        const exprt &lhs = it->assign_lhs();
+        const exprt &rhs = strip(it->assign_rhs());
+        if(root_or_copy(rhs))
+        {
+          if(lhs.id() == ID_symbol)
+          {
+            const symbolt *s =
+              goto_model.symbol_table.lookup(to_symbol_expr(lhs).identifier());
+            if(s != nullptr && !s->is_static_lifetime)
+            {
+              copies.insert(to_symbol_expr(lhs).identifier());
+              out.push_back({uset::COPY, it, to_symbol_expr(lhs).identifier()});
+              continue;
+            }
+          }
+          out.push_back({uset::STORE, it, irep_idt{}});
+          continue;
+        }
+        walk_uses(it->assign_rhs(), root_or_copy, it, out);
+        if(lhs.id() != ID_symbol)
+          walk_uses(lhs, root_or_copy, it, out);
+      }
+      else if(it->is_set_return_value())
+      {
+        if(root_or_copy(strip(it->return_value())))
+          out.push_back({uset::RETURN, it, irep_idt{}});
+      }
+      else if(it->has_condition())
+        walk_uses(it->condition(), root_or_copy, it, out);
+    }
+  }
+  return out;
+}
+
+std::map<perf_fieldt, std::vector<std::pair<const functiont *, use_recordt>>>
+jm_analysist::field_uses(const std::set<perf_fieldt> &fields) const
+{
+  std::map<perf_fieldt, std::vector<std::pair<const functiont *, use_recordt>>>
+    result;
+  if(fields.empty())
+    return result;
+  for(const auto &entry : functions)
+  {
+    const functiont &f = entry.second;
+    // the fields that the function mentions
+    std::set<perf_fieldt> mentioned;
+    forall_goto_program_instructions(it, *f.body)
+    {
+      it->apply(
+        [&](const exprt &top)
+        {
+          for(auto e = top.depth_cbegin(); e != top.depth_cend(); ++e)
+          {
+            if(e->id() != ID_member)
+              continue;
+            const auto field = perf_member_field(*e, ns);
+            if(field.has_value() && fields.count(*field) != 0)
+              mentioned.insert(*field);
+          }
+        });
+    }
+    for(const auto &field : mentioned)
+    {
+      const auto records = uses(
+        f,
+        [&](const exprt &e)
+        {
+          if(e.id() != ID_member)
+            return false;
+          const auto g = perf_member_field(e, ns);
+          return g.has_value() && *g == field;
+        });
+      for(const auto &record : records)
+        result[field].emplace_back(&f, record);
+    }
+  }
+  return result;
+}
+
+std::optional<std::string> jm_analysist::escape(
+  const functiont &f,
+  const std::vector<use_recordt> &records) const
+{
+  for(const auto &record : records)
+  {
+    switch(record.kind)
+    {
+    case uset::RECEIVER:
+    case uset::COPY:
+    case uset::READ:
+      break;
+    case uset::RETURN:
+      return "returned by " + pretty(f.id) + " (" + location_text(record.at) +
+             ")";
+    case uset::STORE:
+      return "stored by " + pretty(f.id) + " (" + location_text(record.at) +
+             ")";
+    case uset::ARGUMENT:
+    {
+      // operations of the table that read the argument (addAll, containsAll,
+      // removeAll) and JDK constructors that copy a collection do not keep it
+      if(const auto call = table_call(*record.at, ns))
+      {
+        if(
+          call->operation.kind != perf_rust_opt::PUSH &&
+          call->operation.kind != perf_rust_opt::INSERT)
+        {
+          break;
+        }
+        return "stored into " + article(call->kind) + " (" + call->method +
+               ", " + location_text(record.at) + ")";
+      }
+      const auto method = split_method(id2string(record.name));
+      if(
+        method.has_value() && method->name == "<init>" &&
+        method->parameters == "(Ljava/util/Collection;)" &&
+        collection_class(method->class_name))
+      {
+        break;
+      }
+      return "passed to " +
+             (method.has_value() ? method->class_name + "." + method->name
+                                 : id2string(record.name)) +
+             " (" + location_text(record.at) + ")";
+    }
+    }
+  }
+  return {};
+}
+
+std::optional<std::string> jm_analysist::retention(
+  const functiont &f,
+  const std::vector<origint> &receiver) const
+{
+  if(receiver.size() != 1)
+    return std::string{"of unknown origin"};
+  const origint &o = receiver.front();
+  switch(o.kind)
+  {
+  case origint::kindt::FIELD:
+    return "the field " + field_text(o.field);
+  case origint::kindt::STATIC:
+    return "the static field " + o.name;
+  case origint::kindt::PARAMETER:
+    return std::string{"passed in by the caller"};
+  case origint::kindt::CALL:
+    return std::string{"returned by a call"};
+  case origint::kindt::ALLOCATION:
+  {
+    const irep_idt symbol = o.symbol;
+    const auto records = uses(
+      f,
+      [&symbol](const exprt &e) {
+        return e.id() == ID_symbol && to_symbol_expr(e).identifier() == symbol;
+      });
+    if(const auto how = escape(f, records))
+      return "a local collection " + *how;
+    return {};
+  }
+  case origint::kindt::ARRAY:
+  case origint::kindt::NULL_VALUE:
+  case origint::kindt::OTHER:
+    break;
+  }
+  return std::string{"of unknown origin"};
+}
+
+std::string jm_analysist::location_text(goto_programt::const_targett t) const
+{
+  const source_locationt &l = t->source_location();
+  std::string text = id2string(l.get_file());
+  if(!l.get_line().empty())
+    text += ":" + id2string(l.get_line());
+  return text.empty() ? "unknown location" : text;
+}
+
+std::string jm_analysist::pretty(const irep_idt &id) const
+{
+  const symbolt *symbol = goto_model.symbol_table.lookup(id);
+  return symbol != nullptr && !symbol->pretty_name.empty()
+           ? id2string(symbol->pretty_name)
+           : id2string(id);
+}
+
+std::string jm_analysist::field_text(const perf_fieldt &field) const
+{
+  std::string tag = id2string(field.tag);
+  if(tag.compare(0, 6, "java::") == 0)
+    tag = tag.substr(6);
+  return tag + "." + id2string(field.member);
+}
+
+void jm_analysist::scan_stores()
+{
+  for(const auto &entry : goto_model.goto_functions.function_map)
+  {
+    if(!entry.second.body_available())
+      continue;
+    const symbolt *symbol = goto_model.symbol_table.lookup(entry.first);
+    if(symbol == nullptr || symbol->mode != ID_java)
+      continue;
+    functiont &f = function(entry.first);
+    const auto method = split_method(id2string(entry.first));
+    const bool constructor = method.has_value() && method->name == "<init>";
+    forall_goto_program_instructions(it, *f.body)
+    {
+      if(!it->is_assign() || it->assign_lhs().id() != ID_member)
+        continue;
+      const exprt &lhs = it->assign_lhs();
+      if(lhs.type().id() != ID_pointer)
+        continue;
+      const auto field = perf_member_field(lhs, ns);
+      if(!field.has_value())
+        continue;
+      const auto o = single_origin(f, it->assign_rhs());
+      if(o.has_value() && o->kind == origint::kindt::NULL_VALUE)
+        continue;
+      std::vector<origint> all;
+      origins(f, it->assign_rhs(), 0, all);
+      bool any = false;
+      for(const auto &value : all)
+      {
+        if(value.kind == origint::kindt::NULL_VALUE)
+          continue;
+        any = true;
+        field_stores[*field].insert(
+          value.kind == origint::kindt::ALLOCATION ? value.name : "?");
+      }
+      if(!any)
+        continue;
+      // a collection with its default capacity, stored into a field of the
+      // object that the constructor initialises
+      const exprt &object = to_member_expr(lhs).compound();
+      const bool of_this =
+        object.id() == ID_dereference &&
+        strip(to_dereference_expr(object).pointer()).id() == ID_symbol &&
+        id2string(to_symbol_expr(strip(to_dereference_expr(object).pointer()))
+                    .identifier())
+            .find("::this") != std::string::npos;
+      if(
+        !constructor || !of_this || !o.has_value() ||
+        o->kind != origint::kindt::ALLOCATION || !collection_class(o->name))
+      {
+        continue;
+      }
+      // the constructor of the collection: the default one only
+      bool default_capacity = false;
+      forall_goto_program_instructions(call, *f.body)
+      {
+        if(
+          call->is_function_call() && !call->call_arguments().empty() &&
+          strip(call->call_arguments().front()).id() == ID_symbol &&
+          to_symbol_expr(strip(call->call_arguments().front())).identifier() ==
+            o->symbol)
+        {
+          const auto init = split_method(id2string(callee_of(*call)));
+          default_capacity = init.has_value() && init->name == "<init>" &&
+                             init->parameters == "()";
+          break;
+        }
+      }
+      if(!default_capacity)
+        continue;
+      constructor_fields[*field] = {o->name, it};
+      per_object_classes[method->class_name].insert(*field);
+    }
+  }
+}
+
+void jm_analysist::scan_sites()
+{
+  for(auto &entry : functions)
+  {
+    functiont &f = entry.second;
+    forall_goto_program_instructions(it, *f.body)
+    {
+      auto call = table_call(*it, ns);
+      if(!call.has_value() || it->call_arguments().empty())
+        continue;
+      sitet site{&f, it, *call, {}};
+      origins(f, it->call_arguments().front(), 0, site.receiver);
+      site.receiver.erase(
+        std::remove_if(
+          site.receiver.begin(),
+          site.receiver.end(),
+          [](const origint &o)
+          { return o.kind == origint::kindt::NULL_VALUE; }),
+        site.receiver.end());
+      function_sites[&f].push_back(sites.size());
+      sites.push_back(std::move(site));
+    }
+  }
+}
+
+perf_jm_candidatet jm_analysist::make_candidate(
+  functiont &f,
+  goto_programt::const_targett at,
+  const std::string &rule,
+  const std::vector<origint> &receiver,
+  double bytes,
+  double alternative,
+  const std::string &structure,
+  const std::string &alternative_text)
+{
+  perf_jm_candidatet c;
+  c.function = f.id;
+  c.site = at;
+  c.in_loop = in_loop(f, at);
+  c.exported = exported.count(f.id) != 0;
+  c.field =
+    receiver.size() == 1 && (receiver.front().kind == origint::kindt::FIELD ||
+                             receiver.front().kind == origint::kindt::STATIC);
+  perf_findingt &record = c.record;
+  record.finding_class = "J-M";
+  record.pattern = rule;
+  record.function = f.id;
+  record.site_location = at->source_location();
+  record.loop_location = at->source_location();
+  record.work.kind = perf_workt::kindt::MEMORY;
+  record.evidence = perf_evidencet::PROVEN;
+  const auto retained = retention(f, receiver);
+  json_objectt details;
+  details["rule"] = json_stringt{rule};
+  details["structure"] = json_stringt{structure};
+  details["alternative"] = json_stringt{alternative_text};
+  auto number = [](double value)
+  {
+    std::ostringstream text;
+    text << std::fixed << std::setprecision(1) << value;
+    return json_numbert{text.str()};
+  };
+  details["bytesPerItem"] = number(bytes);
+  details["alternativeBytesPerItem"] = number(alternative);
+  details["savingPerItem"] = number(bytes - alternative);
+  details["retained"] =
+    retained.has_value() ? json_stringt{*retained} : json_stringt{""};
+  details["costModel"] = json_stringt{cost_model};
+  record.details = std::move(details);
+  if(!retained.has_value())
+  {
+    record.notes.push_back(
+      "the collection is a local that does not outlive " + pretty(f.id) +
+      ": the bytes are held only while it runs");
+  }
+  else
+    record.notes.push_back("the collection is " + *retained);
+  return c;
+}
+
+void jm_analysist::add(functiont &f, perf_jm_candidatet candidate)
+{
+  result[f.id].push_back(std::move(candidate));
+}
+
+/// \return the arguments of \p call that it stores as items, with their
+///   role (element, key, value)
+std::vector<std::pair<std::size_t, std::string>>
+stored_arguments(const table_callt &call, std::size_t arguments)
+{
+  std::vector<std::pair<std::size_t, std::string>> result;
+  const bool push = call.operation.kind == perf_rust_opt::PUSH ||
+                    call.operation.kind == perf_rust_opt::INSERT;
+  if(!push)
+    return result;
+  if(call.kind == "HashMap")
+  {
+    if(
+      (call.method == "put" || call.method == "putIfAbsent" ||
+       call.method == "merge") &&
+      arguments >= 3)
+    {
+      result.emplace_back(1, "key");
+      result.emplace_back(2, "value");
+    }
+    else if(
+      (call.method == "computeIfAbsent" || call.method == "compute") &&
+      arguments >= 2)
+    {
+      result.emplace_back(1, "key");
+    }
+    return result;
+  }
+  if(call.parameters == "(Ljava/lang/Object;)" && arguments >= 2)
+    result.emplace_back(1, "element");
+  else if(call.parameters == "(ILjava/lang/Object;)" && arguments >= 3)
+    result.emplace_back(2, "element");
+  return result;
+}
+
+/// \return the class (short name) of the boxed number that \p o is, if it
+///   is one: `Integer.valueOf(int)`, `Long.valueOf(String)`, `new Long(l)`
+std::optional<std::string> boxed(const origint &o)
+{
+  static const std::set<std::string> boxes = {
+    "java.lang.Integer",
+    "java.lang.Long",
+    "java.lang.Short",
+    "java.lang.Float",
+    "java.lang.Double"};
+  if(o.kind == origint::kindt::ALLOCATION && boxes.count(o.name) != 0)
+    return short_name(o.name);
+  if(o.kind != origint::kindt::CALL)
+    return {};
+  const auto method = split_method(id2string(callee_of(*o.call)));
+  if(
+    method.has_value() && boxes.count(method->class_name) != 0 &&
+    method->name == "valueOf" &&
+    (method->parameters.size() == 3 ||
+     method->parameters == "(Ljava/lang/String;)"))
+  {
+    return short_name(method->class_name);
+  }
+  return {};
+}
+
+/// \return a description of the number formatting that \p o is, if it is
+///   one, and the bytes of the text and of the number it replaces
+std::optional<std::pair<std::string, std::pair<double, double>>>
+number_text(const origint &o)
+{
+  if(o.kind != origint::kindt::CALL)
+    return {};
+  const auto method = split_method(id2string(callee_of(*o.call)));
+  if(!method.has_value())
+    return {};
+  const std::string &c = method->class_name;
+  const std::string &n = method->name;
+  const std::string &p = method->parameters;
+  // 48 bytes for up to 8 characters (a String of 24 and a byte array of 24),
+  // 56 for 9 to 16, against 16 for an Integer and 24 for a Long; a UUID's 36
+  // characters take 80 bytes against 32 for the UUID
+  const bool int_like = p == "(I)" || p == "(S)" || p == "(B)" || p == "(II)";
+  const bool long_like = p == "(J)" || p == "(JI)";
+  if(c == "java.lang.String" && n == "valueOf" && (int_like || long_like))
+  {
+    return std::make_pair(
+      "String.valueOf" + p,
+      std::make_pair(long_like ? 56 : 48, long_like ? 24 : 16));
+  }
+  if(
+    (c == "java.lang.Integer" || c == "java.lang.Long" ||
+     c == "java.lang.Short") &&
+    (n == "toString" || n == "toHexString" || n == "toOctalString" ||
+     n == "toBinaryString" || n == "toUnsignedString") &&
+    (int_like || long_like || p == "()"))
+  {
+    const bool wide = long_like || (p == "()" && c == "java.lang.Long");
+    return std::make_pair(
+      short_name(c) + "." + n + p,
+      std::make_pair(wide ? 56 : 48, wide ? 24 : 16));
+  }
+  if(
+    (c == "java.lang.Double" || c == "java.lang.Float") && n == "toString" &&
+    (p == "(D)" || p == "(F)" || p == "()"))
+  {
+    return std::make_pair(
+      short_name(c) + "." + n + p,
+      std::make_pair(56, c == "java.lang.Double" ? 24 : 16));
+  }
+  if(c == "java.util.UUID" && n == "toString" && p == "()")
+    return std::make_pair(
+      std::string{"UUID.toString()"}, std::make_pair(80, 32));
+  if(
+    c == "java.lang.invoke.StringConcatFactory" &&
+    n.compare(0, 10, "makeConcat") == 0 &&
+    (p == "(I)" || p == "(J)" || p == "(S)" || p == "(B)"))
+  {
+    return std::make_pair(
+      std::string{"a concatenation of one number"},
+      std::make_pair(p == "(J)" ? 56 : 48, p == "(J)" ? 24 : 16));
+  }
+  return {};
+}
+
+void jm_analysist::item_rules(sitet &site)
+{
+  functiont &f = *site.function;
+  const auto &arguments = site.at->call_arguments();
+  const std::string container = site.call.kind + "." + site.call.method;
+  const bool map = site.call.kind == "HashMap";
+  const bool set = site.call.kind == "HashSet";
+  std::vector<std::string> boxed_roles;
+  double box_bytes_total = 0;
+  double box_alternative = 0;
+  for(const auto &stored : stored_arguments(site.call, arguments.size()))
+  {
+    // (the value of `s = m.get(k); if(s == null) { s = new HashSet<>();
+    // m.put(k, s); }` has two definitions)
+    std::vector<origint> all;
+    origins(f, arguments[stored.first], 0, all);
+    std::optional<std::string> allocated;
+    for(const auto &a : all)
+    {
+      if(a.kind == origint::kindt::ALLOCATION && collection_class(a.name))
+        allocated = a.name;
+    }
+    const auto o = single_origin(f, arguments[stored.first]);
+    if(!o.has_value() && !allocated.has_value())
+      continue;
+    const std::string &role = stored.second;
+    // box: a boxed number per item
+    if(const auto box = o.has_value() ? boxed(*o) : std::nullopt)
+    {
+      const double b = double(box_bytes(*box));
+      boxed_roles.push_back(
+        "a boxed " + *box + " " + role + " (" +
+        location_text(o->kind == origint::kindt::CALL ? o->call : site.at) +
+        ")");
+      if(map && role == "key")
+      {
+        // HashMap<Integer, V>: 56.4 bytes per entry, 16.8 with int keys in
+        // open addressing; HashMap<Long, V>: 64.4 against 25.2
+        const bool wide = b > 16;
+        box_bytes_total += wide ? 64.4 : 56.4;
+        box_alternative += wide ? 25.2 : 16.8;
+      }
+      else if(set)
+      {
+        // HashSet<Integer>: 56.4 bytes per element, 8.4 as an open int set;
+        // HashSet<Long>: 64.4 against 16.8
+        const bool wide = b > 16;
+        box_bytes_total += wide ? 64.4 : 56.4;
+        box_alternative += wide ? 16.8 : 8.4;
+      }
+      else
+      {
+        // a list element or a map value: the box and its reference (4)
+        // against the primitive (4 or 8)
+        box_bytes_total += b + 4;
+        box_alternative += b > 16 ? 8 : 4;
+      }
+      continue;
+    }
+    // number-text: a number formatted as text per item
+    if(const auto text = o.has_value() ? number_text(*o) : std::nullopt)
+    {
+      perf_jm_candidatet c = make_candidate(
+        f,
+        site.at,
+        "number-text",
+        site.receiver,
+        text->second.first,
+        text->second.second,
+        container + " " + role + " from " + text->first,
+        "the number (or UUID) itself");
+      perf_findingt &r = c.record;
+      r.callee = callee_of(*o->call);
+      r.operation = site.call.method + " of " + article(role) +
+                    " formatted by " + text->first;
+      std::ostringstream cost;
+      cost << "each item stores a number as a String (" << text->first
+           << ", at " << location_text(o->call) << "): about "
+           << text->second.first << " bytes per " << role << " against "
+           << text->second.second << " for the boxed number (" << cost_model
+           << ")";
+      r.size_expression = cost.str();
+      r.fix =
+        "store the number (a primitive or its box, or the UUID's two "
+        "longs) and format it when it is printed";
+      add(f, std::move(c));
+      continue;
+    }
+    // tuple: a collection of fixed arity as a key
+    if(o.has_value() && ((map && role == "key") || (set && role == "element")))
+    {
+      std::optional<std::size_t> arity;
+      std::string how;
+      double bytes = 0;
+      std::size_t boxes = 0;
+      if(o->kind == origint::kindt::CALL)
+      {
+        const auto method = split_method(id2string(callee_of(*o->call)));
+        const auto &call_arguments = o->call->call_arguments();
+        if(
+          method.has_value() && method->class_name == "java.util.Arrays" &&
+          method->name == "asList" && call_arguments.size() == 1)
+        {
+          // the varargs array and its constant length
+          const auto array = single_origin(f, call_arguments.front());
+          if(array.has_value() && array->kind == origint::kindt::ARRAY)
+          {
+            forall_goto_program_instructions(it, *f.body)
+            {
+              if(!it->is_assign() || it->assign_lhs().id() != ID_member)
+                continue;
+              const exprt &lhs = it->assign_lhs();
+              if(to_member_expr(lhs).get_component_name() != "length")
+                continue;
+              const exprt &object = to_member_expr(lhs).compound();
+              if(
+                object.id() == ID_dereference &&
+                strip(to_dereference_expr(object).pointer()).id() ==
+                  ID_symbol &&
+                to_symbol_expr(strip(to_dereference_expr(object).pointer()))
+                    .identifier() == array->symbol &&
+                it->assign_rhs().is_constant())
+              {
+                const auto n =
+                  numeric_cast<std::size_t>(to_constant_expr(it->assign_rhs()));
+                if(n.has_value())
+                  arity = *n;
+              }
+              // boxed items stored into the array
+            }
+            forall_goto_program_instructions(it, *f.body)
+            {
+              if(!it->is_assign() || it->assign_lhs().id() != ID_dereference)
+                continue;
+              bool into_array = false;
+              const exprt &pointer =
+                to_dereference_expr(it->assign_lhs()).pointer();
+              for(auto sub = pointer.depth_cbegin();
+                  sub != pointer.depth_cend();
+                  ++sub)
+              {
+                into_array |=
+                  sub->id() == ID_symbol &&
+                  to_symbol_expr(*sub).identifier() == array->symbol;
+              }
+              if(!into_array)
+                continue;
+              const auto item = single_origin(f, it->assign_rhs());
+              if(item.has_value() && boxed(*item).has_value())
+                ++boxes;
+            }
+            how = "Arrays.asList";
+            // Arrays$ArrayList (24 bytes) and the array
+            if(arity.has_value())
+              bytes = 24 + double(array_bytes(*arity));
+          }
+        }
+        else if(
+          method.has_value() && method->class_name == "java.util.List" &&
+          method->name == "of" &&
+          method->parameters.find('[') == std::string::npos)
+        {
+          std::size_t n = 0;
+          for(std::size_t i = 0;
+              (i = method->parameters.find("Ljava/lang/Object;", i)) !=
+              std::string::npos;
+              ++i)
+          {
+            ++n;
+          }
+          // List.of with one or two items is a class with fields (List12, 24
+          // bytes); with more, ListN (24 bytes) and an array
+          if(n >= 3)
+          {
+            arity = n;
+            how = "List.of";
+            bytes = 24 + double(array_bytes(n));
+          }
+          for(const auto &argument : call_arguments)
+          {
+            const auto item = single_origin(f, argument);
+            if(item.has_value() && boxed(*item).has_value())
+              ++boxes;
+          }
+        }
+      }
+      else if(
+        o->kind == origint::kindt::ALLOCATION &&
+        (o->name == "java.util.ArrayList" || o->name == "java.util.LinkedList"))
+      {
+        // a new list filled with a constant number of appends in the same
+        // iteration
+        std::size_t adds = 0;
+        bool other = false;
+        const auto allocation_loop = innermost(
+          f,
+          f.definitions.count(o->symbol) != 0
+            ? f.definitions.at(o->symbol).front()
+            : site.at);
+        for(const std::size_t index : function_sites[&f])
+        {
+          const sitet &other_site = sites[index];
+          if(other_site.receiver.size() != 1)
+            continue;
+          const origint &r = other_site.receiver.front();
+          if(r.kind != origint::kindt::ALLOCATION || r.symbol != o->symbol)
+            continue;
+          if(
+            other_site.call.method == "add" &&
+            other_site.call.parameters == "(Ljava/lang/Object;)" &&
+            innermost(f, other_site.at) == allocation_loop)
+          {
+            ++adds;
+            const auto item =
+              single_origin(f, other_site.at->call_arguments()[1]);
+            if(item.has_value() && boxed(*item).has_value())
+              ++boxes;
+          }
+          else
+            other = true;
+        }
+        if(!other && adds >= 2 && adds <= 8)
+        {
+          arity = adds;
+          how = "a new " + short_name(o->name) + " with " +
+                std::to_string(adds) + " adds";
+          bytes = o->name == "java.util.ArrayList"
+                    ? 24 + double(array_bytes(10))
+                    : 32 + 24 * double(adds);
+        }
+      }
+      if(arity.has_value() && *arity >= 2 && *arity <= 16 && bytes > 0)
+      {
+        // a class with one field per item; a boxed item becomes a primitive
+        // field (its box is saved)
+        bytes += 16 * double(boxes);
+        const double alternative = double(object_bytes(*arity));
+        perf_jm_candidatet c = make_candidate(
+          f,
+          site.at,
+          "tuple",
+          site.receiver,
+          bytes,
+          alternative,
+          container + " " + role + " of " + how + " of " +
+            std::to_string(*arity) + " items",
+          "a class with " + std::to_string(*arity) + " fields");
+        perf_findingt &r = c.record;
+        r.callee = o->kind == origint::kindt::CALL ? callee_of(*o->call)
+                                                   : irep_idt{o->name};
+        r.operation = site.call.method + " with " + article(role) +
+                      " built by " + how + " of " + std::to_string(*arity) +
+                      " items";
+        std::ostringstream cost;
+        cost << "each item's " << role << " is a list of " << *arity
+             << " items (" << how << "): " << bytes << " bytes"
+             << (boxes != 0 ? " with its boxed items" : "") << " against "
+             << alternative << " for a class with " << *arity << " fields ("
+             << cost_model << ")";
+        r.size_expression = cost.str();
+        r.fix =
+          "use a small class (or record) with one field per item and "
+          "equals/hashCode as the key";
+        if(boxes != 0)
+        {
+          r.notes.push_back(
+            boxes == 1 ? std::string{"one item is a boxed number, which "
+                                     "becomes a primitive field"}
+                       : std::to_string(boxes) +
+                           " items are boxed numbers, which become primitive "
+                           "fields");
+        }
+        add(f, std::move(c));
+        continue;
+      }
+    }
+    // nested: a new collection put as the value of a map
+    if(map && role == "value" && allocated.has_value())
+    {
+      const std::string inner = short_name(*allocated);
+      const double saving = nested_saving(inner);
+      if(saving > 0)
+      {
+        const double bytes =
+          double(collection_bytes(inner, nested_items)) / nested_items;
+        perf_jm_candidatet c = make_candidate(
+          f,
+          site.at,
+          "nested",
+          site.receiver,
+          bytes,
+          bytes - saving,
+          container + " value: a new " + inner + " per key",
+          "an exact array per key, or one map of composite keys");
+        perf_findingt &r = c.record;
+        r.callee = "java::" + *allocated;
+        r.operation = site.call.method + " of a new " + inner + " per key";
+        std::ostringstream cost;
+        cost << "a " << inner << " per key of the map: with " << nested_items
+             << " values per key, " << bytes << " bytes per value against "
+             << bytes - saving << " in an exact array (" << cost_model << ")";
+        r.size_expression = cost.str();
+        r.fix =
+          "keep the values of a key in an array or a trimmed "
+          "ArrayList, or use one map keyed by (key, value)";
+        r.not_large =
+          "the saving per value assumes that the inner collections stay "
+          "small, which the analysis does not see";
+        r.notes.push_back(
+          "a collection's fixed cost is paid per key; Mitchell and Sevitsky "
+          "(OOPSLA 2007, Table 9) measured an index of HashSets of 4 to 5 "
+          "edges at 6% data");
+        add(f, std::move(c));
+      }
+    }
+  }
+  if(!boxed_roles.empty())
+  {
+    perf_jm_candidatet c = make_candidate(
+      f,
+      site.at,
+      "box",
+      site.receiver,
+      box_bytes_total,
+      box_alternative,
+      container + " with boxed items",
+      map || set ? "a collection with primitive keys or elements "
+                   "(open addressing)"
+                 : "a primitive array or list");
+    perf_findingt &r = c.record;
+    std::string roles;
+    for(const auto &role : boxed_roles)
+      roles += (roles.empty() ? "" : ", ") + role;
+    r.operation = site.call.method + " of " + roles;
+    std::ostringstream cost;
+    cost << "each item stores " << roles << " in " << article(site.call.kind)
+         << ": " << box_bytes_total << " bytes per item against "
+         << box_alternative << " with primitives (" << cost_model << ")";
+    r.size_expression = cost.str();
+    r.fix = map || set
+              ? "use a map or set with primitive keys (fastutil's "
+                "Long2ObjectOpenHashMap or IntOpenHashSet, Eclipse "
+                "Collections, or sorted primitive arrays)"
+              : "use a primitive array or a primitive list (fastutil's "
+                "IntArrayList, Eclipse Collections' IntArrayList)";
+    r.notes.push_back(
+      "valueOf returns cached objects for -128 to 127 (Integer's cache can "
+      "be raised with -XX:AutoBoxCacheMax; JDK 21 Integer.java and "
+      "Long.java): other values are a new object each");
+    add(f, std::move(c));
+  }
+  // nested: computeIfAbsent(k, ...) whose result receives items
+  if(
+    map && site.call.method == "computeIfAbsent" &&
+    site.at->call_lhs().id() == ID_symbol)
+  {
+    std::optional<std::string> inner;
+    for(const std::size_t index : function_sites[&f])
+    {
+      const sitet &other = sites[index];
+      if(other.receiver.size() != 1)
+        continue;
+      const origint &r = other.receiver.front();
+      if(r.kind != origint::kindt::CALL || r.call != site.at)
+        continue;
+      if(
+        other.call.operation.kind == perf_rust_opt::PUSH ||
+        other.call.operation.kind == perf_rust_opt::INSERT ||
+        other.call.operation.kind == perf_rust_opt::APPEND)
+      {
+        inner = other.call.kind;
+        break;
+      }
+    }
+    if(inner.has_value())
+    {
+      // the table's kinds: a set is taken to be a HashSet, a list an
+      // ArrayList, a map a HashMap
+      std::string c = *inner;
+      if(c == "List" || c == "Collection")
+        c = "ArrayList";
+      const double saving = nested_saving(c);
+      if(saving > 0)
+      {
+        const double bytes =
+          double(collection_bytes(c, nested_items)) / nested_items;
+        perf_jm_candidatet candidate = make_candidate(
+          f,
+          site.at,
+          "nested",
+          site.receiver,
+          bytes,
+          bytes - saving,
+          container + " value: a " + c + " per key (computeIfAbsent)",
+          "an exact array per key, or one map of composite keys");
+        perf_findingt &r = candidate.record;
+        r.operation = "computeIfAbsent of a " + c + " per key";
+        std::ostringstream cost;
+        cost << "a " << c << " per key of the map (computeIfAbsent, then an "
+             << "insertion into it): with " << nested_items
+             << " values per key, " << bytes << " bytes per value against "
+             << bytes - saving << " in an exact array (" << cost_model << ")";
+        r.size_expression = cost.str();
+        r.fix =
+          "keep the values of a key in an array or a trimmed "
+          "ArrayList, or use one map keyed by (key, value)";
+        r.not_large =
+          "the saving per value assumes that the inner collections stay "
+          "small, which the analysis does not see";
+        r.notes.push_back(
+          "a collection's fixed cost is paid per key; Mitchell and Sevitsky "
+          "(OOPSLA 2007, Table 9) measured an index of HashSets of 4 to 5 "
+          "edges at 6% data");
+        add(f, std::move(candidate));
+      }
+    }
+  }
+}
+
+void jm_analysist::linked_lists()
+{
+  // The operations of a LinkedList that an ArrayList performs as well or
+  // better (appends, iteration, reads, clear).
+  static const std::set<std::string> allowed = {
+    "add",         "addLast",     "offer",          "offerLast",
+    "addAll",      "iterator",    "listIterator",   "descendingIterator",
+    "spliterator", "stream",      "parallelStream", "forEach",
+    "size",        "isEmpty",     "contains",       "containsAll",
+    "indexOf",     "lastIndexOf", "toArray",        "equals",
+    "hashCode",    "toString",    "clear",          "get",
+    "set",         "getFirst",    "getLast",        "peek",
+    "peekFirst",   "peekLast",    "element"};
+  // the holders: fields to which only new LinkedLists are stored, and
+  // locals that hold one
+  std::map<perf_fieldt, std::vector<sitet *>> field_sites;
+  std::map<std::pair<functiont *, irep_idt>, std::vector<sitet *>> local_sites;
+  for(auto &site : sites)
+  {
+    if(site.receiver.size() != 1)
+      continue;
+    const origint &r = site.receiver.front();
+    if(r.kind == origint::kindt::FIELD)
+    {
+      const auto stores = field_stores.find(r.field);
+      if(
+        stores != field_stores.end() && stores->second.size() == 1 &&
+        *stores->second.begin() == "java.util.LinkedList")
+      {
+        field_sites[r.field].push_back(&site);
+      }
+    }
+    else if(
+      r.kind == origint::kindt::ALLOCATION && r.name == "java.util.LinkedList")
+    {
+      local_sites[{site.function, r.symbol}].push_back(&site);
+    }
+  }
+  // the views (iterators) of a holder must only be iterated
+  auto views_iterate = [&](const std::vector<sitet *> &holder_sites)
+  {
+    for(const sitet *s : holder_sites)
+    {
+      if(s->call.operation.kind != perf_rust_opt::VIEW)
+        continue;
+      const goto_programt::const_targett view = s->at;
+      const auto records = uses(
+        *s->function,
+        [&](const exprt &e)
+        {
+          if(e.id() != ID_symbol)
+            return false;
+          const auto d =
+            s->function->definitions.find(to_symbol_expr(e).identifier());
+          return d != s->function->definitions.end() && d->second.size() == 1 &&
+                 d->second.front() == view;
+        });
+      for(const auto &record : records)
+      {
+        if(record.kind == uset::RECEIVER)
+        {
+          const auto method = split_method(id2string(record.name));
+          if(
+            !method.has_value() ||
+            (method->name != "hasNext" && method->name != "next" &&
+             method->name != "hasPrevious" && method->name != "previous" &&
+             method->name != "forEachRemaining" &&
+             method->name != "nextIndex" && method->name != "previousIndex"))
+          {
+            return false;
+          }
+        }
+        else if(record.kind != uset::COPY && record.kind != uset::READ)
+          return false;
+      }
+    }
+    return true;
+  };
+  auto report = [&](
+                  const std::vector<sitet *> &holder_sites,
+                  const std::string &holder,
+                  const std::optional<std::string> &escaped)
+  {
+    std::set<std::string> operations;
+    for(const sitet *s : holder_sites)
+    {
+      if(allowed.count(s->call.method) == 0)
+        return;
+      if(
+        (s->call.method == "add" &&
+         s->call.parameters != "(Ljava/lang/Object;)") ||
+        (s->call.method == "addAll" &&
+         s->call.parameters != "(Ljava/util/Collection;)") ||
+        (s->call.method == "listIterator" && s->call.parameters != "()"))
+      {
+        return;
+      }
+      operations.insert(s->call.method);
+    }
+    if(!views_iterate(holder_sites))
+      return;
+    if(escaped.has_value() && !recall)
+      return;
+    std::string list;
+    for(const auto &o : operations)
+      list += (list.empty() ? "" : ", ") + o;
+    for(sitet *s : holder_sites)
+    {
+      const std::string &m = s->call.method;
+      if(
+        m != "add" && m != "addLast" && m != "offer" && m != "offerLast" &&
+        m != "addAll")
+        continue;
+      perf_jm_candidatet c = make_candidate(
+        *s->function,
+        s->at,
+        "linked-list",
+        s->receiver,
+        24,
+        4.9,
+        "LinkedList: " + holder,
+        "an ArrayList");
+      perf_findingt &r = c.record;
+      r.operation = m +
+                    " to a LinkedList that is only appended to and "
+                    "iterated";
+      r.size_expression =
+        "each item is a LinkedList node of 24 bytes, against 4.9 bytes per "
+        "item in an ArrayList (a slot of 4 bytes and the spare capacity) (" +
+        std::string{cost_model} + ")";
+      r.fix = "use an ArrayList (or an ArrayDeque for a queue)";
+      r.notes.push_back(
+        "the operations on the list (" + holder + ") in the model: " + list +
+        "; none inserts or removes at the front or in the middle");
+      if(escaped.has_value())
+      {
+        r.low_confidence = "the list is " + *escaped +
+                           ": code outside the model may use it "
+                           "otherwise";
+      }
+      add(*s->function, std::move(c));
+    }
+  };
+  std::set<perf_fieldt> linked_fields;
+  for(const auto &entry : field_sites)
+    linked_fields.insert(entry.first);
+  const auto all_uses = field_uses(linked_fields);
+  for(auto &entry : field_sites)
+  {
+    const perf_fieldt &field = entry.first;
+    std::optional<std::string> escaped;
+    bool other_operations = false;
+    const auto u = all_uses.find(field);
+    if(u != all_uses.end())
+    {
+      for(const auto &use : u->second)
+      {
+        if(!escaped.has_value())
+          escaped = escape(*use.first, {use.second});
+        // receivers of calls that are not in the table (sort, subList,
+        // removeFirstOccurrence, ...)
+        const use_recordt &record = use.second;
+        if(record.kind != uset::RECEIVER || table_call(*record.at, ns))
+          continue;
+        const auto method = split_method(id2string(record.name));
+        if(
+          !method.has_value() ||
+          (allowed.count(method->name) == 0 && method->name != "<init>"))
+        {
+          other_operations = true;
+        }
+      }
+    }
+    if(!other_operations)
+      report(entry.second, "the field " + field_text(field), escaped);
+  }
+  for(auto &entry : local_sites)
+  {
+    functiont &f = *entry.first.first;
+    const irep_idt symbol = entry.first.second;
+    const auto records = uses(
+      f,
+      [&symbol](const exprt &e) {
+        return e.id() == ID_symbol && to_symbol_expr(e).identifier() == symbol;
+      });
+    bool other_operations = false;
+    for(const auto &record : records)
+    {
+      if(record.kind != uset::RECEIVER || table_call(*record.at, ns))
+        continue;
+      const auto method = split_method(id2string(record.name));
+      if(
+        !method.has_value() ||
+        (allowed.count(method->name) == 0 && method->name != "<init>"))
+      {
+        other_operations = true;
+      }
+    }
+    if(!other_operations)
+      report(entry.second, "allocated in " + pretty(f.id), escape(f, records));
+  }
+}
+
+void jm_analysist::per_object()
+{
+  if(per_object_classes.empty())
+    return;
+  // the fills and the escapes of each field
+  std::map<perf_fieldt, std::vector<const sitet *>> fills;
+  for(const auto &site : sites)
+  {
+    if(
+      site.receiver.size() != 1 ||
+      site.receiver.front().kind != origint::kindt::FIELD)
+      continue;
+    const auto &field = site.receiver.front().field;
+    if(constructor_fields.count(field) == 0)
+      continue;
+    const auto kind = site.call.operation.kind;
+    if(
+      kind == perf_rust_opt::PUSH || kind == perf_rust_opt::INSERT ||
+      kind == perf_rust_opt::APPEND)
+    {
+      fills[field].push_back(&site);
+    }
+  }
+  std::map<perf_fieldt, std::string> exclusions;
+  for(const auto &entry : constructor_fields)
+  {
+    const perf_fieldt &field = entry.first;
+    const auto stores = field_stores.find(field);
+    if(stores != field_stores.end() && stores->second.size() != 1)
+    {
+      exclusions[field] = "other values are stored into it";
+      continue;
+    }
+    for(const sitet *fill : fills[field])
+    {
+      const auto method = split_method(id2string(fill->function->id));
+      if(
+        !method.has_value() || method->name != "<init>" ||
+        "java::" + method->class_name != id2string(field.tag))
+      {
+        exclusions[field] = "filled by " + pretty(fill->function->id);
+        break;
+      }
+      if(
+        in_loop(*fill->function, fill->at) ||
+        fill->call.operation.kind == perf_rust_opt::APPEND)
+      {
+        exclusions[field] = "filled in a loop of the constructor";
+        break;
+      }
+    }
+  }
+  // escapes: one scan over all functions for all candidate fields
+  std::set<perf_fieldt> candidates;
+  for(const auto &entry : constructor_fields)
+  {
+    if(exclusions.count(entry.first) == 0)
+      candidates.insert(entry.first);
+  }
+  std::map<perf_fieldt, std::string> escapes;
+  for(const auto &entry : field_uses(candidates))
+  {
+    for(const auto &use : entry.second)
+    {
+      if(const auto how = escape(*use.first, {use.second}))
+      {
+        escapes[entry.first] = *how;
+        break;
+      }
+    }
+  }
+  // the allocations of the classes (and their subclasses) in loops
+  for(auto &fentry : functions)
+  {
+    functiont &f = fentry.second;
+    forall_goto_program_instructions(it, *f.body)
+    {
+      if(
+        !it->is_assign() || it->assign_lhs().id() != ID_symbol ||
+        id2string(to_symbol_expr(it->assign_lhs()).identifier())
+            .find("::new_tmp") == std::string::npos ||
+        it->assign_rhs().id() != ID_side_effect)
+      {
+        continue;
+      }
+      std::string c = pointed_class(it->assign_lhs().type());
+      if(c.empty())
+        continue;
+      // the class and its superclasses in the model
+      std::vector<perf_fieldt> fields;
+      for(std::size_t depth = 0; depth < 16 && !c.empty(); ++depth)
+      {
+        const auto p = per_object_classes.find(c);
+        if(p != per_object_classes.end())
+          fields.insert(fields.end(), p->second.begin(), p->second.end());
+        const symbolt *s = goto_model.symbol_table.lookup("java::" + c);
+        if(s == nullptr || s->type.id() != ID_struct)
+          break;
+        const auto &bases = to_struct_type(s->type).bases();
+        if(bases.empty())
+          break;
+        const std::string base =
+          id2string(bases.front().type().get_identifier());
+        c = base.compare(0, 6, "java::") == 0 ? base.substr(6) : std::string{};
+      }
+      if(fields.empty() || !in_loop(f, it))
+        continue;
+      double bytes = 0;
+      double alternative = 0;
+      std::string list;
+      std::vector<std::string> notes;
+      std::optional<std::string> escaped;
+      for(const auto &field : fields)
+      {
+        if(exclusions.count(field) != 0)
+          continue;
+        const auto e = escapes.find(field);
+        if(e != escapes.end())
+        {
+          if(!recall)
+            continue;
+          escaped = field_text(field) + " is " + e->second;
+        }
+        const std::string inner =
+          short_name(constructor_fields.at(field).first);
+        const std::size_t k = std::min<std::size_t>(fills[field].size(), 3);
+        bytes += double(collection_bytes(inner, k));
+        alternative += double(compact_bytes(inner, k));
+        list +=
+          (list.empty() ? "" : ", ") + field_text(field) + " (a " + inner +
+          ", " +
+          (k == 0 ? std::string{"never filled"}
+                  : "filled with " + std::to_string(k) +
+                      (k == 1 ? " item" : " items") + " by the constructor") +
+          ")";
+        notes.push_back(
+          field_text(field) + " is allocated at " +
+          location_text(constructor_fields.at(field).second));
+      }
+      if(list.empty() || bytes <= alternative)
+        continue;
+      const std::string allocated = pointed_class(it->assign_lhs().type());
+      perf_jm_candidatet candidate = make_candidate(
+        f,
+        it,
+        "per-object",
+        {},
+        bytes,
+        alternative,
+        "new " + allocated + ": " + list,
+        "allocate when first needed, or an exact array");
+      perf_findingt &r = candidate.record;
+      r.operation = "new " + allocated + " with " + list;
+      std::ostringstream cost;
+      cost << "each " << allocated << " allocates " << list << ": " << bytes
+           << " bytes per object against " << alternative
+           << " if allocated when first needed or as an exact array ("
+           << cost_model << ")";
+      r.size_expression = cost.str();
+      r.fix =
+        "allocate the collection when it is first needed (or use "
+        "Collections.emptyList()/Map.of() and a small array for the "
+        "few items)";
+      r.notes.insert(r.notes.end(), notes.begin(), notes.end());
+      if(escaped.has_value())
+      {
+        r.low_confidence = *escaped + ": code outside the model may fill it";
+      }
+      // the object is kept if it is stored, returned or passed on
+      const irep_idt symbol = to_symbol_expr(it->assign_lhs()).identifier();
+      auto records = uses(
+        f,
+        [&symbol](const exprt &e) {
+          return e.id() == ID_symbol &&
+                 to_symbol_expr(e).identifier() == symbol;
+        });
+      records.erase(
+        std::remove_if(
+          records.begin(),
+          records.end(),
+          [](const use_recordt &u)
+          {
+            const auto m = split_method(id2string(u.name));
+            return u.kind == uset::ARGUMENT && m.has_value() &&
+                   m->name == "<init>";
+          }),
+        records.end());
+      const auto kept = escape(f, records);
+      json_objectt &details = to_json_object(r.details);
+      details["retained"] =
+        json_stringt{kept.has_value() ? "the object is " + *kept : ""};
+      r.notes.erase(r.notes.begin());
+      r.notes.insert(
+        r.notes.begin(),
+        kept.has_value() ? "the object is " + *kept
+                         : "the object does not outlive " + pretty(f.id));
+      add(f, std::move(candidate));
+    }
+  }
+}
+
+std::map<irep_idt, std::vector<perf_jm_candidatet>> jm_analysist::operator()()
+{
+  scan_stores();
+  scan_sites();
+  for(auto &site : sites)
+    item_rules(site);
+  linked_lists();
+  per_object();
+  return std::move(result);
+}
+} // namespace
+
+std::map<irep_idt, std::vector<perf_jm_candidatet>> perf_jvm_memory_candidates(
+  const goto_modelt &goto_model,
+  const std::set<irep_idt> &exported,
+  bool recall)
+{
+  jm_analysist analysis{goto_model, exported, recall};
+  return analysis();
+}
+
+void perf_jvm_memory_score(perf_findingt &finding)
+{
+  if(!finding.details.is_object())
+    return;
+  json_objectt &details = to_json_object(finding.details);
+  const jsont &saving = details["savingPerItem"];
+  const double bytes = saving.is_number() ? std::stod(saving.value) : 0;
+  double weight = 2;
+  std::string evidence = "a loop (no size gating)";
+  if(!finding.in_loop)
+  {
+    weight = 1;
+    evidence = "once per call of an exported method";
+  }
+  else if(finding.size.has_value())
+  {
+    switch(finding.size->category)
+    {
+    case perf_size_categoryt::LARGE:
+      weight = 3;
+      evidence = "a loop whose trip count grows with the input";
+      break;
+    case perf_size_categoryt::UNKNOWN:
+      weight = 2;
+      evidence = "a loop of unknown trip count";
+      break;
+    case perf_size_categoryt::SMALL:
+      weight = 0.5;
+      evidence = "a loop with a small trip count";
+      break;
+    }
+    // (a finding that is never large for its rule: the gating's category
+    // before the rule's limit)
+    if(
+      finding.not_large.has_value() &&
+      finding.size->category == perf_size_categoryt::UNKNOWN &&
+      finding.size->reason.find(*finding.not_large) != std::string::npos)
+    {
+      weight = 3;
+      evidence = "a loop whose trip count grows with the input";
+    }
+  }
+  const jsont &retained = details["retained"];
+  const bool kept = retained.is_string() && !retained.value.empty();
+  if(!kept)
+    weight /= 2;
+  finding.score = bytes * weight;
+  std::ostringstream text;
+  text << std::fixed << std::setprecision(1) << weight;
+  details["weight"] = json_numbert{text.str()};
+  details["itemEvidence"] = json_stringt{evidence};
+}

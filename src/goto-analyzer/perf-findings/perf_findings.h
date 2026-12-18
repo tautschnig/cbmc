@@ -56,6 +56,10 @@ Author: Michael Tautschnig
 ///   whole input is read into one buffer and processed by one pass that
 ///   only moves forward, so that peak memory is proportional to the input
 ///   (perf_whole_input.h).
+/// - J-M memory overhead per item in JVM collections (with --perf-jm): boxed
+///   numbers, small nested collections, collections as tuple keys,
+///   LinkedLists only appended to and iterated, default-capacity collections
+///   per small object, numbers kept as text (perf_jvm_memory.h).
 ///
 /// Each finding records the side conditions that make it valid and how they
 /// were established: by a sound static footprint analysis (`proven`), by a
@@ -102,6 +106,7 @@ class optionst;
   "(perf-rt)(perf-rt-only)" \
   "(perf-m1q)(perf-m1q-only)" \
   "(perf-m1r)(perf-m1r-only)" \
+  "(perf-jm)(perf-jm-only)" \
   "(perf-threaded-clients):" \
   "(perf-summaries-meta):(perf-interface-out):(perf-callee-report):" \
   "(perf-critical-sections)(perf-critical-sections-only)" \
@@ -198,15 +203,23 @@ class optionst;
   " iteration, a copy whose size grows with the iterations (each prefix of" \
   " a path, a snapshot of a growing buffer per item), so that the copies" \
   " take quadratic memory\n" \
-  " {y--perf-m1q-only} \t report only the M1q findings; the detector-only" \
+  " {y--perf-m1q-only} \t report only the M1q findings\n" \
+  " {y--perf-jm} \t also report J-M findings in JVM models: memory overhead" \
+  " per item of collections (boxed numbers, small collections nested per" \
+  " key, collections as keys of fixed arity, LinkedLists that are only" \
+  " appended to and iterated, default-capacity collections per small" \
+  " object, numbers kept as text), ranked by the bytes per item the fix" \
+  " saves times the evidence of many items\n" \
+  " {y--perf-jm-only} \t report only the J-M findings; the detector-only" \
   " options {y--perf-address-space-only}," \
   " {y--perf-critical-sections-only}, {y--perf-x1-only}, {y--perf-s1-only}," \
   " {y--perf-f9c-only}, {y--perf-j1-only}, {y--perf-l-only}," \
-  " {y--perf-rt-only}, {y--perf-m1q-only} and {y--perf-m1r-only} can be" \
-  " combined: the findings of each selected class are reported, and with" \
-  " one of them {y--perf-address-space}, {y--perf-critical-sections}," \
-  " {y--perf-x1}, {y--perf-s1}, {y--perf-l}, {y--perf-rt}, {y--perf-m1q}" \
-  " and {y--perf-m1r} select their classes as well\n" \
+  " {y--perf-rt-only}, {y--perf-m1q-only}, {y--perf-m1r-only} and" \
+  " {y--perf-jm-only} can be combined: the findings of each selected class" \
+  " are reported, and with one of them {y--perf-address-space}," \
+  " {y--perf-critical-sections}, {y--perf-x1}, {y--perf-s1}, {y--perf-l}," \
+  " {y--perf-rt}, {y--perf-m1q}, {y--perf-m1r} and {y--perf-jm} select" \
+  " their classes as well\n" \
   " {y--perf-threaded-clients} {ufile} \t read, per function, the client" \
   " packages that start threads and call it (lines: function, count," \
   " packages separated by commas); a library's P1 finding needs that the" \
@@ -324,7 +337,10 @@ struct perf_workt
     SYSTEM_CALLS,
     /// A copy kept per iteration whose size grows with the iterations
     /// (M1q): peak memory O(n^2) -> O(n), categorised by the trip count.
-    RETAINED_COPIES
+    RETAINED_COPIES,
+    /// Bytes stored per iteration (J-M): n items times the bytes per item
+    /// that the fix saves, categorised by the trip count.
+    MEMORY
   };
   kindt kind = kindt::QUADRATIC;
   /// TRAVERSAL: the call that traverses, the pointer to the traversed
@@ -416,12 +432,16 @@ struct perf_findingt
   /// with the library of each (perf_summary_databaset): the summaries of
   /// other models that the finding may rest on.
   std::map<irep_idt, irep_idt> external_summaries;
-  /// For C1 (critical sections), S1 and M1q: the ranking score, higher is
-  /// more promising (see perf_critical_sections.h, perf_m1q_rank).
+  /// For C1 (critical sections), S1, M1q and J-M: the ranking score, higher
+  /// is more promising (see perf_critical_sections.h, perf_m1q_rank and
+  /// perf_jvm_memory.h).
   double score = 0;
-  /// For C1, S1 and M1q: the features of the finding (an object), else
-  /// null.
+  /// For C1, S1 and M1q: the features of the finding (an object); for J-M
+  /// the bytes per item and the evidence (an object); else null.
   jsont details;
+  /// False for a J-M finding at a site that is executed once per call of an
+  /// exported method, not in a loop: the repetition is in the callers.
+  bool in_loop = true;
 };
 
 /// Replace each THROW instruction of \p goto_functions by a jump to the end

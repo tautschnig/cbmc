@@ -53,6 +53,7 @@ Author: Michael Tautschnig
 #include "perf_detector.h"
 #include "perf_gating.h"
 #include "perf_jvm.h"
+#include "perf_jvm_memory.h"
 #include "perf_layout.h"
 #include "perf_library.h"
 #include "perf_library_ops.h"
@@ -468,6 +469,8 @@ void perf_findings_options(const cmdlinet &cmdline, optionst &options)
     options.set_option("perf-m1q-only", cmdline.isset("perf-m1q-only"));
     options.set_option("perf-m1r", cmdline.isset("perf-m1r"));
     options.set_option("perf-m1r-only", cmdline.isset("perf-m1r-only"));
+    options.set_option("perf-jm", cmdline.isset("perf-jm"));
+    options.set_option("perf-jm-only", cmdline.isset("perf-jm-only"));
     if(cmdline.isset("perf-threaded-clients"))
     {
       options.set_option(
@@ -576,7 +579,9 @@ void perf_findings_options(const cmdlinet &cmdline, optionst &options)
          "perf-rt-only",
          "perf-m1q",
          "perf-m1q-only",
-         "perf-m1r-only"})
+         "perf-m1r-only",
+         "perf-jm",
+         "perf-jm-only"})
     {
       if(cmdline.isset(option))
       {
@@ -631,8 +636,8 @@ int perf_findings(
   // The detector-only options select their classes; several select the
   // findings of each, together with the classes that --perf-address-space,
   // --perf-critical-sections, --perf-x1, --perf-s1, --perf-l, --perf-rt,
-  // --perf-m1q and --perf-m1r add. Without one, the loop detectors run (and
-  // J1).
+  // --perf-m1q, --perf-m1r and --perf-jm add. Without one, the loop detectors
+  // run (and J1).
   const bool address_space_only =
     options.get_bool_option("perf-address-space-only");
   const bool critical_sections_only =
@@ -645,9 +650,11 @@ int perf_findings(
   const bool rt_only = options.get_bool_option("perf-rt-only");
   const bool m1q_only = options.get_bool_option("perf-m1q-only");
   const bool m1r_only = options.get_bool_option("perf-m1r-only");
+  const bool jm_only = options.get_bool_option("perf-jm-only");
   const bool loop_detectors = !address_space_only && !critical_sections_only &&
                               !x1_only && !s1_only && !f9c_only && !j1_only &&
-                              !l_only && !rt_only && !m1q_only && !m1r_only;
+                              !l_only && !rt_only && !m1q_only && !m1r_only &&
+                              !jm_only;
   const bool m1q = m1q_only || options.get_bool_option("perf-m1q");
   const bool address_space =
     address_space_only || options.get_bool_option("perf-address-space");
@@ -656,6 +663,8 @@ int perf_findings(
   const bool layout = l_only || options.get_bool_option("perf-l");
   const bool rt = rt_only || options.get_bool_option("perf-rt");
   const bool m1r = m1r_only || options.get_bool_option("perf-m1r");
+  // (J-M findings exist only in JVM models)
+  const bool jm_selected = jm_only || options.get_bool_option("perf-jm");
   if(critical_sections)
   {
     perf_critical_section_optionst census_options;
@@ -667,7 +676,7 @@ int perf_findings(
       goto_model, census_options, message_handler, findings);
     if(
       critical_sections_only && !address_space && !x1 && !s1 && !f9c_only &&
-      !j1_only && !layout && !rt && !m1q && !m1r)
+      !j1_only && !layout && !rt && !m1q && !m1r && !jm_selected)
     {
       const auto end = std::chrono::steady_clock::now();
       statistics.seconds = std::chrono::duration<double>(end - start).count();
@@ -786,6 +795,7 @@ int perf_findings(
       return CPROVER_EXIT_SUCCESS;
     }
   }
+  const bool jm = jvm_model && jm_selected;
   perf_type_factst type_facts = database.type_facts;
   collect_type_facts(goto_model, type_facts);
 
@@ -986,6 +996,8 @@ int perf_findings(
   // (and so has M1q, whose findings would otherwise change the size
   // categories of the other classes' findings in the same model)
   std::unique_ptr<perf_gatingt> m1q_gating;
+  // (and so has J-M, whose loops are the loops that store items)
+  std::unique_ptr<perf_gatingt> jm_gating;
   std::optional<std::set<irep_idt>> exported;
   if(address_space || x1 || layout || rt || m1r)
   {
@@ -1057,7 +1069,7 @@ int perf_findings(
       dropped,
       log);
   }
-  if(!loop_detectors && !s1 && !f9c_only && !j1_only && !m1q)
+  if(!loop_detectors && !s1 && !f9c_only && !j1_only && !m1q && !jm)
   {
     if(layout)
       perf_layout_rank(findings);
@@ -1091,7 +1103,7 @@ int perf_findings(
   }
   if(
     !options.get_bool_option("perf-no-gating") &&
-    (loop_detectors || s1 || f9c_only || m1q))
+    (loop_detectors || s1 || f9c_only || m1q || jm))
   {
     perf_gating_optionst gating_options;
     if(options.is_set("perf-bound-time-budget"))
@@ -1126,6 +1138,11 @@ int perf_findings(
       m1q_gating = std::make_unique<perf_gatingt>(
         goto_model, ns, gating_options, message_handler);
     }
+    if(jm && (loop_detectors || f9c_only || s1 || m1q))
+    {
+      jm_gating = std::make_unique<perf_gatingt>(
+        goto_model, ns, gating_options, message_handler);
+    }
   }
   std::unique_ptr<perf_small_iot> small_io;
   if(s1)
@@ -1137,6 +1154,19 @@ int perf_findings(
   // in the functions with a call that it may report, and S1 (with
   // --perf-s1-only or --perf-s1) only in those with a call that it may
   // report (none with the other detector-only options alone).
+  // J-M (--perf-jm, --perf-jm-only): the sites that store items, by
+  // function; those in loops are reported by the detectors
+  std::map<irep_idt, std::vector<perf_jm_candidatet>> jm_candidates;
+  if(jm)
+  {
+    jm_candidates = perf_jvm_memory_candidates(
+      goto_model, jvm_exported, options.get_bool_option("perf-recall"));
+    std::size_t count = 0;
+    for(const auto &entry : jm_candidates)
+      count += entry.second.size();
+    log.status() << "perf-findings: J-M: " << count << " candidate sites in "
+                 << jm_candidates.size() << " functions" << messaget::eom;
+  }
   std::set<irep_idt> removing;
   for(const auto &entry : summaries)
   {
@@ -1152,7 +1182,14 @@ int perf_findings(
       (loop_detectors || small_io->has_candidates(entry.first));
     const bool f9c_function =
       !loop_detectors && f9c_only && f9c_candidates(entry.second, removing);
-    if(!loop_detectors && !s1_function && !f9c_function && !m1q)
+    const auto jm_entry = jm_candidates.find(entry.first);
+    const bool jm_function =
+      jm_entry != jm_candidates.end() &&
+      std::any_of(
+        jm_entry->second.begin(),
+        jm_entry->second.end(),
+        [](const perf_jm_candidatet &candidate) { return candidate.in_loop; });
+    if(!loop_detectors && !s1_function && !f9c_function && !m1q && !jm_function)
       continue;
     if(!perf_analysed(entry.second))
     {
@@ -1202,6 +1239,11 @@ int perf_findings(
     if(f9c_function)
       detector.f9c_only = &removing;
     detector.m1q = m1q;
+    if(jm_function)
+    {
+      detector.jm_candidates = &jm_entry->second;
+      detector.jm_gating = jm_gating.get();
+    }
     detector();
     statistics.loops += detector.loops;
     statistics.bmc_checks += detector.bmc_checks;
@@ -1237,6 +1279,35 @@ int perf_findings(
       findings.push_back(finding);
     }
   }
+  if(jm)
+  {
+    // J-M sites outside loops, in exported methods, that store into a
+    // field: once per call (per request)
+    for(const auto &entry : jm_candidates)
+    {
+      for(const auto &candidate : entry.second)
+      {
+        if(candidate.in_loop || !candidate.exported || !candidate.field)
+          continue;
+        perf_findingt finding = candidate.record;
+        finding.in_loop = false;
+        if(!options.get_bool_option("perf-no-gating"))
+        {
+          perf_size_gatet size;
+          size.category = perf_size_categoryt::UNKNOWN;
+          size.reason =
+            "the item is stored once per call of an exported method: the "
+            "items are its calls (per request), the repetition is in the "
+            "callers";
+          size.saving = "n items x the bytes per item in the cost";
+          size.trip_count = "the calls of the method (n)";
+          size.work = "one item stored";
+          finding.size = size;
+        }
+        findings.push_back(std::move(finding));
+      }
+    }
+  }
   for(auto &finding : findings)
   {
     finding.external_summaries =
@@ -1261,6 +1332,11 @@ int perf_findings(
   {
     statistics.bound_functions += m1q_gating->bound_functions;
     statistics.bound_seconds += m1q_gating->bound_seconds;
+  }
+  if(jm_gating)
+  {
+    statistics.bound_functions += jm_gating->bound_functions;
+    statistics.bound_seconds += jm_gating->bound_seconds;
   }
 
   if(rust_model)
@@ -1319,6 +1395,29 @@ int perf_findings(
     perf_m1q_rank(findings);
   if(m1r)
     perf_whole_input_rank(findings);
+  if(jm)
+  {
+    // J-M findings by their score, after the other findings
+    for(auto &finding : findings)
+    {
+      if(finding.finding_class == "J-M")
+        perf_jvm_memory_score(finding);
+    }
+    const auto first = std::stable_partition(
+      findings.begin(),
+      findings.end(),
+      [](const perf_findingt &finding)
+      { return finding.finding_class != "J-M"; });
+    std::stable_sort(
+      first,
+      findings.end(),
+      [](const perf_findingt &a, const perf_findingt &b)
+      { return a.score > b.score; });
+    log.status() << "perf-findings: J-M: "
+                 << std::distance(first, findings.end()) << " findings"
+                 << messaget::eom;
+  }
+
   if(small_io)
   {
     perf_small_io_rank(findings);

@@ -22,6 +22,7 @@ Author: Michael Tautschnig
 
 #include "perf_findings.h"
 #include "perf_function_context.h"
+#include "perf_jvm_memory.h"
 
 #include <map>
 #include <optional>
@@ -176,6 +177,13 @@ public:
   /// If set (`--perf-m1q` or `--perf-m1q-only`), the detector for M1q runs
   /// in every loop (perf_detect_m1q.cpp), also with `detectors_only`.
   bool m1q = false;
+  /// If set (`--perf-jm`, `--perf-jm-only`): the J-M candidates of the
+  /// function (perf_jvm_memory.h). Those whose site is in a loop are
+  /// reported in their innermost loop and gated by its trip count; with the
+  /// detector-only options, only the loops with such a site are analysed.
+  const std::vector<perf_jm_candidatet> *jm_candidates = nullptr;
+  /// If set, the J-M findings are gated by this gating instead of `gating`.
+  perf_gatingt *jm_gating = nullptr;
 
   std::size_t loops = 0;
   std::size_t bmc_checks = 0;
@@ -304,6 +312,9 @@ protected:
   std::string call_text(goto_programt::const_targett call) const;
 
   void detect_f1(const loop_contextt &loop);
+  /// J-M: report the candidates (jm_candidates) whose innermost loop is
+  /// \p loop.
+  void detect_jm(const loop_contextt &loop);
   /// F2: \p call (in every iteration of \p loop) traverses an object
   /// that the loop does not modify.
   void detect_f2(const loop_contextt &loop, goto_programt::const_targett call);

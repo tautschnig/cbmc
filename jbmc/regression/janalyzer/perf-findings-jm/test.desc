@@ -1,0 +1,53 @@
+CORE
+Memory1
+--no-lazy-methods --perf-findings --perf-jm --perf-no-gating -cp target/classes
+^EXIT=0$
+^SIGNAL=0$
+^Memory1\.java:31: J-M \[proven\] in Memory1\.boxedKeys\(long\[\], java\.lang\.String\[\]\): put of a boxed Long key
+^  cost: each item stores a boxed Long key \(Memory1\.java:31\) in a HashMap: 64\.4 bytes per item against 25\.2 with primitives
+^  pattern: box$
+^Memory1\.java:39: J-M \[proven\] in Memory1\.boxedList\(int\[\]\): add of a boxed Integer element
+^  note: the collection is a local collection returned by Memory1\.boxedList\(int\[\]\)
+^Memory1\.java:63: J-M \[proven\] in Memory1\.nested\(java\.lang\.String\[\], java\.lang\.String\[\]\): computeIfAbsent of a HashSet per key
+^  pattern: nested$
+^Memory1\.java:75: J-M \[proven\] in Memory1\.nestedPut\(java\.lang\.String\[\], java\.lang\.String\[\]\): put of a new HashSet per key
+^Memory1\.java:85: J-M \[proven\] in Memory1\.tupleKeys\(int\[\], java\.lang\.Object\[\], java\.lang\.String\[\]\): put with a key built by Arrays\.asList of 2 items
+^  pattern: tuple$
+^  note: one item is a boxed number, which becomes a primitive field$
+^Memory1\.java:107: J-M \[proven\] in Memory1\.append\(java\.lang\.String\[\]\): add to a LinkedList that is only appended to and iterated
+^  note: the operations on the list \(the field Memory1\.log\) in the model: add, iterator; none inserts or removes at the front or in the middle$
+^Memory1\.java:151: J-M \[proven\] in Memory1\.numbers\(int\[\]\): add of an element formatted by String\.valueOf\(I\)
+^  pattern: number-text$
+^Memory1\.java:169: J-M \[proven\] in Memory1\.register\(long, java\.lang\.String\): put of a boxed Long key
+^  function at Memory1\.java:169$
+^Memory1\.java:271: J-M \[proven\] in Records\.items\(java\.lang\.String\[\]\): new Item with Item\.attributes \(a HashMap, filled with 1 item by the constructor\)
+^  pattern: per-object$
+^  score: 272\.00$
+^Memory1\.java:304: F6 \[proven\] in Records\.drop
+^Memory1\.java:313: F6 \[proven\] in Records\.search
+--
+in Memory1\.primitive
+in Memory1\.existingKeys
+in Memory1\.classKeys
+in Memory1\.listOfKeys
+in Memory1\.enqueue
+in Memory1\.collect
+in Memory1\.states
+in Memory1\.registerPrivately
+in Records\.tagged
+in Records\.exposed
+in Records\.copy
+^low-confidence findings
+--
+J-M with all detectors (--perf-jm): a boxed Long key per record of a HashMap,
+a boxed Integer per element, a HashSet per key (computeIfAbsent, and get and
+put), a two-element Arrays.asList key, a LinkedList only appended to and
+iterated, numbers kept as text, a boxed key once per call of a public method
+into a field (no loop: "function at"), and a HashMap per object filled by
+the constructor of a class allocated in a loop. Not reported: primitive
+arrays, keys boxed by the caller, a key class with two fields, List.of of two
+items, a LinkedList used as a queue or whose iterator removes, enumeration
+names and literals, a private method without a loop, a list filled by a
+method other than the constructor, a map exposed by a getter, and (default
+mode) a LinkedList that is returned. The F6 and J1 findings are reported as
+without the option.

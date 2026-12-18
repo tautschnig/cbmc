@@ -239,6 +239,12 @@ static const char *class_description(const std::string &finding_class)
            "into one buffer and processed by one pass that only moves "
            "forward, so that peak memory grows with the input where a "
            "bounded buffer would do";
+  if(finding_class == "J-M")
+    return "Memory overhead per item in a JVM collection: boxed numbers, "
+           "small collections nested per key, collections as keys of fixed "
+           "arity, LinkedLists only appended to and iterated, "
+           "default-capacity collections per small object, numbers kept as "
+           "text";
   return "Quadratic accumulation: each append costs time linear in the size "
          "accumulated so far";
 }
@@ -250,7 +256,7 @@ static jsont sarif_report(const std::vector<perf_findingt> &findings)
                           "F8",    "P1",     "X1",       "X1p",     "X1b",
                           "C1",    "S1",     "L-pad",    "L-chunk", "L-cap",
                           "P-max", "RT-ins", "RT-cache", "RT-pool", "RT-cap",
-                          "M1q",   "M1r"};
+                          "M1q",   "M1r",    "J-M"};
   for(const char *id : ids)
   {
     json_objectt rule;
@@ -518,10 +524,16 @@ static void text_finding(const perf_findingt &finding, std::ostream &out)
   else
   {
     // F8 findings have no loop: the cost arises in the callers.
-    out << (finding.finding_class == "F8" || finding.pattern == "J1"
+    out << (finding.finding_class == "F8" || finding.pattern == "J1" ||
+                !finding.in_loop
               ? "\n  function at "
               : "\n  loop at ")
         << text_location(finding.loop_location);
+    if(finding.finding_class == "J-M")
+    {
+      out << "\n  score: " << std::fixed << std::setprecision(2)
+          << finding.score << std::defaultfloat;
+    }
   }
   out << "\n  cost: " << finding.size_expression << "\n  fix: " << finding.fix
       << '\n';

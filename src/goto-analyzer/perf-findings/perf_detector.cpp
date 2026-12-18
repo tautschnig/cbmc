@@ -1132,6 +1132,24 @@ perf_findingt perf_detectort::make_record(
   return record;
 }
 
+void perf_detectort::detect_jm(const loop_contextt &loop)
+{
+  for(const auto &candidate : *jm_candidates)
+  {
+    const auto entry = innermost.find(candidate.site);
+    if(
+      !candidate.in_loop || entry == innermost.end() ||
+      entry->second != loop.header)
+    {
+      continue;
+    }
+    perf_findingt record = candidate.record;
+    record.function = context.function_id;
+    record.loop_location = loop.header->source_location();
+    findings.push_back(std::move(record));
+  }
+}
+
 bool perf_detectort::iterates(
   goto_programt::const_targett header,
   const natural_loopst::loopt &loop) const
@@ -1193,7 +1211,18 @@ void perf_detectort::operator()()
                     perf_f9c_candidate(t, *f9c_only);
       }
     }
-    if(!f9c_loop && small_io == nullptr && !m1q)
+    // (J-M in the loops that are the innermost loop of a candidate)
+    bool jm_loop = false;
+    if(jm_candidates != nullptr)
+    {
+      for(const auto &candidate : *jm_candidates)
+      {
+        const auto entry = innermost.find(candidate.site);
+        jm_loop |= candidate.in_loop && entry != innermost.end() &&
+                   entry->second == loop_entry.first;
+      }
+    }
+    if(!f9c_loop && small_io == nullptr && !m1q && !jm_loop)
       continue;
     ++loops;
     const loop_contextt loop =
@@ -1243,6 +1272,8 @@ void perf_detectort::operator()()
       detect_s1(loop);
     if(m1q)
       detect_m1q(loop);
+    if(jm_loop)
+      detect_jm(loop);
 
     // A loop with a small constant number of iterations saves only a
     // constant amount of work.
@@ -1265,6 +1296,7 @@ void perf_detectort::operator()()
       perf_gatingt *g =
         it->finding_class == "S1" && s1_gating != nullptr     ? s1_gating
         : it->finding_class == "M1q" && m1q_gating != nullptr ? m1q_gating
+        : it->finding_class == "J-M" && jm_gating != nullptr  ? jm_gating
                                                               : gating;
       if(g != nullptr)
         g->gate(context, loop, trip_count, *it);

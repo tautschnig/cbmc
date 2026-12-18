@@ -1,0 +1,17 @@
+CORE
+Memory1
+--no-lazy-methods --perf-findings --perf-jm-only --perf-no-gating --perf-recall -cp target/classes
+^EXIT=0$
+^SIGNAL=0$
+^low-confidence findings
+^Memory1\.java:\d+: J-M \[proven\] in Records\.exposed\(java\.lang\.String\[\]\): new Exposed with Exposed\.properties \(a HashMap, never filled\)
+^  confidence: low: Exposed\.properties is returned by Exposed\.properties\(\)
+^Memory1\.java:\d+: J-M \[proven\] in Records\.copy\(java\.lang\.String\[\]\): add to a LinkedList that is only appended to and iterated
+^  confidence: low: the list is returned by Records\.copy\(java\.lang\.String\[\]\)
+--
+in Records\.tagged
+in Memory1\.enqueue
+--
+With --perf-recall, a per-object collection passed out by a getter and a
+LinkedList that is returned are reported with low confidence (code outside
+the model may fill or use them otherwise).
