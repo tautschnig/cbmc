@@ -1,0 +1,19 @@
+CORE
+Union1
+--no-lazy-methods --perf-findings --perf-jm-only --perf-m1q-only --perf-m1r-only --perf-j1-only --perf-show-dropped --perf-show-small -cp target/classes
+^EXIT=0$
+^SIGNAL=0$
+^perf-findings: 4 findings, 0 dropped candidates
+^Union1\.java:18: J-M \[proven\] in Union1\.lengths\(java\.lang\.String\[\]\): add of a boxed Integer element
+^Union1\.java:27: M1q \[proven\] in Union1\.prefixes\(java\.lang\.String\): substring\(
+^Union1\.java:34: M1r \[proven\] in Union1\.countLines\(java\.lang\.String\): java\.nio\.file\.Files\.readAllBytes\(
+^Union1\.java:47: F6 \[proven\] in Union1\.drop\(java\.util\.ArrayList, java\.util\.List\): removeAll
+^  pattern: J1$
+--
+in Union1\.search
+^warning
+--
+The detector-only options of the memory classes combine on JVM bytecode:
+--perf-jm-only, --perf-m1q-only, --perf-m1r-only and --perf-j1-only report
+the J-M, M1q, M1r and J1 findings, the same records as the separate runs,
+and not the F6 search per item of the loop detectors.

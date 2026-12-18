@@ -1,0 +1,14 @@
+CORE
+memory.c
+--perf-findings --perf-m1q-only
+^EXIT=0$
+^SIGNAL=0$
+^memory\.c:56: M1q \[proven\] in prefixes: strndup\(name, i \+ .*1\)$
+^  size: unknown, saving peak memory O\(n\^2\) -> O\(n\)$
+^  trip count \(n\): unknown$
+--
+^memory\.c:\d+: (F\d|S1|X1|L|RT|M1r) 
+^warning
+--
+--perf-m1q-only alone: M1q's findings are gated (by the first gating
+instance, which no other class uses in this run).

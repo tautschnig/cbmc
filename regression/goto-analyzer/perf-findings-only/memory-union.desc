@@ -1,0 +1,26 @@
+CORE
+memory.c
+--perf-findings --perf-show-dropped --perf-show-small --perf-l-only --perf-rt-only --perf-m1q-only --perf-m1r-only --perf-s1-only --perf-x1-only --perf-f9c-only
+^EXIT=0$
+^SIGNAL=0$
+^perf-findings: 9 findings, 1 dropped candidates
+^memory\.c:44: L \[proven\] in read_records: struct record: 56 -> 40 bytes
+^memory\.c:133: RT \[proven\] in handle: insertion into global:history \(linked-list\)
+^memory\.c:47: RT \[proven\] in read_records: insertion into global:records \(linked-list\)
+^memory\.c:56: M1q \[proven\] in prefixes: strndup\(name, i \+ .*1\)$
+^memory\.c:66: M1r \[proven\] in fields: read\(client,
+^memory\.c:90: S1 \[proven\] in reply: write\(client,
+^memory\.c:148: S1 \[proven\] in main: handle\(client\)$
+^memory\.c:148: X1 \[proven\] in main: handle\(client\)$
+^memory\.c:107: F9 \[proven\] in consume: memmove\(
+^memory\.c:66: dropped S1 candidate in fields: read\(client,
+--
+^memory\.c:\d+: (F[0-8]|C1|P1) 
+^memory\.c:\d+: dropped F
+^warning
+--
+The detector-only options of the memory classes (--perf-l-only,
+--perf-rt-only, --perf-m1q-only, --perf-m1r-only) combine with each other
+and with those of batch 1 (here S1, X1 and F9c): the run reports the union
+of the selected classes, the same records as the separate runs, and not
+the F2 finding or the dropped F4 candidate of the loop detectors.

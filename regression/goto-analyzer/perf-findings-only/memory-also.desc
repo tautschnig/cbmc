@@ -1,0 +1,19 @@
+CORE
+memory.c
+--perf-findings --perf-show-dropped --perf-show-small --perf-critical-sections-only --perf-l --perf-rt --perf-m1q --perf-m1r
+^EXIT=0$
+^SIGNAL=0$
+^perf-findings: 5 findings, 0 dropped candidates
+^memory\.c:44: L \[proven\] in read_records:
+^memory\.c:133: RT \[proven\] in handle:
+^memory\.c:47: RT \[proven\] in read_records:
+^memory\.c:56: M1q \[proven\] in prefixes:
+^memory\.c:66: M1r \[proven\] in fields:
+--
+^memory\.c:\d+: (F\d|S1|X1|P1) 
+^memory\.c:\d+: dropped
+^warning
+--
+With a detector-only option (here the census's), --perf-l, --perf-rt,
+--perf-m1q and --perf-m1r select their classes as well: the census does
+not end the run before them.
