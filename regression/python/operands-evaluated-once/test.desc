@@ -1,0 +1,16 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 6.3.4, 6.3.2, 2.4.3: a built-in call's arguments, a subscript's
+value and index, and an f-string's fields are evaluated once each, in
+order (preevaluated_operandst): a keyword a built-in does not model was
+never evaluated (`print(f(1), sep=f(""))` called f once), `f(xs)[f(2)]`
+called f three times, and an f-string's fields were evaluated twice in
+a larger expression. The negations of all five assertions were proven at
+43e67a737c5 and before this change (false proofs).

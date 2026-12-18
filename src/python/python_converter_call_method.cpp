@@ -606,6 +606,78 @@ bool python_convertert::builtin_has_attribute(
   return it == attributes.end() || it->second.count(name) > 0;
 }
 
+bool python_convertert::has_effectful_call(const jsont &node) const
+{
+  if(node.is_array())
+  {
+    for(const auto &e : as_array(node))
+      if(has_effectful_call(e))
+        return true;
+    return false;
+  }
+  if(!node.is_object())
+    return false;
+  if(
+    is_node_type(node, "NamedExpr") || is_node_type(node, "Await") ||
+    is_node_type(node, "Yield") || is_node_type(node, "YieldFrom"))
+    return true;
+  if(is_node_type(node, "Call"))
+  {
+    const jsont &f = json_member(node, "func");
+    const bool builtin =
+      is_node_type(f, "Name") &&
+      is_python_builtin_name(json_string(json_member(f, "id"))) &&
+      symbol_table.lookup(
+        irep_idt{"python::" + json_string(json_member(f, "id"))}) == nullptr;
+    if(!builtin)
+      return true;
+  }
+  // (a lambda's body runs when it is called)
+  if(is_node_type(node, "Lambda"))
+    return false;
+  for(const auto &[k, v] : to_json_object(node))
+    if(k != "_type" && (v.is_object() || v.is_array()) && has_effectful_call(v))
+      return true;
+  return false;
+}
+
+python_convertert::preevaluated_operandst::preevaluated_operandst(
+  python_convertert &c,
+  const std::vector<const jsont *> &nodes,
+  const std::string &prefix)
+  : converter(c)
+{
+  for(const jsont *n : nodes)
+  {
+    if(
+      n == nullptr || !n->is_object() || !c.has_effectful_call(*n) ||
+      c.preconverted_values.count(n) != 0)
+      continue;
+    exprt v = c.convert_expression(*n);
+    if(v.is_nil())
+      continue;
+    static unsigned ctr = 0;
+    const std::string nm = prefix + std::to_string(ctr++);
+    const irep_idt id{c.qualify_name(nm)};
+    symbolt ts{id, v.type(), "python"};
+    ts.base_name = nm;
+    ts.is_lvalue = true;
+    ts.is_state_var = true;
+    ts.is_static_lifetime = c.current_function.empty();
+    c.symbol_table.add(ts);
+    const symbol_exprt t = c.symbol_table.lookup_ref(id).symbol_expr();
+    c.pending_checks.push_back(code_frontend_assignt{t, v});
+    c.preconverted_values[n] = t;
+    bound.push_back(n);
+  }
+}
+
+python_convertert::preevaluated_operandst::~preevaluated_operandst()
+{
+  for(const jsont *n : bound)
+    converter.preconverted_values.erase(n);
+}
+
 std::vector<const jsont *>
 python_convertert::preconvert_call_arguments(const jsont &call)
 {

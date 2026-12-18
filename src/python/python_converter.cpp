@@ -10491,6 +10491,14 @@ exprt python_convertert::convert_expression_impl(const jsont &expr)
   }
   else if(node_type == "JoinedStr")
   {
+    // PLR 2.4.3: the replacement fields, once each, left to right (the
+    // formatting below reads a field in each form it tries)
+    std::vector<const jsont *> fields;
+    if(json_member(expr, "values").is_array())
+      for(const auto &v : as_array(json_member(expr, "values")))
+        if(is_node_type(v, "FormattedValue"))
+          fields.push_back(&json_member(v, "value"));
+    const preevaluated_operandst pre{*this, fields, "__fstring_field_"};
     // PLR §2.4.3: f-strings — concatenate literal parts with formatted values
     const jsont &values = json_member(expr, "values");
     if(!values.is_array() || as_array(values).empty())

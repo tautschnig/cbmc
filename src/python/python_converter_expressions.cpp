@@ -777,6 +777,31 @@ exprt python_convertert::convert_subscript(const jsont &expr)
     }
   }
   exprt value = convert_expression(json_member(expr, "value"));
+  // PLR 6.3.2: the value, then the index, once each. The lowerings below
+  // read the index in each case they try (a runtime-typed value: one per
+  // kind), so an index with an effect is evaluated here, into a temporary
+  // they read; the bounds of a slice and the elements of a tuple index
+  // likewise.
+  std::vector<const jsont *> parts;
+  if(!value.is_nil())
+  {
+    const jsont &sl = json_member(expr, "slice");
+    if(is_node_type(sl, "Slice"))
+    {
+      for(const char *k : {"lower", "upper", "step"})
+        if(json_member(sl, k).is_object())
+          parts.push_back(&json_member(sl, k));
+    }
+    else if(is_node_type(sl, "Tuple"))
+    {
+      for(const auto &e : as_array(json_member(sl, "elts")))
+        if(!is_node_type(e, "Slice") && !is_node_type(e, "Starred"))
+          parts.push_back(&e);
+    }
+    else
+      parts.push_back(&sl);
+  }
+  const preevaluated_operandst pre{*this, parts, "__subscript_index_"};
   return convert_subscript_of(expr, std::move(value));
 }
 

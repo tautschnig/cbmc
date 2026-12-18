@@ -3387,6 +3387,29 @@ private:
   /// preconverted_values, for a call converted more than once (the
   /// branches of dispatch_method_by_tag). Returns the registered nodes.
   std::vector<const jsont *> preconvert_call_arguments(const jsont &call);
+  /// Whether evaluating \p node can have an effect on the program's
+  /// state: it calls something other than a built-in function, or holds
+  /// a named expression, an await or a yield.
+  bool has_effectful_call(const jsont &node) const;
+  /// The operands \p nodes of a lowering that reads them as it needs them
+  /// (maybe twice, or not at all), evaluated once, in order (PLR 6.15):
+  /// each with an effect is converted here into a temporary the lowering
+  /// then reads, until the scope ends.
+  class preevaluated_operandst
+  {
+  public:
+    preevaluated_operandst(
+      python_convertert &c,
+      const std::vector<const jsont *> &nodes,
+      const std::string &prefix);
+    ~preevaluated_operandst();
+    preevaluated_operandst(const preevaluated_operandst &) = delete;
+    preevaluated_operandst &operator=(const preevaluated_operandst &) = delete;
+
+  private:
+    python_convertert &converter;
+    std::vector<const jsont *> bound;
+  };
   /// The call dispatch_method_by_tag is converting the branches of (each
   /// branch's call is not dispatched again).
   const jsont *tag_split_call = nullptr;

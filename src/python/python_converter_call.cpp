@@ -364,6 +364,61 @@ exprt python_convertert::dispatch_closure_value(
 // empty series of arguments."
 exprt python_convertert::convert_call(const jsont &expr)
 {
+  // PLR 6.3.4: the arguments of a call are evaluated once, in order, before
+  // the call. A built-in's lowering reads its arguments as it needs them:
+  // it skipped a keyword it does not model (`print(x, sep=f())`,
+  // `int(s, base=f())`), read one twice, or read them out of order. An
+  // argument with an effect is evaluated here first, into a temporary
+  // the lowering then reads. (Displays and comprehensions are lowered
+  // element by element: a call with one of them is left as it is.)
+  std::vector<const jsont *> effectful;
+  {
+    const jsont &f = json_member(expr, "func");
+    const std::string fname =
+      is_node_type(f, "Name") ? json_string(json_member(f, "id")) : "";
+    if(
+      !fname.empty() && is_python_builtin_name(fname) &&
+      symbol_table.lookup(irep_idt{"python::" + fname}) == nullptr &&
+      symbol_table.lookup(irep_idt{qualify_name(fname)}) == nullptr)
+    {
+      bool decomposed = false;
+      auto consider = [&](const jsont &a)
+      {
+        if(!has_effectful_call(a))
+          return;
+        static const std::set<std::string> by_element = {
+          "List",
+          "Tuple",
+          "Set",
+          "Dict",
+          "ListComp",
+          "SetComp",
+          "DictComp",
+          "GeneratorExp",
+          "Lambda",
+          "Starred"};
+        if(by_element.count(json_string(json_member(a, "_type"))) != 0)
+          decomposed = true;
+        else
+          effectful.push_back(&a);
+      };
+      const jsont &args = json_member(expr, "args");
+      if(args.is_array())
+        for(const auto &a : as_array(args))
+          consider(a);
+      const std::size_t positional = effectful.size();
+      const jsont &kws = json_member(expr, "keywords");
+      if(kws.is_array())
+        for(const auto &k : as_array(kws))
+          consider(json_member(k, "value"));
+      // one positional argument is converted once, where the lowering
+      // reads it (some read the call it is: `tuple(h(xs))`); several, or a
+      // keyword, are evaluated here
+      if(decomposed || (effectful.size() == 1 && positional == 1))
+        effectful.clear();
+    }
+  }
+  const preevaluated_operandst pre{*this, effectful, "__builtin_arg_"};
   // A function returning a list by pointer (heap_container_returns): the call
   // denotes the list.
   exprt r = convert_call_impl(expr);
