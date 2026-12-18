@@ -2005,8 +2005,16 @@ bool m1r_analysist::file_size(
   if(depth > 4)
     return false;
   const exprt &e = skip_typecast(expr);
-  if(e.id() != ID_symbol)
+  // a variable, or what a pointer variable points to (`*size` of a
+  // helper's out parameter): its assignments in the function
+  const bool lvalue =
+    (e.id() == ID_symbol && is_local(to_symbol_expr(e).get_identifier())) ||
+    (e.id() == ID_dereference &&
+     skip_typecast(to_dereference_expr(e).pointer()).id() == ID_symbol);
+  if(!lvalue)
   {
+    if(e.id() == ID_symbol)
+      return false;
     for(const auto &op : e.operands())
     {
       if(file_size(function, op, depth + 1))
@@ -2014,24 +2022,28 @@ bool m1r_analysist::file_size(
     }
     return false;
   }
-  const irep_idt &id = to_symbol_expr(e).get_identifier();
-  if(!is_local(id))
-    return false;
   const goto_functiont *body = body_of(function);
   if(body == nullptr)
     return false;
+  auto same = [&e](const exprt &lhs)
+  {
+    const exprt &l = skip_typecast(lhs);
+    if(e.id() == ID_symbol)
+      return l == e;
+    return l.id() == ID_dereference &&
+           skip_typecast(to_dereference_expr(l).pointer()) ==
+             skip_typecast(to_dereference_expr(e).pointer());
+  };
   forall_goto_program_instructions(t, body->body)
   {
     if(
-      t->is_assign() && t->assign_lhs().id() == ID_symbol &&
-      to_symbol_expr(t->assign_lhs()).get_identifier() == id &&
+      t->is_assign() && same(t->assign_lhs()) &&
       file_size(function, t->assign_rhs(), depth + 1))
     {
       return true;
     }
     if(
-      t->is_function_call() && t->call_lhs().id() == ID_symbol &&
-      to_symbol_expr(t->call_lhs()).get_identifier() == id &&
+      t->is_function_call() && same(t->call_lhs()) &&
       t->call_function().id() == ID_symbol &&
       is_size_function(
         name_of(to_symbol_expr(t->call_function()).get_identifier())))
@@ -2942,6 +2954,37 @@ usest m1r_analysist::uses(
       (name == "strtok" || name == "strtok_r" || name == "__strtok_r");
     if(null_token)
       note_read(t);
+    // a function of the model or with unknown effects given the buffer's
+    // start, or a pointer into it, with an offset taken from its data
+    // (`get_u32(buffer, offset)`, `parse(buffer + offset)`): random access
+    if(!usage.has_value() && result.random.empty())
+    {
+      bool given_start = false;
+      for(const auto &a : arguments)
+      {
+        if(based_on(a, positions) && jumps(a) && result.random.empty())
+        {
+          result.random = "`" + text(function, a) + "` is passed to " + name +
+                          ", an offset taken from the buffer's data (" +
+                          where(t) + ")";
+        }
+        given_start |= is_start(a);
+      }
+      for(const auto &a : arguments)
+      {
+        if(!given_start || !result.random.empty())
+          break;
+        std::set<irep_idt> visited;
+        if(
+          !carries_pointer(a.type()) &&
+          data_derived(function, a, positions, visited))
+        {
+          result.random = name + " is given the buffer and `" +
+                          text(function, a) +
+                          "`, an offset taken from its data (" + where(t) + ")";
+        }
+      }
+    }
     for(std::size_t i = 0; i < arguments.size(); ++i)
     {
       if(!based_on(arguments[i], positions))
@@ -3546,13 +3589,15 @@ void m1r_analysist::findings(
         factor_text +=
           (factor_text.empty() ? " (" : ", ") + name + " x" + v.str();
       };
-      if(is_test_file(id2string(r.site->source_location().get_file())))
+      bool test = is_test_file(id2string(r.site->source_location().get_file()));
+      for(const auto &w : words(perf_aspace_display_name(f.first)))
+        test |= w == "test" || w == "tests" || w == "selftest";
+      if(test)
         factor("test code", 0.3);
-      if(
-        perf_aspace_is_setup_name(f.first) || perf_aspace_is_init_name(f.first))
-      {
-        factor("set-up", 0.3);
-      }
+      // (initialisation, not P1's set-up words: loading and opening a file
+      // is what M1r is about)
+      if(perf_aspace_is_init_name(f.first))
+        factor("initialisation", 0.3);
       if(!data.empty())
         finding.notes.push_back("data words: " + word_list(data));
       if(!factor_text.empty())

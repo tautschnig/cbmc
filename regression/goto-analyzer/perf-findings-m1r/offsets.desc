@@ -1,0 +1,23 @@
+CORE
+offsets.c
+--perf-findings --perf-m1r-only --perf-show-dropped
+activate-multi-line-match
+^EXIT=0$
+^SIGNAL=0$
+perf-findings: whole input: 4 read-all operations \(1 returned to callers\), 2 M1r findings \(0 small\)
+large-saving candidates:\noffsets.c:52: M1r \[proven\] in longest: load\(name, &size\)\n  loop at offsets.c:54
+note: read-all: a read of the file's size into `b` with fread \(offsets.c:21\)\n  note: through: load \(offsets.c:52\)
+note: rank: 3222\n
+offsets.c:69: M1r \[proven\] in test_load: load\(name, &size\)\n  loop at offsets.c:71
+note: rank: 966 \(test code x0.3\)
+offsets.c:30: dropped M1r candidate in tags: load\(name, &size\)\n  reason: random access: get_u32 is given the buffer and `\(size_t\)directory`, an offset taken from its data \(offsets.c:32\)
+--
+set-up
+^warning
+--
+A loader that stores the file's size from ftell through its out parameter
+reads the whole file (a read-all of its callers). Reading the directory of
+a file format through a helper, at offsets taken from the data, is random
+access; a helper that reads a line at a cursor is part of the forward
+pass. A test function's finding ranks x0.3; a function named for loading
+is not ranked down.
