@@ -72,6 +72,9 @@ struct jm_methodt
   std::string parameters;
 };
 
+/// \return the class, name and parameters of the Java method \p identifier
+///   (also with the `perf_jvm::opaque::` prefix of perf_jvm_lower), if it is
+///   one
 std::optional<jm_methodt> split_method(std::string identifier)
 {
   const std::string opaque = "perf_jvm::opaque::";
@@ -161,6 +164,8 @@ struct table_callt
   perf_rust_operationt operation;
 };
 
+/// \return the table operation that \p call calls, if it calls a function
+///   of the JVM table
 std::optional<table_callt>
 table_call(const goto_programt::instructiont &call, const namespacet &ns)
 {
@@ -297,7 +302,8 @@ double nested_saving(const std::string &c)
 {
   const std::size_t inner = collection_bytes(c, nested_items);
   const std::size_t compact = compact_bytes(c, nested_items);
-  return inner > compact ? double(inner - compact) / nested_items : 0;
+  return inner > compact ? static_cast<double>(inner - compact) / nested_items
+                         : 0;
 }
 
 /// \return the bytes of the boxed object of class \p c (short name)
@@ -371,9 +377,13 @@ struct functiont
     innermost;
 };
 
+/// The J-M rules on one lowered JVM model (perf_jvm_memory_candidates).
 class jm_analysist
 {
 public:
+  /// \param goto_model: the lowered model
+  /// \param exported: its public and protected methods
+  /// \param recall: also report the candidates of low confidence
   jm_analysist(
     const goto_modelt &goto_model,
     const std::set<irep_idt> &exported,
@@ -385,6 +395,7 @@ public:
   {
   }
 
+  /// \return the candidates of the model, by function
   std::map<irep_idt, std::vector<perf_jm_candidatet>> operator()();
 
 private:
@@ -416,16 +427,24 @@ private:
   /// The classes whose constructors allocate such fields.
   std::map<std::string, std::set<perf_fieldt>> per_object_classes;
 
+  /// \return the facts of the function \p id (computed on first use)
   functiont &function(const irep_idt &id);
+  /// Compute the loops of \p f and the innermost loop of each instruction
+  /// (loops whose back edge is never taken are not loops).
   void compute_loops(functiont &f);
+  /// \return true if \p t is in a loop of \p f
   bool in_loop(functiont &f, goto_programt::const_targett t);
+  /// \return the header of the innermost loop of \p f that contains \p t
   std::optional<goto_programt::const_targett>
   innermost(functiont &f, goto_programt::const_targett t);
+  /// Add to \p out what \p expr may come from in \p f, following the
+  /// definitions of locals up to a depth of 6.
   void origins(
     const functiont &f,
     const exprt &expr,
     std::size_t depth,
     std::vector<origint> &out) const;
+  /// \return the origin of \p expr if it has one other than null
   std::optional<origint>
   single_origin(const functiont &f, const exprt &expr) const;
   /// The uses of the values for which \p is_root holds in \p f, following
@@ -433,6 +452,8 @@ private:
   std::vector<use_recordt> uses(
     const functiont &f,
     const std::function<bool(const exprt &)> &is_root) const;
+  /// Add a READ use at \p at to \p out for each subexpression of \p expr
+  /// for which \p is_root holds.
   void walk_uses(
     const exprt &expr,
     const std::function<bool(const exprt &)> &is_root,
@@ -451,12 +472,23 @@ private:
   std::optional<std::string>
   retention(const functiont &f, const std::vector<origint> &receiver) const;
 
+  /// Record the classes stored into fields (field_stores) and the
+  /// collections that constructors allocate into fields of their object
+  /// (constructor_fields, per_object_classes).
   void scan_stores();
+  /// Record the calls of table operations and their receivers (sites).
   void scan_sites();
+  /// The rules box, nested, tuple and number-text at \p site.
   void item_rules(sitet &site);
+  /// The rule linked-list.
   void linked_lists();
+  /// The rule per-object.
   void per_object();
 
+  /// \return a candidate of rule \p rule at \p at in \p f, for a
+  ///   collection with origins \p receiver, with \p bytes per item against
+  ///   \p alternative for the replacement; \p structure and
+  ///   \p alternative_text describe both
   perf_jm_candidatet make_candidate(
     functiont &f,
     goto_programt::const_targett at,
@@ -466,10 +498,14 @@ private:
     double alternative,
     const std::string &structure,
     const std::string &alternative_text);
+  /// Add \p candidate of \p f to the result, unless \p f is a static
+  /// initialiser.
   void add(functiont &f, perf_jm_candidatet candidate);
+  /// \return the file and line of \p t
   std::string location_text(goto_programt::const_targett t) const;
   /// \return the pretty name of the function \p id
   std::string pretty(const irep_idt &id) const;
+  /// \return \p field as `Class.member`
   std::string field_text(const perf_fieldt &field) const;
 };
 
@@ -1199,7 +1235,7 @@ void jm_analysist::item_rules(sitet &site)
     // box: a boxed number per item
     if(const auto box = o.has_value() ? boxed(*o) : std::nullopt)
     {
-      const double b = double(box_bytes(*box));
+      const double b = static_cast<double>(box_bytes(*box));
       boxed_roles.push_back(
         "a boxed " + *box + " " + role + " (" +
         location_text(o->kind == origint::kindt::CALL ? o->call : site.at) +
@@ -1324,7 +1360,7 @@ void jm_analysist::item_rules(sitet &site)
             how = "Arrays.asList";
             // Arrays$ArrayList (24 bytes) and the array
             if(arity.has_value())
-              bytes = 24 + double(array_bytes(*arity));
+              bytes = 24 + static_cast<double>(array_bytes(*arity));
           }
         }
         else if(
@@ -1346,7 +1382,7 @@ void jm_analysist::item_rules(sitet &site)
           {
             arity = n;
             how = "List.of";
-            bytes = 24 + double(array_bytes(n));
+            bytes = 24 + static_cast<double>(array_bytes(n));
           }
           for(const auto &argument : call_arguments)
           {
@@ -1397,16 +1433,16 @@ void jm_analysist::item_rules(sitet &site)
           how = "a new " + short_name(o->name) + " with " +
                 std::to_string(adds) + " adds";
           bytes = o->name == "java.util.ArrayList"
-                    ? 24 + double(array_bytes(10))
-                    : 32 + 24 * double(adds);
+                    ? 24 + static_cast<double>(array_bytes(10))
+                    : 32 + 24 * static_cast<double>(adds);
         }
       }
       if(arity.has_value() && *arity >= 2 && *arity <= 16 && bytes > 0)
       {
         // a class with one field per item; a boxed item becomes a primitive
         // field (its box is saved)
-        bytes += 16 * double(boxes);
-        const double alternative = double(object_bytes(*arity));
+        bytes += 16 * static_cast<double>(boxes);
+        const double alternative = static_cast<double>(object_bytes(*arity));
         perf_jm_candidatet c = make_candidate(
           f,
           site.at,
@@ -1454,7 +1490,8 @@ void jm_analysist::item_rules(sitet &site)
       if(saving > 0)
       {
         const double bytes =
-          double(collection_bytes(inner, nested_items)) / nested_items;
+          static_cast<double>(collection_bytes(inner, nested_items)) /
+          nested_items;
         perf_jm_candidatet c = make_candidate(
           f,
           site.at,
@@ -1555,7 +1592,7 @@ void jm_analysist::item_rules(sitet &site)
       if(saving > 0)
       {
         const double bytes =
-          double(collection_bytes(c, nested_items)) / nested_items;
+          static_cast<double>(collection_bytes(c, nested_items)) / nested_items;
         perf_jm_candidatet candidate = make_candidate(
           f,
           site.at,
@@ -1918,8 +1955,8 @@ void jm_analysist::per_object()
         const std::string inner =
           short_name(constructor_fields.at(field).first);
         const std::size_t k = std::min<std::size_t>(fills[field].size(), 3);
-        bytes += double(collection_bytes(inner, k));
-        alternative += double(compact_bytes(inner, k));
+        bytes += static_cast<double>(collection_bytes(inner, k));
+        alternative += static_cast<double>(compact_bytes(inner, k));
         list +=
           (list.empty() ? "" : ", ") + field_text(field) + " (a " + inner +
           ", " +
