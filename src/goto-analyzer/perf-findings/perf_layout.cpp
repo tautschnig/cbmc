@@ -505,6 +505,19 @@ private:
   std::set<irep_idt> per_thread;
   std::map<irep_idt, std::set<irep_idt>> callers;
 
+  /// The model has PostgreSQL's frontend memory functions (palloc is
+  /// malloc there: src/common/fe_memutils.c).
+  bool frontend_palloc = false;
+
+  /// \return the allocator family of \p site, with palloc as glibc in
+  ///   PostgreSQL's frontend programs
+  perf_allocatort family_of(const perf_allocation_sitet &site) const
+  {
+    return site.family == perf_allocatort::PALLOC && frontend_palloc
+             ? perf_allocatort::GLIBC
+             : site.family;
+  }
+
   /// \return true if \p member is a pointer to characters
   bool char_pointer_member(const member_keyt &member) const;
   /// \return why the site has one live instance (per program or thread),
@@ -655,6 +668,12 @@ void layout_detectort::scan()
 {
   for(const auto &entry : facts.layouts())
     tags_by_name.emplace(entry.second.name, entry.first);
+  for(const char *f : {"pg_malloc_internal", "pg_malloc", "pg_malloc0"})
+  {
+    const auto entry = goto_model.goto_functions.function_map.find(f);
+    frontend_palloc |= entry != goto_model.goto_functions.function_map.end() &&
+                       entry->second.body_available();
+  }
   // the defaults of maxima, by perf_pmaxt::key: a global's initial value,
   // else the largest constant assigned to the global or member; not
   // sentinels such as INT_MAX
@@ -685,8 +704,11 @@ void layout_detectort::scan()
       continue;
     if(id2string(f.first).rfind(CPROVER_PREFIX, 0) == 0)
       continue;
+    const goto_programt::instructiont *previous = nullptr;
     for(const auto &t : f.second.body.instructions)
     {
+      const goto_programt::instructiont *guard = previous;
+      previous = &t;
       if(t.is_function_call())
       {
         scan_call(f.first, t);
@@ -736,6 +758,22 @@ void layout_detectort::scan()
       if(name.empty() || initialised.count(name) != 0)
         continue;
       const auto v = numeric_cast<mp_integer>(to_constant_expr(rhs));
+      // a clamp (`if(x > C) x = C;`) is a ceiling, not a default
+      if(v.has_value() && guard != nullptr && guard->is_goto())
+      {
+        bool clamp = false;
+        guard->condition().visit_pre(
+          [&clamp, &v](const exprt &e)
+          {
+            if(e.is_constant())
+            {
+              const auto c = numeric_cast<mp_integer>(to_constant_expr(e));
+              clamp |= c.has_value() && *c == *v;
+            }
+          });
+        if(clamp)
+          continue;
+      }
       if(plausible(v))
       {
         auto &d = defaults[name];
@@ -944,7 +982,7 @@ layout_detectort::choose_pmax(const perf_allocation_sitet &s)
           std::string w;
           if(const auto v = default_of(q.key, w))
           {
-            c.slot_bytes = perf_allocated_bytes(s.family, *v);
+            c.slot_bytes = perf_allocated_bytes(family_of(s), *v);
             break;
           }
         }
@@ -1398,7 +1436,7 @@ void layout_detectort::layout_findings(
       continue;
     const auto pmax = choose_pmax(*s);
     candidatet c;
-    c.allocator = as_string(s->family);
+    c.allocator = as_string(family_of(*s));
     if(s->array || s->resize)
     {
       if(!reorder)
@@ -1413,8 +1451,9 @@ void layout_detectort::layout_findings(
     {
       const mp_integer request =
         s->size.has_value() && *s->size >= layout.size ? *s->size : layout.size;
-      const mp_integer before = perf_allocated_bytes(s->family, request);
-      const mp_integer after = perf_allocated_bytes(s->family, request - raw);
+      const mp_integer before = perf_allocated_bytes(family_of(*s), request);
+      const mp_integer after =
+        perf_allocated_bytes(family_of(*s), request - raw);
       mp_integer saving = before - after;
       std::string pattern = saving > raw ? "L-chunk" : "L-pad";
       if(reorder && saving == 0)
@@ -1423,18 +1462,21 @@ void layout_detectort::layout_findings(
         if(absorbed_text.size() < 2)
         {
           absorbed_text.push_back(
-            s->location + " (" + as_string(s->family) + ": " +
+            s->location + " (" + as_string(family_of(*s)) + ": " +
             with_commas(before) + " bytes either way)");
         }
       }
       // narrowing by at most 8 bytes where the classes are coarse (the
       // powers of two of PostgreSQL's AllocSet)
+      // (not for objects with data after the struct, whose size is not the
+      // struct's: varlena, flexible array members)
       for(mp_integer d = 1;
-          s->family == perf_allocatort::PALLOC && d <= 8 && d < request;
+          family_of(*s) == perf_allocatort::PALLOC && request == layout.size &&
+          !layout.flexible && d <= 8 && d < request;
           ++d)
       {
         const mp_integer narrow =
-          before - perf_allocated_bytes(s->family, request - d);
+          before - perf_allocated_bytes(family_of(*s), request - d);
         if(narrow == 0)
           continue;
         if(narrow >= 4 * d && narrow > saving)
@@ -1442,7 +1484,7 @@ void layout_detectort::layout_findings(
           saving = narrow;
           pattern = "L-chunk";
           c.bytes_after = before - narrow;
-          c.allocator = as_string(s->family) + ", narrowing members by " +
+          c.allocator = as_string(family_of(*s)) + ", narrowing members by " +
                         integer2string(d) + " bytes";
         }
         break;
@@ -1622,7 +1664,7 @@ void layout_detectort::layout_findings(
     const auto pmax = choose_pmax(*s);
     candidatet c;
     c.pattern = "L-cap";
-    c.allocator = as_string(s->family);
+    c.allocator = as_string(family_of(*s));
     if(s->array || s->resize)
     {
       c.bytes_before = layout.size;
@@ -1633,8 +1675,8 @@ void layout_detectort::layout_findings(
     {
       const mp_integer request =
         s->size.has_value() && *s->size >= layout.size ? *s->size : layout.size;
-      c.bytes_before = perf_allocated_bytes(s->family, request);
-      c.bytes_after = perf_allocated_bytes(s->family, request - replaced);
+      c.bytes_before = perf_allocated_bytes(family_of(*s), request);
+      c.bytes_after = perf_allocated_bytes(family_of(*s), request - replaced);
     }
     c.saving = c.bytes_before - c.bytes_after;
     if(c.saving <= 0)
@@ -1787,9 +1829,9 @@ void layout_detectort::reserve_findings(std::vector<perf_findingt> &findings)
       ++candidates;
       candidatet c;
       c.pattern = "L-cap";
-      c.allocator = as_string(s0.family);
-      c.bytes_before = perf_allocated_bytes(s0.family, *request);
-      c.bytes_after = perf_allocated_bytes(s0.family, 32);
+      c.allocator = as_string(family_of(s0));
+      c.bytes_before = perf_allocated_bytes(family_of(s0), *request);
+      c.bytes_after = perf_allocated_bytes(family_of(s0), 32);
       c.saving = c.bytes_before - c.bytes_after;
       c.site = s0.id;
       c.instances = instances(s0.id, {});

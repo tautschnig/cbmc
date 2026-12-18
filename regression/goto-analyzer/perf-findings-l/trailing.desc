@@ -1,0 +1,17 @@
+CORE
+trailing.c
+--perf-findings --perf-l-only --perf-show-small --perf-show-dropped
+^EXIT=0$
+^SIGNAL=0$
+^trailing.c:42: L \[proven\] in setup: 1 allocation in setup sized by the maximum max_fds \(configured-max\): 8 bytes per slot, 32,768 bytes at 4,096 slots$
+^  trip count \(n\): one slot per unit of the maximum max_fds \(configured-max\) in the size: 4,096 \(assigned in setup at trailing.c:37\), per process$
+--
+^trailing.c:\d+: L .*varlena
+1,048,576
+^warning
+--
+A variable-length datum (a header and data after it) is not narrowed: its
+allocation's size is not the struct's (PostgreSQL's varlena in
+pg_walinspect). A maximum with a ceiling (`if(x > C) x = C;`, lighttpd's
+server.max-fds) takes its default from the other constant: the ceiling is
+not a default.

@@ -1,0 +1,14 @@
+CORE
+frontend.c
+--perf-findings --perf-l-only --perf-show-small --perf-show-dropped
+^EXIT=0$
+^SIGNAL=0$
+^perf-findings: 0 findings, 0 dropped candidates
+--
+^frontend.c:\d+: L
+^warning
+--
+In PostgreSQL's frontend programs (pg_malloc_internal has a body) palloc is
+malloc: the AllocSet's powers of two do not apply, and 8 bytes of narrowing
+of a 136-byte struct save nothing (glibc takes 144 bytes for both 136 and
+128).
