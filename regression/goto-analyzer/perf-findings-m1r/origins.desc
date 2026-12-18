@@ -1,0 +1,21 @@
+CORE
+origins.c
+--perf-findings --perf-m1r-only --perf-show-small
+activate-multi-line-match
+^EXIT=0$
+^SIGNAL=0$
+perf-findings: whole input: 5 read-all operations \(2 returned to callers\), 3 M1r findings \(1 small\)
+origins.c:89: M1r \[proven\] in main: read_stream\(&in, fd\)\n  loop at origins.c:92
+note: read-all: a loop that reads into `b` with read and grows it until the end of the input \(origins.c:22\)\n  note: through: read_stream \(origins.c:89\)\n  note: input: command-line: the command line \(`argv` of main\)\n
+origins.c:74: M1r \[proven\] in records: slurp\(f\)\n  loop at origins.c:76
+origins.c:61: M1r \[proven\] in defaults: slurp\(f\)\n(  [^\n]*\n)*  note: input: constant: the constant path "/usr/share/example/defaults"\n
+size reason: a constant path: a configuration or system file
+--
+standard-input
+^warning
+--
+A helper that fills the caller's buffer (a parameter) is a read-all of the
+caller, whose loop is the pass; the descriptor that starts as 0 and is
+opened from the command line is not standard input. A member of a local
+variable is resolved through the variable (a constant path: small), a
+member of a global through its writes (the command line: large).

@@ -350,6 +350,16 @@ std::optional<usaget> library_usage(const std::string &name)
     {"strcat", usaget::COPY}, {"strncat", usaget::COPY},
     {"__strcat_chk", usaget::COPY}, {"__strncat_chk", usaget::COPY},
     {"stpcpy", usaget::COPY}, {"__stpcpy_chk", usaget::COPY},
+    {"memset", usaget::COPY}, {"__memset_chk", usaget::COPY},
+    {"__builtin___memset_chk", usaget::COPY},
+    {"__builtin___memcpy_chk", usaget::COPY},
+    {"__builtin___memmove_chk", usaget::COPY},
+    {"__builtin___strcpy_chk", usaget::COPY},
+    {"__builtin___strncpy_chk", usaget::COPY},
+    {"__builtin___strcat_chk", usaget::COPY},
+    {"__builtin___strncat_chk", usaget::COPY},
+    {"__builtin___stpcpy_chk", usaget::COPY}, {"bzero", usaget::COPY},
+    {"explicit_bzero", usaget::COPY},
     {"strdup", usaget::COPY}, {"strndup", usaget::COPY},
     {"xstrdup", usaget::COPY}, {"xstrndup", usaget::COPY},
     {"xmemdup", usaget::COPY}, {"g_strdup", usaget::COPY},
@@ -806,6 +816,12 @@ private:
     const irep_idt &id,
     std::size_t depth,
     bool resolve_parameters);
+  /// origin_of_symbol without the cache
+  sourcet origin_of_symbol_uncached(
+    const irep_idt &function,
+    const irep_idt &id,
+    std::size_t depth,
+    bool resolve_parameters);
   /// origin of the result of \p call (or of the object it constructs)
   sourcet origin_of_call(
     const irep_idt &function,
@@ -827,6 +843,13 @@ private:
     bool resolve_parameters);
   /// The variables whose origin is being computed (against cycles).
   std::set<std::pair<irep_idt, irep_idt>> origin_visited;
+  /// origin_of_symbol, cached by function, variable and whether parameters
+  /// are resolved.
+  std::map<std::tuple<irep_idt, irep_idt, bool>, sourcet> origin_cache;
+  /// The variables resolved for the current read-all, and the limit (the
+  /// origin is unknown beyond it).
+  std::size_t origin_steps = 0;
+  static constexpr std::size_t origin_budget = 4000;
 
   /// \return true if \p expr of \p function is computed from the size of a
   ///   file (`st_size`, `ftell`, `lseek`)
@@ -1474,7 +1497,10 @@ std::optional<std::size_t> filled_from(const std::string &name)
     {"__strncat_chk", 1}, {"stpcpy", 1}, {"__stpcpy_chk", 1},
     {"memcpy", 1}, {"__memcpy_chk", 1}, {"strlcpy", 1}, {"g_strlcpy", 1},
     {"strlcat", 1}, {"g_strlcat", 1}, {"asprintf", 1}, {"vasprintf", 1},
-    {"__asprintf_chk", 2}};
+    {"__asprintf_chk", 2}, {"strbuf_addf", 1}, {"strbuf_addstr", 1},
+    {"strbuf_add", 1}, {"strbuf_addbuf", 1}, {"strbuf_vaddf", 1},
+    {"g_string_append", 1}, {"g_string_append_printf", 1},
+    {"g_string_printf", 1}};
   // clang-format on
   const auto entry = table.find(name);
   if(entry != table.end())
@@ -1505,14 +1531,39 @@ sourcet m1r_analysist::origin(
   }
   if(e.is_constant())
   {
-    // descriptor 0 is standard input (a null pointer is not)
+    // descriptor 0 is standard input when it is the argument itself (not
+    // an initial value of a variable or member, nor a null pointer); other
+    // numbers say nothing about the input
     const auto value = numeric_cast<mp_integer>(e);
     if(
-      value.has_value() && *value == 0 && e.type().id() != ID_pointer &&
-      expr.type().id() != ID_pointer)
+      depth == 0 && value.has_value() && *value == 0 &&
+      e.type().id() != ID_pointer && expr.type().id() != ID_pointer)
+    {
       result.add(origint::STANDARD_INPUT, "descriptor 0");
-    else
-      result.add(origint::CONSTANT, "");
+    }
+    return result;
+  }
+  if(
+    e.id() == ID_array && std::all_of(
+                            e.operands().begin(),
+                            e.operands().end(),
+                            [](const exprt &op) { return op.is_constant(); }))
+  {
+    // the bytes of a constant string (Rust's literals are arrays)
+    std::string literal;
+    for(const auto &op : e.operands())
+    {
+      const auto c = numeric_cast<mp_integer>(op);
+      if(!c.has_value() || *c <= 0 || *c > 127)
+        break;
+      literal += static_cast<char>(c->to_long());
+    }
+    result.add(
+      origint::CONSTANT,
+      literal.empty() ? std::string{}
+                      : "the constant path \"" + literal + "\"");
+    if(!literal.empty())
+      result.literals.insert(literal);
     return result;
   }
   if(depth > 6)
@@ -1528,9 +1579,12 @@ sourcet m1r_analysist::origin(
       origin(function, to_if_expr(e).false_case(), depth, resolve_parameters));
     return result;
   }
-  if(e.id() == ID_member)
+  if(
+    e.id() == ID_member &&
+    skip_typecast(to_member_expr(e).compound()).id() == ID_dereference)
   {
-    // by the member's name over the model
+    // a member reached through a pointer: by the member's name over the
+    // model (a member of a variable is resolved through the variable)
     const std::string key = member_key(e);
     const auto writes = member_writes.find(key);
     if(writes != member_writes.end() && !key.empty())
@@ -1542,6 +1596,8 @@ sourcet m1r_analysist::origin(
           break;
         if(w.second->is_assign())
         {
+          if(skip_typecast(w.second->assign_rhs()).is_constant())
+            continue;
           result.join(origin(
             w.first, w.second->assign_rhs(), depth + 1, resolve_parameters));
         }
@@ -1551,6 +1607,9 @@ sourcet m1r_analysist::origin(
       if(!result.empty())
         return result;
     }
+  }
+  if(e.id() == ID_member)
+  {
     const std::string component =
       id2string(to_member_expr(e).get_component_name());
     if(component == "d_name")
@@ -1603,19 +1662,32 @@ sourcet m1r_analysist::origin_of_symbol(
   bool resolve_parameters)
 {
   sourcet result;
+  const auto key = std::make_tuple(function, id, resolve_parameters);
+  const auto cached = origin_cache.find(key);
+  if(cached != origin_cache.end())
+    return cached->second;
   const auto visit = std::make_pair(function, id);
   if(!origin_visited.insert(visit).second)
     return result;
-  struct leavet
+  if(++origin_steps > origin_budget)
   {
-    std::set<std::pair<irep_idt, irep_idt>> &visited;
-    std::pair<irep_idt, irep_idt> key;
-    ~leavet()
-    {
-      visited.erase(key);
-    }
-  } leave{origin_visited, visit};
+    origin_visited.erase(visit);
+    result.add(origint::UNKNOWN, "");
+    return result;
+  }
+  result = origin_of_symbol_uncached(function, id, depth, resolve_parameters);
+  origin_visited.erase(visit);
+  origin_cache[key] = result;
+  return result;
+}
 
+sourcet m1r_analysist::origin_of_symbol_uncached(
+  const irep_idt &function,
+  const irep_idt &id,
+  std::size_t depth,
+  bool resolve_parameters)
+{
+  sourcet result;
   const symbolt *symbol = nullptr;
   if(ns.lookup(id, symbol))
   {
@@ -2244,6 +2316,7 @@ m1r_analysist::own_reads(const irep_idt &function, bool summary)
   // read loops first: their reads are not file-size reads
   for(const auto &loop : loops(function).loop_map)
   {
+    origin_steps = 0;
     if(auto r = read_loop(function, loop.first, summary))
     {
       if(sites.insert(r->site->location_number).second)
@@ -2256,6 +2329,7 @@ m1r_analysist::own_reads(const irep_idt &function, bool summary)
       continue;
     if(sites.count(t->location_number) != 0)
       continue;
+    origin_steps = 0;
     const irep_idt &callee =
       to_symbol_expr(t->call_function()).get_identifier();
     const std::string &name = name_of(callee);
@@ -2554,6 +2628,13 @@ usest m1r_analysist::uses(
     return {};
   };
 
+  // a buffer that the function was given: its caller holds it
+  for(const auto &b : buffers)
+  {
+    const auto index = parameter_index(function, b);
+    if(index.has_value() && site.has_value() && !result.out_parameter)
+      result.out_parameter = index;
+  }
   // the positions in the buffer: a fixpoint over the region
   std::set<irep_idt> positions = buffers;
   bool tokeniser = false;

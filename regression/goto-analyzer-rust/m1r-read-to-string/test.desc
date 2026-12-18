@@ -7,6 +7,7 @@ activate-multi-line-match
 findings of unknown size:\nsrc/lib.rs:5: M1r \[proven\] in count_words: std::fs::read_to_string::<&str>\(path\)\n  loop at src/lib.rs:7
 note: input: parameter: the parameter `path` of count_words\n  note: pass: the loop at lib.rs:7, forward only
 small findings \(not reported by default\):\nsrc/lib.rs:23: M1r \[proven\] in settings: std::fs::read_to_string
+note: input: constant: the constant path "/etc/example.conf"
 size reason: a constant path: a configuration or system file
 src/lib.rs:15: dropped M1r candidate in sorted: std::fs::read_to_string::<&str>\(path\)\n  reason: the input is kept: <str::Lines as iter::Iterator>::collect stores a pointer into the buffer in a container
 --
