@@ -223,8 +223,10 @@ static json_objectt json_address_space_op(const perf_aspace_opt &op)
 
 /// \return the X1 operation \p op as JSON
 /// \return the memory facts \p ops as JSON: compact arrays of strings,
-///   `[parameter, kind, key, root, where]` per fate and `[key, root, how,
-///   where, flags]` per container effect (flags `capped`, `evicts`)
+///   `[parameter, kind, key, root, where]` per fate, `[key, root, how,
+///   where, flags]` per container effect (flags `capped`, `evicts` and
+///   `guard-<guard>` for removals) and `[key, root]` per returned load
+///   (`loads`)
 static json_objectt json_memory_ops(const perf_memory_summaryt &ops)
 {
   json_objectt result;
@@ -256,6 +258,8 @@ static json_objectt json_memory_ops(const perf_memory_summaryt &ops)
         flags = "capped";
       if(e.evicts)
         flags += flags.empty() ? "evicts" : ",evicts";
+      if(!e.guard.empty())
+        flags += (flags.empty() ? "guard-" : ",guard-") + e.guard;
       json_arrayt x;
       x.push_back(json_stringt{e.key});
       x.push_back(json_stringt{index(e.root)});
@@ -287,6 +291,18 @@ static json_objectt json_memory_ops(const perf_memory_summaryt &ops)
     for(const auto p : ops.fresh_out)
       a.push_back(json_index(p));
     result["freshOut"] = std::move(a);
+  }
+  if(!ops.returned_loads.empty())
+  {
+    json_arrayt a;
+    for(const auto &l : ops.returned_loads)
+    {
+      json_arrayt x;
+      x.push_back(json_stringt{l.first});
+      x.push_back(json_stringt{std::to_string(l.second)});
+      a.push_back(std::move(x));
+    }
+    result["loads"] = std::move(a);
   }
   return result;
 }
@@ -888,6 +904,13 @@ static perf_memory_summaryt memory_ops_of(const jsont &json)
       e.where = v[3];
       e.capped = v[4].find("capped") != std::string::npos;
       e.evicts = v[4].find("evicts") != std::string::npos;
+      const auto guard = v[4].find("guard-");
+      if(guard != std::string::npos)
+      {
+        const auto end = v[4].find(',', guard);
+        e.guard = v[4].substr(
+          guard + 6, end == std::string::npos ? end : end - guard - 6);
+      }
       set.insert(e);
     }
     return set;
@@ -904,6 +927,14 @@ static perf_memory_summaryt memory_ops_of(const jsont &json)
     if(!p.has_value())
       throw malformedt{};
     ops.fresh_out.insert(*p);
+  }
+  for(const auto &x : optional_array_of(member(json, "loads")))
+  {
+    const auto v = strings(x, 2);
+    const auto root = index(v[1]);
+    if(!root.has_value())
+      throw malformedt{};
+    ops.returned_loads.insert({v[0], *root});
   }
   return ops;
 }

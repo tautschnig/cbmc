@@ -1,0 +1,13 @@
+CORE
+rt.c
+--perf-findings --perf-show-dropped --perf-show-small --perf-rt-only --perf-s1-only
+^EXIT=0$
+^SIGNAL=0$
+^perf-findings: 3 findings, 0 dropped candidates
+^rt.c:51: RT \[proven\] in handle: insertion into global:history \(linked-list\) by linked-list$
+^rt.c:30: S1 \[proven\] in reply: write\(client,
+--
+^rt.c:\d+: (C1|P1|X1|F\d)
+^warning
+--
+--perf-rt-only with --perf-s1-only: the union of the RT and S1 findings.

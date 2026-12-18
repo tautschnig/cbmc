@@ -4,7 +4,7 @@ client.c
 ^EXIT=0$
 ^SIGNAL=0$
 ^\{"allocator":"malloc",.*"evidence":\[\{"kind":"loop",.*"trip":"large",.*"function":"main","id":0,"instances":"loop","lifetime":"global",.*"perElement":true,"size":16,"stores":\[\{"key":"cache.items","kind":"insert","removals":1,"root":"global","via":"in cache_add \(cache_add cache_lib.c:\d+\)",
-^\{"fact":"container","insertCount":1,"inserts":\[\{"cap":"in cache_add \(cache_add cache_lib.c:\d+\)","evicts":true,"frequency":"loop",.*"key":"cache.items",.*"removals":\[\{"frequency":"loop","how":"unlink",.*"via":"cache_remove \(cache_remove cache_lib.c:\d+\)",
+^\{"fact":"container","insertCount":1,"inserts":\[\{"cap":"in cache_add \(cache_add cache_lib.c:\d+\)","evicts":true,"frequency":"loop",.*"key":"cache.items",.*"removals":\[\{"frequency":"loop","guard":"other","how":"unlink",.*"via":"cache_remove \(cache_remove cache_lib.c:\d+\)",
 --
 ^warning
 --

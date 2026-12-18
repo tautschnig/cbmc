@@ -1,0 +1,23 @@
+CORE
+daemon.c
+--perf-findings --perf-rt-only --json -
+^EXIT=0$
+^SIGNAL=0$
+^      "class": "RT",$
+^        "bytesPerInsertion": 48,$
+^        "container": "global:history",$
+^        "container": "global:timed",$
+^        "partialRemovals": \[ "expiry" \],$
+^            "class": "expiry",$
+^        "program": "daemon",$
+^        "rule": "RT-cache",$
+^      "pattern": "RT-cache",$
+^      "score": 855\.85,$
+^      "RT/assumed": 1,$
+^      "RT/proven": 4$
+--
+^warning
+--
+The JSON report: class RT with the sub-rule as the pattern, the score and
+the details (container, root, frequency, program kind, bytes per insertion
+from the allocator model, the removals with their classes).

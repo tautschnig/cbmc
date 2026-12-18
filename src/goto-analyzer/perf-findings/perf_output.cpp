@@ -214,6 +214,22 @@ static const char *class_description(const std::string &finding_class)
     return "Preallocation for a maximum: memory allocated for every "
            "possible descriptor or connection (the descriptor limit or a "
            "configured maximum), used or not";
+  if(finding_class == "RT")
+    return "Growth and retention: memory that grows with the number of "
+           "requests rather than with the live working set";
+  if(finding_class == "RT-ins")
+    return "Growth and retention: an insertion per request into a "
+           "long-lived container that no removal, cap or eviction bounds";
+  if(finding_class == "RT-cache")
+    return "Growth and retention: a cache keyed by request data without a "
+           "bound or eviction";
+  if(finding_class == "RT-pool")
+    return "Growth and retention: an allocation per request from a pool "
+           "that lives longer than the request, or a per-connection "
+           "allocator that keeps the peak of a finished request";
+  if(finding_class == "RT-cap")
+    return "Growth and retention: a buffer of a long-lived object that "
+           "grows to the largest message and never shrinks";
   return "Quadratic accumulation: each append costs time linear in the size "
          "accumulated so far";
 }
@@ -221,23 +237,10 @@ static const char *class_description(const std::string &finding_class)
 static jsont sarif_report(const std::vector<perf_findingt> &findings)
 {
   json_arrayt rules;
-  const char *const ids[]{
-    "F1",
-    "F2",
-    "F4",
-    "F6",
-    "F7",
-    "F8",
-    "P1",
-    "X1",
-    "X1p",
-    "X1b",
-    "C1",
-    "S1",
-    "L-pad",
-    "L-chunk",
-    "L-cap",
-    "P-max"};
+  const char *const ids[]{"F1",    "F2",     "F4",       "F6",      "F7",
+                          "F8",    "P1",     "X1",       "X1p",     "X1b",
+                          "C1",    "S1",     "L-pad",    "L-chunk", "L-cap",
+                          "P-max", "RT-ins", "RT-cache", "RT-pool", "RT-cap"};
   for(const char *id : ids)
   {
     json_objectt rule;
@@ -267,9 +270,12 @@ static jsont sarif_report(const std::vector<perf_findingt> &findings)
     if(is_small(finding))
       continue;
     json_objectt result;
-    // the L findings by their sub-rule
+    // the L findings, and RT findings with a sub-rule, by their sub-rule
     result["ruleId"] = json_stringt{
-      finding.finding_class == "L" ? finding.pattern : finding.finding_class};
+      finding.finding_class == "L" ||
+          (finding.finding_class == "RT" && !finding.pattern.empty())
+        ? finding.pattern
+        : finding.finding_class};
     result["level"] = json_stringt{
       is_assumed(finding) || is_low_confidence(finding) ||
           size_category(finding) != perf_size_categoryt::LARGE
@@ -303,6 +309,11 @@ static jsont sarif_report(const std::vector<perf_findingt> &findings)
     result["relatedLocations"] = std::move(related);
 
     json_objectt properties;
+    if(!finding.pattern.empty())
+    {
+      properties["class"] = json_stringt{finding.finding_class};
+      properties["pattern"] = json_stringt{finding.pattern};
+    }
     properties["evidence"] = json_stringt{as_string(finding.evidence)};
     properties["compilerMayHoist"] =
       jsont::json_boolean(finding.compiler_may_hoist);
@@ -486,6 +497,12 @@ static void text_finding(const perf_findingt &finding, std::ostream &out)
     // L findings have no loop: the type's declaration, and the rank
     out << "\n  type declared at " << text_location(finding.loop_location)
         << "\n  score: " << std::fixed << std::setprecision(0) << finding.score
+        << std::defaultfloat;
+  }
+  else if(finding.finding_class == "RT")
+  {
+    out << "\n  function at " << text_location(finding.loop_location)
+        << "\n  score: " << std::fixed << std::setprecision(2) << finding.score
         << std::defaultfloat;
   }
   else

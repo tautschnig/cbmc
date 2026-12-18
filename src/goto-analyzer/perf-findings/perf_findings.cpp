@@ -59,6 +59,7 @@ Author: Michael Tautschnig
 #include "perf_memory_facts.h"
 #include "perf_memory_probe.h"
 #include "perf_output.h"
+#include "perf_retention.h"
 #include "perf_rust.h"
 #include "perf_small_io.h"
 #include "perf_summary.h"
@@ -460,6 +461,8 @@ void perf_findings_options(const cmdlinet &cmdline, optionst &options)
     options.set_option("perf-j1-only", cmdline.isset("perf-j1-only"));
     options.set_option("perf-l", cmdline.isset("perf-l"));
     options.set_option("perf-l-only", cmdline.isset("perf-l-only"));
+    options.set_option("perf-rt", cmdline.isset("perf-rt"));
+    options.set_option("perf-rt-only", cmdline.isset("perf-rt-only"));
     if(cmdline.isset("perf-threaded-clients"))
     {
       options.set_option(
@@ -564,7 +567,8 @@ void perf_findings_options(const cmdlinet &cmdline, optionst &options)
          "perf-f9c-only",
          "perf-j1-only",
          "perf-l",
-         "perf-l-only"})
+         "perf-l-only",
+         "perf-rt-only"})
     {
       if(cmdline.isset(option))
       {
@@ -617,7 +621,8 @@ int perf_findings(
     options.get_bool_option("perf-critical-sections");
   // The detector-only options select their classes; several select the
   // findings of each, together with the classes that --perf-address-space,
-  // --perf-critical-sections, --perf-x1, --perf-s1 and --perf-l add.
+  // --perf-critical-sections, --perf-x1, --perf-s1, --perf-l and --perf-rt
+  // add.
   // Without one, the loop detectors run (and J1).
   const bool address_space_only =
     options.get_bool_option("perf-address-space-only");
@@ -628,14 +633,16 @@ int perf_findings(
   const bool f9c_only = options.get_bool_option("perf-f9c-only");
   const bool j1_only = options.get_bool_option("perf-j1-only");
   const bool l_only = options.get_bool_option("perf-l-only");
+  const bool rt_only = options.get_bool_option("perf-rt-only");
   const bool loop_detectors = !address_space_only && !critical_sections_only &&
                               !x1_only && !s1_only && !f9c_only && !j1_only &&
-                              !l_only;
+                              !l_only && !rt_only;
   const bool address_space =
     address_space_only || options.get_bool_option("perf-address-space");
   const bool x1 = x1_only || options.get_bool_option("perf-x1");
   const bool s1 = s1_only || options.get_bool_option("perf-s1");
   const bool layout = l_only || options.get_bool_option("perf-l");
+  const bool rt = rt_only || options.get_bool_option("perf-rt");
   if(critical_sections)
   {
     perf_critical_section_optionst census_options;
@@ -647,7 +654,7 @@ int perf_findings(
       goto_model, census_options, message_handler, findings);
     if(
       critical_sections_only && !address_space && !x1 && !s1 && !f9c_only &&
-      !j1_only && !layout)
+      !j1_only && !layout && !rt)
     {
       const auto end = std::chrono::steady_clock::now();
       statistics.seconds = std::chrono::duration<double>(end - start).count();
@@ -964,7 +971,7 @@ int perf_findings(
   // other classes' findings need)
   std::unique_ptr<perf_gatingt> s1_gating;
   std::optional<std::set<irep_idt>> exported;
-  if(address_space || x1 || layout)
+  if(address_space || x1 || layout || rt)
   {
     const auto files = options.get_list_option("perf-input-files");
     if(files.size() == 1 && !options.get_bool_option("perf-no-visibility"))
@@ -1003,6 +1010,19 @@ int perf_findings(
       dropped,
       log);
   }
+  if(rt)
+  {
+    perf_retention_findings(
+      goto_model,
+      ns,
+      function_pointers,
+      database,
+      exported,
+      options.get_option("perf-client-loops"),
+      findings,
+      dropped,
+      log);
+  }
   if(address_space)
   {
     perf_address_space_findings(
@@ -1020,6 +1040,8 @@ int perf_findings(
   {
     if(layout)
       perf_layout_rank(findings);
+    if(rt)
+      perf_retention_rank(findings);
     const auto end = std::chrono::steady_clock::now();
     statistics.detectors_seconds =
       std::chrono::duration<double>(end - detectors_start).count();
@@ -1243,6 +1265,8 @@ int perf_findings(
 
   if(layout)
     perf_layout_rank(findings);
+  if(rt)
+    perf_retention_rank(findings);
   if(small_io)
   {
     perf_small_io_rank(findings);

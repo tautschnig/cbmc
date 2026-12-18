@@ -1,0 +1,19 @@
+CORE
+daemon.c
+--perf-findings --perf-rt-only --sarif -
+^EXIT=0$
+^SIGNAL=0$
+"id": "RT-ins"
+"id": "RT-cache"
+"id": "RT-pool"
+"id": "RT-cap"
+"ruleId": "RT-ins"
+"ruleId": "RT-cache"
+"pattern": "RT-cache"
+"class": "RT"
+--
+"ruleId": "RT"
+^warning
+--
+SARIF: one rule per RT sub-rule; results carry the sub-rule as the rule
+and the class and pattern as properties.

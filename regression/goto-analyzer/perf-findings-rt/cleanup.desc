@@ -1,0 +1,20 @@
+CORE
+cleanup.c
+--perf-findings --perf-rt-only --perf-show-dropped
+^EXIT=0$
+^SIGNAL=0$
+^perf-findings: retention: 1 RT findings \(1 RT-ins, 0 RT-cache, 0 RT-pool, 0 RT-cap\), 2 dropped$
+^cleanup.c:80: RT \[proven\] in handler: insertion into global:recorded \(linked-list\) by linked-list$
+^  note: removal \(end-of-life\): unlink in free_recorded cleanup.c:\d+ \(one-off\), registered with apr_pool_cleanup_register in child_init cleanup.c:\d+ \(one-off, on the process pool global pchild\)$
+^cleanup.c:75: dropped RT candidate in handler: insertion into global:active
+^  reason: removed at per-request frequency: unlink in unlink_active cleanup.c:\d+ .*registered with apr_pool_cleanup_register in handler cleanup.c:\d+ \(per-request, on the request pool r->pool \(request_rec.pool\)\)$
+^cleanup.c:61: dropped RT candidate in add_bounded: insertion into global:bounded
+^  reason: every insertion per request is capped: in every caller: handler cleanup.c:\d+: bounded_count < 64 at cleanup.c:\d+$
+--
+^warning
+--
+Removals in cleanup functions run as often as they are registered: one
+registered on the request's pool per request removes the entry when the
+request ends (not reported), one registered once in a child_init hook runs
+at shutdown (end of life: reported). A helper's insertion is capped when
+every caller checks a count before calling it.

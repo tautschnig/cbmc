@@ -1,0 +1,13 @@
+CORE
+rt.c
+--perf-findings --perf-show-dropped --perf-show-small --perf-rt-only
+^EXIT=0$
+^SIGNAL=0$
+^perf-findings: 1 findings, 0 dropped candidates
+^rt.c:51: RT \[proven\] in handle: insertion into global:history \(linked-list\) by linked-list$
+^  pattern: RT-ins$
+--
+^rt.c:\d+: (C1|P1|X1|S1|F\d)
+^warning
+--
+--perf-rt-only reports only the RT findings.

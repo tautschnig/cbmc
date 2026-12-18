@@ -1,0 +1,14 @@
+CORE
+tool.c
+--perf-findings --perf-rt-only --perf-show-small
+^EXIT=0$
+^SIGNAL=0$
+^small findings \(not reported by default\):$
+^tool.c:23: RT \[proven\] in main: insertion into global:lines \(linked-list\) by linked-list$
+^  size: small, saving O\(requests\) -> O\(live requests\)$
+^  size reason: the program has no event loop or request roots: what it keeps lives as long as one run \(a question of peak memory, M1\)$
+--
+^warning
+--
+A command-line tool that keeps a node per input line until it exits: the
+process ends with its input, so the finding is small.

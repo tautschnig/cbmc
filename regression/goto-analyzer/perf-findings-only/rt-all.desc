@@ -1,0 +1,13 @@
+CORE
+rt.c
+--perf-findings --perf-show-dropped --perf-show-small --perf-rt
+^EXIT=0$
+^SIGNAL=0$
+^perf-findings: 2 findings, 0 dropped candidates
+^rt.c:36: F2 \[proven\] in count_spaces: strlen\(s\)$
+^rt.c:51: RT \[proven\] in handle: insertion into global:history \(linked-list\) by linked-list$
+--
+^rt.c:\d+: (C1|P1|X1|S1)
+^warning
+--
+--perf-rt without a detector-only option: the loop detectors and RT.

@@ -1,0 +1,11 @@
+CORE
+rt.c
+--perf-rt-only
+^EXIT=1$
+^SIGNAL=0$
+^Reason: detector-only options are only supported with --perf-findings$
+--
+^warning
+--
+--perf-rt-only without --perf-findings is an error, as for the other
+detector-only options.

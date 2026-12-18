@@ -1,0 +1,46 @@
+CORE
+daemon.c
+--perf-findings --perf-rt-only --perf-show-dropped
+^EXIT=0$
+^SIGNAL=0$
+^perf-findings: retention: 5 RT findings \(4 RT-ins, 1 RT-cache, 0 RT-pool, 0 RT-cap\), 6 dropped$
+^daemon.c:145: RT \[proven\] in on_request: insertion into global:history \(linked-list\) by linked-list$
+^  cost: one insertion per request into global:history, which nothing removes while it runs; at least 48 bytes per insertion \(allocator model\)$
+^  note: frequency: per-request: request root on_request \(passed to event_add_handler\)$
+^  size: large, saving O\(requests\) -> O\(live requests\)$
+^daemon.c:133: RT \[proven\] in on_request: insertion into global:sessions \(glib-hash\) by glib-hash$
+^daemon.c:139: RT \[proven\] in on_request: insertion into global:resolved \(glib-hash\) by glib-hash$
+^  pattern: RT-cache$
+^  note: lookup: on_request daemon.c:138 \(per-request\)$
+^daemon.c:176: RT \[proven\] in on_request: insertion into server.peers \(linked-list\) by list_add \(list_add daemon.c:\d+\)$
+^daemon.c:173: RT \[assumed\] in on_request: insertion into global:timed \(linked-list\) by linked-list$
+^  note: removal \(expiry\): unlink in expire_timed daemon.c:\d+ \(per-request\)$
+^  size reason: some entries are removed \(see the removal notes\)$
+^daemon.c:154: dropped RT candidate in on_request: insertion into global:capped
+^  reason: every insertion per request is capped: capped_count < 1000 at daemon.c:\d+$
+^daemon.c:141: dropped RT candidate in on_request: insertion into global:counters
+^  reason: every insertion per request has a constant key \(\(void \*\)"requests"\): a registry bounded by its names$
+^daemon.c:135: dropped RT candidate in on_request: insertion into global:done_ids
+^  reason: removed at per-request frequency: remove in on_request daemon.c:136
+^daemon.c:160: dropped RT candidate in on_request: insertion into global:lru
+^  reason: evicted under a count compared with a limit: unlink-middle in on_request daemon.c:\d+$
+^daemon.c:90: dropped RT candidate in push: insertion into global:stack
+^  reason: removed at per-request frequency: unlink in pop daemon.c:\d+
+^daemon.c:178: dropped RT candidate in on_request: insertion into server.jobs
+^  reason: removed at per-request frequency: unlink in on_request daemon.c:\d+ via list_take
+--
+global:config
+^daemon.c:\d+: RT .*(done_ids|counters|stack|capped|lru|jobs)
+^warning
+--
+A server whose request root (on_request, passed to an event registrar)
+inserts into global containers: a session table and a history list that
+nothing empties (RT-ins), a table that is looked up and filled on a miss
+(RT-cache), a member of a generic list type held in the server object and
+filled through the type's function (RT-ins, the container is the member),
+and a list whose expired entries are removed (kept, with a note). Not
+reported: an insertion removed in the same request, a constant key (a
+registry), a push and pop, a cap before the insertion, an eviction under
+a count, a member of the same generic type that is emptied per request, and
+a list filled by a configuration directive handler (config, which is not
+even a candidate).

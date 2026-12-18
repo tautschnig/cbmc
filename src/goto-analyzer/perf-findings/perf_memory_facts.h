@@ -55,10 +55,25 @@ Author: Michael Tautschnig
 ///      class.
 /// 4. **Containers** (perf_containert), by a type-based key (`tag.member`
 ///    or `global:name`): their insertions with caps (a count compared with
-///    a limit before the insertion) and eviction (a removal on the same
-///    path), and their removals (removal functions, unlinking through
-///    locals, pops, clearing the head), marked when they are in a paired
-///    close, destroy or cleanup function.
+///    a limit before the insertion, in the inserting function or in every
+///    caller of it) and eviction (a removal on the same path), the keys of
+///    keyed insertions (constant keys: registries of names), their lookups,
+///    and their removals (removal functions, unlinking through locals,
+///    pops, clearing the head) with the condition that can skip each (none,
+///    other, a count, an expiry), marked when they are in a paired close,
+///    destroy or cleanup function, with the frequency of a cleanup's
+///    registration and of the function's entry (without callers that free
+///    the container's owner). A container of a generic list or table type
+///    of the model that a function fills through a pointer to it
+///    (`list_append(&obj->list, ...)`) is keyed by the member or global
+///    that holds it (its instance), and the nodes that functions return
+///    from it (`return list->head`, `return node->next`) keep the instance,
+///    so that removals of the nodes walked from it are its removals.
+/// 5. **Pools and allocators** (RT-pool): the lifetime class of the pool of
+///    each pool allocation (perf_pool_classt: request, connection, server,
+///    process, configuration, transient subpools), and the APR allocators
+///    that the model creates with their free limits
+///    (perf_allocator_objectt).
 ///
 /// The insertion and removal facts and the fate of pointer parameters are
 /// summarised bottom-up (perf_memory_summaryt, the `memoryOps` member of
@@ -320,9 +335,32 @@ struct perf_container_effectt
   /// a removal from the same container is on the same path (eviction).
   bool capped = false;
   bool evicts = false;
+  /// For removals: what the strongest condition that can skip the removal
+  /// tests (perf_removal_guardt as text: `expiry`, `count`, `other`, or
+  /// empty if nothing but null tests guards it).
+  std::string guard;
 
   bool operator<(const perf_container_effectt &other) const;
 };
+
+/// What the conditions that can skip a removal test, strongest first.
+enum class perf_removal_guardt
+{
+  /// Nothing but null tests of pointers.
+  NONE,
+  /// Another condition (an error, a match of a key, a state).
+  OTHER,
+  /// A count of the container compared with a limit (a cap that evicts).
+  COUNT,
+  /// A time, an expiry or a lifetime (expired entries are removed).
+  EXPIRY
+};
+
+/// \return ``, `other`, `count` or `expiry`
+std::string as_string(perf_removal_guardt guard);
+
+/// \return the guard named \p text (as_string), NONE for anything else
+perf_removal_guardt perf_removal_guard_of(const std::string &text);
 
 /// The memory facts of a function's summary (function_summaryt::memory_ops,
 /// `memoryOps` in summary files).
@@ -342,11 +380,17 @@ struct perf_memory_summaryt
   /// Parameters through which the function returns a fresh allocation
   /// (`*out = malloc(...)`).
   std::set<std::size_t> fresh_out;
+  /// The function returns a pointer loaded from a location reached from a
+  /// parameter (`return list->head`, `return node->next`): the location's
+  /// key and the parameter. A caller's result points into the container
+  /// that the argument reaches, so that removals of the nodes it walks are
+  /// removals from that container.
+  std::set<std::pair<std::string, std::size_t>> returned_loads;
 
   bool empty() const
   {
     return parameter_fates.empty() && inserts.empty() && removes.empty() &&
-           fresh_sites.empty() && fresh_out.empty();
+           fresh_sites.empty() && fresh_out.empty() && returned_loads.empty();
   }
   bool operator==(const perf_memory_summaryt &other) const;
 };
@@ -398,6 +442,9 @@ struct perf_instance_evidencet
   std::string trip_text;
   /// For CLIENT_LOOP: the number of client packages.
   std::size_t clients = 0;
+  /// For PER_REQUEST: the registrar the function's address is passed to
+  /// (`ap_hook_handler`, `event_new`, ...), if any.
+  std::string registrar;
   /// For loops: the loop is in a function that runs only at set-up (X1's
   /// init-only rule: initialisation and configuration names, start-up
   /// registrars, command and directive tables, main outside its loops):
@@ -452,6 +499,35 @@ enum class perf_lifetimet
 /// \return `unknown`, `transient`, `escapes`, `returned`, `owned`,
 ///   `parameter`, `long-lived`, `global`
 std::string as_string(perf_lifetimet lifetime);
+
+/// The lifetime of the pool or memory context that a pool allocation is
+/// made from, shortest first. Classified by the type of the object whose
+/// member the pool is (`request_rec`, `conn_rec`, `server_rec`,
+/// `process_rec`, `cmd_parms`; nginx's `ngx_http_request_t`,
+/// `ngx_connection_t`, `ngx_cycle_t`, `ngx_conf_t`; by the words of the
+/// type's name otherwise), by a global (process), or by a pool created in
+/// the function (a subpool, transient if it is destroyed or cleared there).
+enum class perf_pool_classt
+{
+  /// Not known (a parameter whose callers are not known, a call result).
+  UNKNOWN,
+  /// A subpool created and destroyed or cleared in the function.
+  TRANSIENT,
+  /// The pool of a request (freed when the request ends).
+  REQUEST,
+  /// The pool of a connection (freed when the connection closes).
+  CONNECTION,
+  /// The pool of a server or virtual host (lives as long as the process).
+  SERVER,
+  /// A process-wide or global pool.
+  PROCESS,
+  /// A configuration pool (directive handlers, configuration parsing).
+  CONFIGURATION
+};
+
+/// \return `unknown`, `transient`, `request`, `connection`, `server`,
+///   `process`, `configuration`
+std::string as_string(perf_pool_classt pool);
 
 /// Where an allocated object goes.
 struct perf_storet
@@ -518,6 +594,13 @@ struct perf_allocation_sitet
   std::vector<perf_storet> stores;
   perf_lifetimet lifetime = perf_lifetimet::UNKNOWN;
 
+  /// For pool allocators (APR, nginx, talloc): the class of the pool or
+  /// context argument (perf_pool_classt), with the expression it was found
+  /// from; for a pool passed as a parameter, the shortest-lived class that
+  /// the callers pass (up to 3 calls up).
+  perf_pool_classt pool_class = perf_pool_classt::UNKNOWN;
+  std::string pool_text;
+
   /// \return the strongest instance kind of the evidence that is not on a
   ///   set-up path, else ONE_OFF or NONE
   perf_instance_kindt instance_kind() const
@@ -533,6 +616,13 @@ struct perf_container_opt
 {
   irep_idt function;
   std::string where;
+  /// The instruction's source location.
+  source_locationt location;
+  /// The text of the strongest instance evidence (not on a set-up path).
+  std::string evidence;
+  /// All instance evidence not on a set-up path (at most four), strongest
+  /// first: a detector may weigh request roots above loops.
+  std::vector<perf_instance_evidencet> evidence_list;
   /// As perf_container_effectt::how.
   std::string how;
   /// The callee through which it happens, if not in the function itself.
@@ -541,12 +631,38 @@ struct perf_container_opt
   /// (a removal paired with an object's end), or it is registered as a
   /// cleanup or destructor.
   bool paired = false;
-  /// The strongest instance evidence of the function.
+  /// The strongest instance evidence of the instruction (a loop around it
+  /// in its function first).
   perf_instance_kindt frequency = perf_instance_kindt::NONE;
   bool one_off = false;
+  /// The strongest instance evidence of the function's entry (its callers,
+  /// callbacks, request roots), without the loops of the function itself:
+  /// how often a function that walks the container (to clear it, or to
+  /// remove expired entries) runs.
+  perf_instance_kindt entry = perf_instance_kindt::NONE;
+  std::string entry_evidence;
   /// For insertions: the cap and eviction.
   std::string cap;
   bool evicts = false;
+  /// For removals: the strongest condition that can skip the removal, in
+  /// its function or (for removals through callees) in the callee.
+  perf_removal_guardt guard = perf_removal_guardt::NONE;
+  /// For removals in a function registered as a cleanup or destructor
+  /// (`apr_pool_cleanup_register`, talloc destructors, `atexit`): where it
+  /// is registered; the frequency is then that of the registration.
+  std::string registration;
+  /// For insertions into keyed tables (GLib and APR hash tables and
+  /// trees): the key as source text, and whether it is constant (a string
+  /// literal or a constant, also through locals that only get constants): a
+  /// registry keyed by name, bounded by the names.
+  std::string key_text;
+  bool constant_key = false;
+  /// For insertions seen in a function that callers call: the callers
+  /// whose call of it is guarded by a cap, and those whose call is not (a
+  /// cap found in a caller, `perf_memory_factst` sets `cap` if every caller
+  /// is capped).
+  std::vector<std::string> capped_callers;
+  std::size_t uncapped_callers = 0;
 };
 
 /// A container, by its type-based key.
@@ -561,8 +677,58 @@ struct perf_containert
   /// For lists: the node type.
   std::string node;
   std::string style;
+  /// For a container of a generic list or table type of the model (curl's
+  /// `Curl_llist`) that is held in a member or global and filled through
+  /// the type's functions: the type-based key of those functions' own
+  /// facts (`Curl_llist._head`); `key` is then the member or global that
+  /// holds this container (`CookieInfo.cookielist`), so that different
+  /// containers of the same generic type are told apart.
+  std::string generic;
   std::vector<perf_container_opt> inserts;
   std::vector<perf_container_opt> removals;
+  /// Lookups by key (g_hash_table_lookup, apr_hash_get, tfind, ...): a
+  /// container that is searched before it is filled is a cache.
+  std::vector<perf_container_opt> lookups;
+};
+
+/// An APR allocator (`apr_allocator_create`) with its free limit: the
+/// bytes of freed blocks that it keeps for reuse instead of returning them
+/// to malloc (`apr_allocator_max_free_set`; APR's default is
+/// APR_ALLOCATOR_MAX_FREE_UNLIMITED, which keeps everything,
+/// memory/unix/apr_pools.c `apr_allocator_create`). The pools created with
+/// it (`apr_pool_create_ex` with the allocator) keep the peak of the work
+/// done in them up to that limit after they are cleared.
+struct perf_allocator_objectt
+{
+  std::size_t id = 0;
+  irep_idt function;
+  goto_programt::const_targett at;
+  std::string location;
+  /// Instance evidence of the creation, strongest first.
+  std::vector<perf_instance_evidencet> evidence;
+  bool one_off = false;
+  /// `unlimited` (no apr_allocator_max_free_set in the creating function:
+  /// APR's default), `constant`, `configured` (a global or member assigned
+  /// constants in set-up code, or by a directive handler), `unknown`.
+  std::string limit_source;
+  /// The free limit in bytes, rounded up to APR's 4 KiB boundary
+  /// (`APR_ALIGN(size, BOUNDARY_SIZE)` in apr_allocator_max_free_set), if
+  /// known: the constant, or the largest constant assigned in set-up code.
+  std::optional<mp_integer> limit;
+  /// The argument of apr_allocator_max_free_set and where its value comes
+  /// from, as text.
+  std::string limit_text;
+  /// The pools created with the allocator (`ptrans`), as text.
+  std::vector<std::string> pools;
+
+  /// \return the strongest instance kind of the evidence not on a set-up
+  ///   path, else ONE_OFF or NONE
+  perf_instance_kindt instance_kind() const
+  {
+    if(!evidence.empty() && !evidence.front().setup)
+      return evidence.front().kind;
+    return one_off ? perf_instance_kindt::ONE_OFF : perf_instance_kindt::NONE;
+  }
 };
 
 /// Options of the memory facts.
@@ -625,6 +791,15 @@ public:
   /// \return true if the program calls fork in a loop (a process per
   ///   connection: per-process allocations are per connection)
   bool forks_per_connection() const;
+  /// \return true if the model has a loop that waits for events (an event
+  ///   loop: a long-lived daemon) or a per-request root
+  bool long_running() const;
+  /// The APR allocators that the model creates.
+  const std::vector<perf_allocator_objectt> &allocators() const;
+  /// \return the location of the first instruction of \p function, if it
+  ///   has a body
+  std::optional<source_locationt>
+  function_location(const irep_idt &function) const;
 
   /// Compute the trip count of the first loop evidence of the site with
   /// identifier \p site (perf_allocation_sitet::id), if it was not

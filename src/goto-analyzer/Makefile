@@ -33,6 +33,7 @@ SRC = goto_analyzer_languages.cpp \
       perf-findings/perf_library_ops.cpp \
       perf-findings/perf_layout.cpp \
       perf-findings/perf_memory_facts.cpp \
+      perf-findings/perf_retention.cpp \
       perf-findings/perf_memory_probe.cpp \
       perf-findings/perf_output.cpp \
       perf-findings/perf_path.cpp \

@@ -1,0 +1,34 @@
+CORE
+pools.c
+--perf-findings --perf-rt-only --perf-show-dropped
+^EXIT=0$
+^SIGNAL=0$
+^perf-findings: retention: 4 RT findings \(0 RT-ins, 0 RT-cache, 3 RT-pool, 1 RT-cap\), 3 dropped$
+^pools.c:122: RT \[assumed\] in listener: apr_allocator_create per connection or request$
+^  cost: an allocator per connection that keeps up to 2097152 bytes of freed blocks after a request, so that an idle connection \(or a recycled pool\) holds the peak of its last request$
+^  note: free limit: configured: apr_allocator_max_free_set\(..., max_mem_free\); max_mem_free = 2097152 in pre_config$
+^  note: pool: ptrans uses the allocator$
+^pools.c:66: RT \[assumed\] in request_handler: apr_palloc\(r->server->process->pool \(process_rec.pool\), .*\)$
+^  cost: one allocation per request from the process pool, which lives as long as the process; 32 bytes per allocation \(allocator model\)$
+^pools.c:64: RT \[assumed\] in request_handler: apr_palloc\(r->connection->pool \(conn_rec.pool\), .*\)$
+^  note: per request: request root request_handler \(passed to ap_hook_handler\)$
+^pools.c:80: RT \[assumed\] in request_handler: realloc of conn_state.buf to need$
+^  pattern: RT-cap$
+^pools.c:93: dropped RT candidate in pre_connection: apr_palloc\(c->pool
+^  reason: one allocation per connection from the connection's pool
+^pools.c:128: dropped RT candidate in listener: apr_allocator_create
+^  reason: the free limit is small: apr_allocator_max_free_set\(..., 32768\)$
+^pools.c:84: dropped RT candidate in request_handler: realloc of conn_state.tmp to need$
+^  reason: freed at request frequency in request_handler pools.c:85$
+--
+^pools.c:(68|72|101|141): 
+^warning
+--
+Pools and allocators of an httpd-like server: per request from the
+connection's and the process's pools (RT-pool), an allocator per accepted
+connection whose free limit is the 2 MiB that a pre_config hook sets
+(RT-pool), and a per-connection buffer grown to the request and never
+shrunk (RT-cap). Not reported: the request's pool, a subpool destroyed
+after the work, a directive handler's pool (cmd_parms), a pre_connection
+hook (once per connection), a small free limit, one allocator per process,
+and a buffer freed at the end of the request.

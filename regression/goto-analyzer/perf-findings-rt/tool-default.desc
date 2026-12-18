@@ -1,0 +1,11 @@
+CORE
+tool.c
+--perf-findings --perf-rt-only
+^EXIT=0$
+^SIGNAL=0$
+^perf-findings: 1 findings, 0 dropped candidates
+--
+^tool.c:\d+: RT
+^warning
+--
+Without --perf-show-small the tool's small finding is not listed.

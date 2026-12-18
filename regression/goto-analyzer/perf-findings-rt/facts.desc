@@ -1,0 +1,21 @@
+CORE
+pools.c
+--perf-findings --perf-memory-facts - --perf-memory-facts-no-bounds
+^EXIT=0$
+^SIGNAL=0$
+^\{"allocator":"apr_palloc","at":"pools.c:64",.*"pool":"connection","poolText":"r->connection->pool \(conn_rec.pool\)",
+^\{"allocator":"apr_palloc","at":"pools.c:66",.*"pool":"process","poolText":"r->server->process->pool \(process_rec.pool\)",
+^\{"allocator":"apr_palloc","at":"pools.c:68",.*"pool":"request","poolText":"r->pool \(request_rec.pool\)",
+^\{"allocator":"apr_palloc","at":"pools.c:72",.*"pool":"transient","poolText":"subpool sub \(destroyed or cleared in request_handler\)",
+^\{"allocator":"apr_palloc","at":"pools.c:101",.*"pool":"configuration","poolText":"cmd->pool \(cmd_parms.pool\)",
+^\{"at":"pools.c:122","evidence":\[\{"kind":"event-loop",.*"fact":"allocator","function":"listener","instances":"event-loop","limit":2097152,"limitSource":"configured","limitText":"apr_allocator_max_free_set\(..., max_mem_free\); max_mem_free = 2097152 in pre_config","pools":\["ptrans"\]\}$
+^\{"at":"pools.c:128",.*"limit":32768,"limitSource":"constant",
+^\{"at":"pools.c:141","fact":"allocator","function":"main","instances":"one-off","limitSource":"unlimited",
+^\{"allocators":3,"containers":\d+,"fact":"model",.*"longRunning":true,
+--
+^warning
+--
+The memory facts that RT-pool uses: the pool class of each pool allocation
+(connection, process, request, a transient subpool, configuration) and the
+APR allocators with their free limits (a configured global set in a
+pre_config hook, a constant, APR's unlimited default).

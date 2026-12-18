@@ -680,7 +680,7 @@ bool is_release_name(const std::string &function)
     "reset",      "clear",   "dispose", "finalize", "teardown", "shutdown",
     "unregister", "unlink",  "detach",  "pop",      "dequeue",  "gc",
     "prune",      "trim",    "dealloc", "deinit",   "term",     "kill",
-    "end",        "done",    "discard", "reap"};
+    "end",        "done",    "discard", "reap",     "cfree"};
   for(const auto &w : perf_aspace_name_words(function))
   {
     if(words.count(w) != 0)
@@ -702,6 +702,158 @@ bool is_cleanup_registrar(const std::string &name)
     }
   }
   return false;
+}
+
+/// \return true if \p name registers httpd hooks that run at start-up or
+///   once per child process (post_config, open_logs, child_init, ...; not
+///   ap_hook_mpm, whose function runs the server)
+bool is_startup_hook(const std::string &name)
+{
+  static const std::set<std::string> names{
+    "ap_hook_post_config",
+    "ap_hook_pre_config",
+    "ap_hook_open_logs",
+    "ap_hook_child_init",
+    "ap_hook_test_config",
+    "ap_hook_check_config",
+    "ap_hook_optional_fn_retrieve",
+    "ap_hook_drop_privileges",
+    "ap_hook_pre_mpm",
+    "ap_hook_mpm_register_timed_callback",
+    "ap_hook_mpm_query",
+    "ap_hook_mpm_get_name",
+    "ap_hook_child_status",
+    "ap_hook_end_generation",
+    "ap_hook_child_stopping",
+    "ap_hook_child_stopped"};
+  return names.count(name) != 0;
+}
+
+/// \return true if \p name registers handlers of configuration directives
+///   or options (rsyslog's `regCfSysLineHdlr`, `register_directive`,
+///   `add_config_handler`): the handlers run while the configuration is
+///   read, not per request
+bool is_config_registrar(const std::string &name)
+{
+  bool verb = false;
+  bool config = false;
+  for(const auto &w : perf_aspace_name_words(name))
+  {
+    verb |= w == "reg" || w == "register" || w == "add" || w == "set" ||
+            w == "install" || w == "define" || w == "declare";
+    config |= w == "cf" || w == "cfsysline" || w == "cfg" || w == "conf" ||
+              w == "config" || w == "configuration" || w == "directive" ||
+              w == "directives" || w == "cmd" || w == "command" ||
+              w == "option" || w == "options" || w == "opt" || w == "keyword" ||
+              w == "param" || w == "parameter" || w == "setting" ||
+              w == "settings";
+  }
+  return verb && config;
+}
+
+/// \return true if the identifier \p name says it is a time, an expiry or
+///   a lifetime (expires, ttl, deadline, timeout, ...)
+bool is_expiry_name(const std::string &name)
+{
+  static const std::set<std::string> words{
+    "expire",    "expires",  "expired", "expiry",   "expiration", "expiring",
+    "ttl",       "deadline", "timeout", "stale",    "lifetime",   "age",
+    "maxage",    "mtime",    "atime",   "lastused", "last_used",  "idle",
+    "timestamp", "now",      "time"};
+  for(const auto &w : perf_aspace_name_words(name))
+  {
+    if(words.count(w) != 0)
+      return true;
+  }
+  return false;
+}
+
+/// Lookups by key: the container argument.
+const std::map<std::string, std::size_t> &lookups()
+{
+  static const std::map<std::string, std::size_t> table{
+    {"g_hash_table_lookup", 0},
+    {"g_hash_table_lookup_extended", 0},
+    {"g_hash_table_contains", 0},
+    {"g_tree_lookup", 0},
+    {"g_tree_lookup_extended", 0},
+    {"g_tree_search", 0},
+    {"apr_hash_get", 0},
+    {"apr_table_get", 0},
+    {"tfind", 1},
+    {"lh_retrieve", 0},
+    {"OPENSSL_LH_retrieve", 0},
+    {"avl_find", 0},
+    {"ldap_avl_find", 0},
+    {"tavl_find", 0},
+    {"ldap_tavl_find", 0},
+    {"hash_lookup", 0},
+    {"hash_find", 0}};
+  return table;
+}
+
+/// \return the key argument of the keyed insertion \p name (hash tables
+///   and trees), if it has one
+std::optional<std::size_t> key_argument(const std::string &name)
+{
+  static const std::set<std::string> second{
+    "g_hash_table_insert",
+    "g_hash_table_replace",
+    "g_hash_table_add",
+    "g_tree_insert",
+    "g_tree_replace",
+    "g_tree_insert_node",
+    "g_tree_replace_node",
+    "apr_hash_set",
+    "apr_table_set",
+    "apr_table_setn",
+    "apr_table_add",
+    "apr_table_addn"};
+  if(second.count(name) != 0)
+    return 1;
+  return {};
+}
+
+/// \return the lifetime class of a pool that is a member of a struct named
+///   \p tag (`request_rec`, `conn_rec`, `ngx_cycle_s`, ...) or a member or
+///   global named \p member (`pconf`, `pglobal`)
+perf_pool_classt
+pool_class_of_names(const std::string &tag, const std::string &member)
+{
+  for(const auto &w : perf_aspace_name_words(member))
+  {
+    if(w == "pconf" || w == "pglobal" || w == "gpool" || w == "global")
+      return perf_pool_classt::PROCESS;
+    if(w == "ptemp" || w == "temp" || w == "tmp" || w == "scratch")
+      return perf_pool_classt::TRANSIENT;
+    if(w == "ptrans" || w == "pconn")
+      return perf_pool_classt::CONNECTION;
+  }
+  const auto words = perf_aspace_name_words(tag);
+  const auto any = [&words](std::initializer_list<const char *> list)
+  {
+    for(const auto &w : words)
+    {
+      for(const char *x : list)
+      {
+        if(w == x)
+          return true;
+      }
+    }
+    return false;
+  };
+  if(any(
+       {"cmd", "conf", "config", "cfg", "parms", "directive", "configuration"}))
+    return perf_pool_classt::CONFIGURATION;
+  if(any({"request", "req", "stream", "transaction", "txn", "subrequest"}))
+    return perf_pool_classt::REQUEST;
+  if(any({"conn", "connection", "session", "client", "peer"}))
+    return perf_pool_classt::CONNECTION;
+  if(any({"server", "srv", "vhost", "listener", "worker"}))
+    return perf_pool_classt::SERVER;
+  if(any({"process", "cycle", "global", "globals", "daemon", "main", "module"}))
+    return perf_pool_classt::PROCESS;
+  return perf_pool_classt::UNKNOWN;
 }
 
 /// \return true if \p name runs a function once per process
@@ -1159,8 +1311,62 @@ bool perf_memory_fatet::operator==(const perf_memory_fatet &other) const
 bool perf_container_effectt::operator<(
   const perf_container_effectt &other) const
 {
-  return std::tie(key, root, how, capped, evicts) <
-         std::tie(other.key, other.root, other.how, other.capped, other.evicts);
+  return std::tie(key, root, how, capped, evicts, guard) < std::tie(
+                                                             other.key,
+                                                             other.root,
+                                                             other.how,
+                                                             other.capped,
+                                                             other.evicts,
+                                                             other.guard);
+}
+
+std::string as_string(perf_removal_guardt guard)
+{
+  switch(guard)
+  {
+  case perf_removal_guardt::NONE:
+    return "";
+  case perf_removal_guardt::OTHER:
+    return "other";
+  case perf_removal_guardt::COUNT:
+    return "count";
+  case perf_removal_guardt::EXPIRY:
+    return "expiry";
+  }
+  UNREACHABLE;
+}
+
+perf_removal_guardt perf_removal_guard_of(const std::string &text)
+{
+  if(text == "other")
+    return perf_removal_guardt::OTHER;
+  if(text == "count")
+    return perf_removal_guardt::COUNT;
+  if(text == "expiry")
+    return perf_removal_guardt::EXPIRY;
+  return perf_removal_guardt::NONE;
+}
+
+std::string as_string(perf_pool_classt pool)
+{
+  switch(pool)
+  {
+  case perf_pool_classt::UNKNOWN:
+    return "unknown";
+  case perf_pool_classt::TRANSIENT:
+    return "transient";
+  case perf_pool_classt::REQUEST:
+    return "request";
+  case perf_pool_classt::CONNECTION:
+    return "connection";
+  case perf_pool_classt::SERVER:
+    return "server";
+  case perf_pool_classt::PROCESS:
+    return "process";
+  case perf_pool_classt::CONFIGURATION:
+    return "configuration";
+  }
+  UNREACHABLE;
 }
 
 bool perf_memory_summaryt::operator==(const perf_memory_summaryt &other) const
@@ -1180,7 +1386,8 @@ bool perf_memory_summaryt::operator==(const perf_memory_summaryt &other) const
   };
   return parameter_fates == other.parameter_fates &&
          same(inserts, other.inserts) && same(removes, other.removes) &&
-         fresh_sites == other.fresh_sites && fresh_out == other.fresh_out;
+         fresh_sites == other.fresh_sites && fresh_out == other.fresh_out &&
+         returned_loads == other.returned_loads;
 }
 
 std::string as_string(perf_instance_kindt kind)
@@ -1266,10 +1473,16 @@ struct locationt
   /// For a member of an object that a pointer loaded from a location
   /// points to: that location's key (`lru->next`: `global:lru`).
   std::string base;
+  /// For a location in a container of a generic type that a function of
+  /// the model fills through a pointer to it (`Curl_llist_append(
+  /// &ci->cookielist[h], ...)`): the key of the member or global that holds
+  /// the container (`CookieInfo.cookielist`); kept by the locations
+  /// reached from it (the nodes walked from its head).
+  std::string instance;
 
   bool operator<(const locationt &other) const
   {
-    return std::tie(key, root, global, owner, local, element, base) <
+    return std::tie(key, root, global, owner, local, element, base, instance) <
            std::tie(
              other.key,
              other.root,
@@ -1277,7 +1490,13 @@ struct locationt
              other.owner,
              other.local,
              other.element,
-             other.base);
+             other.base,
+             other.instance);
+  }
+  /// \return the key of the container: the instance if there is one
+  const std::string &container() const
+  {
+    return instance.empty() ? key : instance;
   }
   bool known() const
   {
@@ -1358,6 +1577,12 @@ struct container_eventt
   /// Lifted from a callee with a body in the model (whose own events are
   /// recorded with it).
   bool from_model_callee = false;
+  /// For removals: the strongest condition that can skip it (in the
+  /// function, or in the callee for a removal through a callee).
+  perf_removal_guardt guard = perf_removal_guardt::NONE;
+  /// For insertions into keyed tables: the key, and whether it is constant.
+  std::string key_text;
+  bool constant_key = false;
 };
 
 /// The facts of one function's body.
@@ -1369,6 +1594,8 @@ struct local_factst
   std::map<std::size_t, std::vector<fatet>> parameter_fates;
   std::vector<container_eventt> inserts;
   std::vector<container_eventt> removes;
+  /// Lookups by key in containers (direct calls of the lookup table).
+  std::vector<container_eventt> lookups;
   /// Locals that hold the size of a container (the result of a size
   /// function).
   std::map<irep_idt, locationt> size_locals;
@@ -1465,9 +1692,20 @@ public:
   std::vector<perf_allocation_sitet> sites;
   std::map<irep_idt, perf_type_layoutt> layouts;
   std::map<std::string, perf_containert> containers;
+  std::vector<perf_allocator_objectt> allocators;
   bool library = false;
   bool forks = false;
+  bool long_running = false;
   void output(std::ostream &out) const;
+  /// \return the location of the first instruction of \p function
+  std::optional<source_locationt>
+  function_location(const irep_idt &function) const
+  {
+    const goto_functiont *body = body_of(function);
+    if(body == nullptr || body->body.instructions.empty())
+      return {};
+    return body->body.instructions.front().source_location();
+  }
 
 private:
   const goto_modelt &goto_model;
@@ -1492,6 +1730,8 @@ private:
   std::set<irep_idt> reachable;
   std::set<irep_idt> thread_reachable;
   std::set<irep_idt> cleanup_functions;
+  /// The calls that register each cleanup function.
+  std::map<irep_idt, std::vector<call_sitet>> cleanup_registrations;
   std::map<std::string, wrappert> wrappers;
   std::map<irep_idt, local_factst> facts;
   std::map<std::string, std::set<std::string>> client_loops;
@@ -1706,6 +1946,36 @@ private:
   void make_containers();
   void make_layouts();
   void compute_forks();
+  void make_allocators();
+  void compute_long_running();
+  /// \return the strongest condition that can skip the instruction \p at
+  ///   of \p function (a jump before it that can jump past it)
+  perf_removal_guardt
+  guard_of(const irep_idt &function, const local_factst &l, targett at) const;
+  /// \return the lifetime class of the pool \p expr in \p function, with
+  ///   its text in \p text
+  perf_pool_classt pool_class(
+    const irep_idt &function,
+    const exprt &expr,
+    std::size_t depth,
+    std::string &text);
+  /// \return true if \p expr in \p function is a constant, a string
+  ///   literal, or a local that only gets such values
+  bool constant_value(
+    const irep_idt &function,
+    const exprt &expr,
+    std::size_t depth);
+  /// \return how often \p function runs to remove from a container that it
+  ///   reaches from its parameter \p root: the strongest evidence of its
+  ///   callers' calls, without the calls of callers that free the object
+  ///   they pass (the end of the container's owner); ONE_OFF if every
+  ///   caller does; the evidence's text in \p text
+  perf_instance_kindt
+  removal_entry(const irep_idt &function, std::size_t root, std::string &text);
+  /// \return the frequency of the registrations of the cleanup function
+  ///   \p function, with their text in \p text
+  perf_instance_kindt
+  registration_frequency(const irep_idt &function, std::string &text);
 };
 
 // The call graph and address uses, as X1 (perf_library_ops.cpp)
@@ -1865,7 +2135,11 @@ void perf_memory_analysist::collect()
             continue;
           }
           if(code && !name.empty() && is_cleanup_registrar(name))
+          {
             cleanup_functions.insert(to_symbol_expr(*a).get_identifier());
+            cleanup_registrations[to_symbol_expr(*a).get_identifier()]
+              .push_back({f.first, t, callee, false});
+          }
           note_addresses(
             arguments[i],
             {},
@@ -2024,7 +2298,11 @@ void perf_memory_analysist::compute_init_only()
             use->second.registrars.begin(),
             use->second.registrars.end(),
             [](const irep_idt &r)
-            { return perf_aspace_is_init_registrar(r) || is_once_call(r); });
+            {
+              const std::string n = perf_aspace_display_name(r);
+              return perf_aspace_is_init_registrar(r) || is_once_call(r) ||
+                     is_config_registrar(n) || is_startup_hook(n);
+            });
         if(init_callback || only_in_tables(f.first))
           init_only.insert(f.first);
         continue;
@@ -2086,6 +2364,9 @@ perf_memory_analysist::allocator_of(const std::string &name) const
   {
     allocatort a;
     a.copied = 0;
+    // memdup(source, size) (curlx_memdup, xmemdup)
+    if(ends_with("memdup"))
+      a.size_arguments = {1};
     return a;
   }
   const auto wrapper = wrappers.find(name);
@@ -2264,6 +2545,8 @@ static locationt merge_roots(const locationt &a, const locationt &b)
     r.key = b.key;
   if(r.base.empty())
     r.base = b.base;
+  if(r.instance.empty())
+    r.instance = b.instance;
   if(r.global || b.global)
   {
     r.global = true;
@@ -2551,7 +2834,8 @@ static locationt summary_location(
   const std::optional<std::size_t> &root,
   const std::vector<std::set<valuet>> &arguments,
   const std::function<locationt(const std::set<valuet> &, const std::string &)>
-    &deref)
+    &deref,
+  const std::vector<std::string> &pointee_tags = {})
 {
   locationt l;
   if(!root.has_value() || *root >= arguments.size())
@@ -2562,7 +2846,29 @@ static locationt summary_location(
       l.local = true;
     return l;
   }
-  return deref(arguments[*root], key);
+  l = deref(arguments[*root], key);
+  // the object of the argument is a container held in a member or global
+  // (`&ci->cookielist[h]`): the callee's effect on a member of that object
+  // (the argument points to a struct whose member the key is) is on the
+  // container held there
+  if(
+    !key.empty() && l.instance.empty() && *root < pointee_tags.size() &&
+    !pointee_tags[*root].empty() &&
+    key.rfind(pointee_tags[*root] + ".", 0) == 0)
+  {
+    for(const auto &v : arguments[*root])
+    {
+      if(
+        v.kind == valuet::kindt::ADDRESS && !v.location.key.empty() &&
+        !v.location.local && v.location.key.rfind("local:", 0) != 0 &&
+        v.location.key != key)
+      {
+        l.instance = v.location.key;
+        break;
+      }
+    }
+  }
+  return l;
 }
 
 void perf_memory_analysist::lift_call(
@@ -2574,8 +2880,13 @@ void perf_memory_analysist::lift_call(
 {
   const auto &arguments = t->call_arguments();
   std::vector<std::set<valuet>> values;
+  std::vector<std::string> tags;
   for(const auto &a : arguments)
+  {
     values.push_back(eval(function, l, a));
+    const auto tag = pointee_tag(a.type());
+    tags.push_back(tag.has_value() ? tag_name(*tag) : std::string{});
+  }
   const auto deref = [this](const std::set<valuet> &v, const std::string &k)
   { return deref_location(v, k); };
   const std::string name = perf_aspace_display_name(callee);
@@ -2602,7 +2913,7 @@ void perf_memory_analysist::lift_call(
           f.kind == perf_memory_fatet::kindt::STORE ||
           f.kind == perf_memory_fatet::kindt::INSERT)
         {
-          fate.location = summary_location(f.key, f.root, values, deref);
+          fate.location = summary_location(f.key, f.root, values, deref, tags);
         }
         add_fate(l, v, std::move(fate));
       }
@@ -2612,9 +2923,11 @@ void perf_memory_analysist::lift_call(
   for(const auto &e : summary.inserts)
   {
     container_eventt c;
-    // the callee's own event is recorded with its key
-    c.from_model_callee = model_callee && !e.key.empty();
-    c.location = summary_location(e.key, e.root, values, deref);
+    c.location = summary_location(e.key, e.root, values, deref, tags);
+    // the callee's own event is recorded with its key (an event on a
+    // container held where the caller points it is the caller's)
+    c.from_model_callee =
+      model_callee && !e.key.empty() && c.location.instance.empty();
     c.how = e.how;
     c.at = t;
     c.via = name;
@@ -2627,12 +2940,14 @@ void perf_memory_analysist::lift_call(
   for(const auto &e : summary.removes)
   {
     container_eventt c;
-    c.from_model_callee = model_callee && !e.key.empty();
-    c.location = summary_location(e.key, e.root, values, deref);
+    c.location = summary_location(e.key, e.root, values, deref, tags);
+    c.from_model_callee =
+      model_callee && !e.key.empty() && c.location.instance.empty();
     c.how = e.how;
     c.at = t;
     c.via = name;
     c.origin = e.where;
+    c.guard = perf_removal_guard_of(e.guard);
     if(l.removes.size() < 64)
       l.removes.push_back(std::move(c));
   }
@@ -2790,6 +3105,33 @@ local_factst perf_memory_analysist::analyse(const irep_idt &function)
                 add(to_symbol_expr(lhs).get_identifier(), v);
             }
           }
+          // a pointer loaded from the object of an argument (the head of a
+          // list, the next node): it points into the argument's container
+          for(const auto &load : s->returned_loads)
+          {
+            if(load.second >= t->call_arguments().size())
+              continue;
+            std::vector<std::set<valuet>> arguments(t->call_arguments().size());
+            arguments[load.second] =
+              eval(function, l, t->call_arguments()[load.second]);
+            if(arguments[load.second].empty())
+              continue;
+            valuet v;
+            v.kind = valuet::kindt::LOAD;
+            std::vector<std::string> tags(t->call_arguments().size());
+            const auto tag =
+              pointee_tag(t->call_arguments()[load.second].type());
+            if(tag.has_value())
+              tags[load.second] = tag_name(*tag);
+            v.location = summary_location(
+              load.first,
+              load.second,
+              arguments,
+              [this](const std::set<valuet> &x, const std::string &k)
+              { return deref_location(x, k); },
+              tags);
+            add(to_symbol_expr(lhs).get_identifier(), v);
+          }
         }
       }
     }
@@ -2879,6 +3221,14 @@ local_factst perf_memory_analysist::analyse(const irep_idt &function)
     }
     else if(t->is_function_call())
       analyse_call(function, l, t);
+  }
+  // the conditions that can skip each removal (for a removal through a
+  // callee, also the callee's own)
+  for(auto &r : l.removes)
+  {
+    const perf_removal_guardt own = guard_of(function, l, r.at);
+    if(static_cast<int>(own) > static_cast<int>(r.guard))
+      r.guard = own;
   }
   find_caps(function, l);
   return l;
@@ -3186,6 +3536,17 @@ void perf_memory_analysist::analyse_call(
     if(l.removes.size() < 64)
       l.removes.push_back(event);
   }
+  const auto look = lookups().find(name);
+  if(look != lookups().end() && look->second < arguments.size())
+  {
+    container_eventt event;
+    event.location =
+      deref_location(eval(function, l, arguments[look->second]), {});
+    event.how = "lookup";
+    event.at = t;
+    if(l.lookups.size() < 64)
+      l.lookups.push_back(event);
+  }
   if(is_size_function(name) && !arguments.empty())
   {
     handled = true;
@@ -3254,8 +3615,8 @@ void perf_memory_analysist::analyse_call(
 /// \return true if \p a and \p b name the same container
 static bool same_container(const locationt &a, const locationt &b)
 {
-  if(!a.key.empty() || !b.key.empty())
-    return a.key == b.key;
+  if(!a.container().empty() || !b.container().empty())
+    return a.container() == b.container();
   return (a.root.has_value() && a.root == b.root) ||
          (a.owner.has_value() && a.owner == b.owner);
 }
@@ -3416,7 +3777,7 @@ perf_memory_summaryt perf_memory_analysist::summarise(
   const auto effect =
     [&](const container_eventt &e) -> std::optional<perf_container_effectt>
   {
-    if(!visible(e.location) || e.location.key.rfind("local:", 0) == 0)
+    if(!visible(e.location) || e.location.container().rfind("local:", 0) == 0)
       return {};
     // a callee's effect on a global container is in the callee's own
     // summary; only effects on containers reached from parameters are
@@ -3424,13 +3785,14 @@ perf_memory_summaryt perf_memory_analysist::summarise(
     if(!e.via.empty() && !e.location.root.has_value())
       return {};
     perf_container_effectt r;
-    r.key = e.location.key;
+    r.key = e.location.container();
     if(!e.location.global)
       r.root = e.location.root;
     r.how = e.how;
     r.where = e.origin.empty() ? where(function, e.at) : e.origin;
     r.capped = e.capped;
     r.evicts = e.evicts;
+    r.guard = as_string(e.guard);
     return r;
   };
   for(const auto &e : l.inserts)
@@ -3442,6 +3804,25 @@ perf_memory_summaryt perf_memory_analysist::summarise(
   {
     if(const auto r = effect(e); r.has_value() && s.removes.size() < 12)
       s.removes.insert(*r);
+  }
+  // pointers loaded from the objects of parameters that are returned
+  if(const goto_functiont *body = body_of(function))
+  {
+    for(const auto &t : body->body.instructions)
+    {
+      if(!t.is_set_return_value() || t.return_value().type().id() != ID_pointer)
+        continue;
+      for(const auto &v : eval(function, l, t.return_value()))
+      {
+        if(
+          v.kind == valuet::kindt::LOAD && v.location.root.has_value() &&
+          !v.location.global && !v.location.key.empty() &&
+          v.location.key.rfind("local:", 0) != 0 && s.returned_loads.size() < 4)
+        {
+          s.returned_loads.insert({v.location.key, *v.location.root});
+        }
+      }
+    }
   }
   for(std::size_t i = 0; i < l.fresh.size(); ++i)
   {
@@ -3766,6 +4147,7 @@ const std::vector<evidence_entryt> &perf_memory_analysist::function_evidence(
           if(is_event_registrar(perf_aspace_display_name(r)))
           {
             as = "passed to " + perf_aspace_display_name(r);
+            e.evidence.registrar = perf_aspace_display_name(r);
             break;
           }
         }
@@ -4008,6 +4390,665 @@ void perf_memory_analysist::trip_count(
   ++trip_counts;
 }
 
+// Removal guards, pools, allocators
+
+/// Collect the names of the symbols and members that \p expr reads into
+/// \p names, and the identifiers of its symbols into \p ids.
+static void condition_names(
+  const exprt &expr,
+  std::vector<std::string> &names,
+  std::vector<irep_idt> &ids)
+{
+  if(expr.id() == ID_symbol)
+  {
+    const irep_idt &id = to_symbol_expr(expr).get_identifier();
+    ids.push_back(id);
+    names.push_back(perf_aspace_display_name(id));
+    const std::string &s = id2string(id);
+    // the base name of a local (`f::1::now` -> `now`)
+    const auto colon = s.rfind("::");
+    if(colon != std::string::npos)
+      names.push_back(s.substr(colon + 2));
+    return;
+  }
+  if(expr.id() == ID_member)
+    names.push_back(id2string(to_member_expr(expr).get_component_name()));
+  for(const auto &op : expr.operands())
+    condition_names(op, names, ids);
+}
+
+/// \return true if \p expr is a null pointer constant
+static bool is_null_pointer(const exprt &expr)
+{
+  const exprt &e = skip_typecast(expr);
+  return e.is_constant() && (e.is_zero() || e.get(ID_value) == ID_NULL);
+}
+
+perf_removal_guardt perf_memory_analysist::guard_of(
+  const irep_idt &function,
+  const local_factst &l,
+  targett at) const
+{
+  const goto_functiont *body = body_of(function);
+  if(body == nullptr)
+    return perf_removal_guardt::NONE;
+  perf_removal_guardt result = perf_removal_guardt::NONE;
+  for(const auto &t : body->body.instructions)
+  {
+    if(t.location_number >= at->location_number)
+      break;
+    if(!t.is_goto() || t.condition().is_true())
+      continue;
+    bool skips = false;
+    for(const auto &target : t.targets)
+      skips |= target->location_number > at->location_number;
+    if(!skips)
+      continue;
+    exprt c = t.condition();
+    while(c.id() == ID_not)
+      c = to_not_expr(c).op();
+    // null tests of pointers do not decide anything about the container
+    if(
+      (c.id() == ID_equal || c.id() == ID_notequal) &&
+      c.operands().size() == 2 &&
+      ((c.operands()[0].type().id() == ID_pointer &&
+        is_null_pointer(c.operands()[1])) ||
+       (c.operands()[1].type().id() == ID_pointer &&
+        is_null_pointer(c.operands()[0]))))
+    {
+      continue;
+    }
+    if(c.type().id() == ID_pointer)
+      continue;
+    std::vector<std::string> names;
+    std::vector<irep_idt> ids;
+    condition_names(c, names, ids);
+    bool expiry = false;
+    for(const auto &n : names)
+      expiry |= is_expiry_name(n);
+    if(expiry)
+      return perf_removal_guardt::EXPIRY;
+    perf_removal_guardt g = perf_removal_guardt::OTHER;
+    if(
+      (c.id() == ID_lt || c.id() == ID_le || c.id() == ID_gt ||
+       c.id() == ID_ge) &&
+      c.operands().size() == 2)
+    {
+      for(const auto &op : c.operands())
+      {
+        std::vector<std::string> n;
+        std::vector<irep_idt> i;
+        condition_names(op, n, i);
+        bool counter = false;
+        for(const auto &x : n)
+          counter |= is_count_name(x);
+        for(const auto &x : i)
+          counter |= l.size_locals.count(x) != 0;
+        if(counter)
+          g = perf_removal_guardt::COUNT;
+      }
+    }
+    if(static_cast<int>(g) > static_cast<int>(result))
+      result = g;
+  }
+  return result;
+}
+
+/// \return a rank of \p c by lifetime: configuration (set-up) lowest, then
+///   transient, request, connection, server, process
+static int pool_rank(perf_pool_classt c)
+{
+  switch(c)
+  {
+  case perf_pool_classt::CONFIGURATION:
+    return 0;
+  case perf_pool_classt::TRANSIENT:
+    return 1;
+  case perf_pool_classt::REQUEST:
+    return 2;
+  case perf_pool_classt::CONNECTION:
+    return 3;
+  case perf_pool_classt::SERVER:
+    return 4;
+  case perf_pool_classt::PROCESS:
+    return 5;
+  case perf_pool_classt::UNKNOWN:
+    return 6;
+  }
+  UNREACHABLE;
+}
+
+perf_pool_classt perf_memory_analysist::pool_class(
+  const irep_idt &function,
+  const exprt &expr,
+  std::size_t depth,
+  std::string &text_out)
+{
+  const exprt &e = skip_typecast(expr);
+  if(depth > 3)
+    return perf_pool_classt::UNKNOWN;
+  // the shortest-lived of several classes, ignoring unknown ones
+  const auto shorter = [](
+                         perf_pool_classt &best,
+                         std::string &best_text,
+                         perf_pool_classt c,
+                         const std::string &t)
+  {
+    if(c == perf_pool_classt::UNKNOWN)
+      return;
+    if(best == perf_pool_classt::UNKNOWN || pool_rank(c) < pool_rank(best))
+    {
+      best = c;
+      best_text = t;
+    }
+  };
+  if(e.id() == ID_member)
+  {
+    const member_exprt &m = to_member_expr(e);
+    std::string tag;
+    if(m.compound().type().id() == ID_struct_tag)
+      tag = tag_name(to_struct_tag_type(m.compound().type()).get_identifier());
+    const std::string member = id2string(m.get_component_name());
+    text_out = text(function, e) +
+               (tag.empty() ? std::string{} : " (" + tag + "." + member + ")");
+    const perf_pool_classt c = pool_class_of_names(tag, member);
+    if(c != perf_pool_classt::UNKNOWN)
+      return c;
+    // what the member is assigned
+    perf_pool_classt best = perf_pool_classt::UNKNOWN;
+    std::string best_text;
+    const auto a = assignments.find(tag + "." + member);
+    if(a != assignments.end())
+    {
+      const auto list = a->second;
+      for(const auto &entry : list)
+      {
+        std::string t;
+        const perf_pool_classt k =
+          pool_class(entry.first, entry.second, depth + 1, t);
+        shorter(best, best_text, k, t);
+      }
+    }
+    if(best != perf_pool_classt::UNKNOWN)
+      text_out += ", assigned " + best_text;
+    return best;
+  }
+  if(e.id() != ID_symbol)
+    return perf_pool_classt::UNKNOWN;
+  const irep_idt &id = to_symbol_expr(e).get_identifier();
+  const symbolt *s = lookup(id);
+  if(s == nullptr)
+    return perf_pool_classt::UNKNOWN;
+  const std::string base = id2string(s->base_name);
+  if(s->is_static_lifetime)
+  {
+    text_out = "global " + base;
+    const perf_pool_classt c = pool_class_of_names({}, base);
+    return c == perf_pool_classt::UNKNOWN ? perf_pool_classt::PROCESS : c;
+  }
+  // a subpool created in the function
+  if(const goto_functiont *body = body_of(function))
+  {
+    bool created = false;
+    bool destroyed = false;
+    std::optional<exprt> parent;
+    const auto is_this = [&id](const exprt &x)
+    {
+      const exprt &y = skip_typecast(x);
+      return y.id() == ID_symbol && to_symbol_expr(y).get_identifier() == id;
+    };
+    for(const auto &t : body->body.instructions)
+    {
+      if(!t.is_function_call())
+        continue;
+      const std::string name =
+        perf_aspace_display_name(perf_callee_name(t.call_function()));
+      const auto &arguments = t.call_arguments();
+      if(arguments.empty())
+        continue;
+      const exprt &a0 = skip_typecast(arguments[0]);
+      if(
+        name.rfind("apr_pool_create", 0) == 0 && a0.id() == ID_address_of &&
+        is_this(to_address_of_expr(a0).object()))
+      {
+        created = true;
+        if(
+          (name == "apr_pool_create" || name == "apr_pool_create_ex") &&
+          arguments.size() > 1)
+        {
+          parent = arguments[1];
+        }
+      }
+      else if(name == "ngx_create_pool" && is_this(t.call_lhs()))
+        created = true;
+      else if(
+        (name == "apr_pool_destroy" || name == "apr_pool_clear" ||
+         name == "ngx_destroy_pool" || name == "ngx_reset_pool") &&
+        is_this(arguments[0]))
+      {
+        destroyed = true;
+      }
+    }
+    if(created)
+    {
+      if(destroyed)
+      {
+        text_out = "subpool " + base + " (destroyed or cleared in " +
+                   perf_aspace_display_name(function) + ")";
+        return perf_pool_classt::TRANSIENT;
+      }
+      if(parent.has_value() && !is_null_pointer(*parent))
+      {
+        std::string t;
+        const perf_pool_classt c = pool_class(function, *parent, depth + 1, t);
+        text_out = "subpool " + base + " of " + t;
+        return c;
+      }
+      text_out =
+        "pool " + base + " created in " + perf_aspace_display_name(function);
+      return perf_pool_classt::UNKNOWN;
+    }
+  }
+  if(const auto p = parameter_index(function, id))
+  {
+    perf_pool_classt best = perf_pool_classt::UNKNOWN;
+    std::string best_text;
+    const auto c = callers.find(function);
+    if(c != callers.end())
+    {
+      const auto sites = c->second;
+      for(const auto &site : sites)
+      {
+        if(site.through_pointer || *p >= site.call->call_arguments().size())
+          continue;
+        std::string t;
+        const perf_pool_classt k = pool_class(
+          site.caller, site.call->call_arguments()[*p], depth + 1, t);
+        shorter(
+          best,
+          best_text,
+          k,
+          t + " via " + perf_aspace_display_name(site.caller));
+      }
+    }
+    text_out =
+      best == perf_pool_classt::UNKNOWN
+        ? "parameter " + base + " of " + perf_aspace_display_name(function)
+        : best_text;
+    return best;
+  }
+  // a local: its assignments
+  perf_pool_classt best = perf_pool_classt::UNKNOWN;
+  std::string best_text;
+  const auto defs = definitions_of(function, id);
+  for(const auto &d : defs)
+  {
+    if(!d->is_assign())
+      continue;
+    std::string t;
+    const perf_pool_classt k =
+      pool_class(function, d->assign_rhs(), depth + 1, t);
+    shorter(best, best_text, k, t);
+  }
+  text_out = best == perf_pool_classt::UNKNOWN ? base : best_text;
+  return best;
+}
+
+bool perf_memory_analysist::constant_value(
+  const irep_idt &function,
+  const exprt &expr,
+  std::size_t depth)
+{
+  const exprt &e = skip_typecast(expr);
+  if(e.is_constant() || e.id() == ID_string_constant)
+    return true;
+  if(e.id() == ID_address_of)
+  {
+    const exprt &o = skip_typecast(to_address_of_expr(e).object());
+    if(o.id() == ID_string_constant)
+      return true;
+    if(
+      o.id() == ID_index &&
+      skip_typecast(to_index_expr(o).array()).id() == ID_string_constant)
+    {
+      return true;
+    }
+    return false;
+  }
+  if(e.id() != ID_symbol || depth > 3)
+    return false;
+  const irep_idt &id = to_symbol_expr(e).get_identifier();
+  const symbolt *s = lookup(id);
+  if(s == nullptr || s->is_static_lifetime || parameter_index(function, id))
+    return false;
+  const auto defs = definitions_of(function, id);
+  if(defs.empty())
+    return false;
+  for(const auto &d : defs)
+  {
+    if(!d->is_assign() || !constant_value(function, d->assign_rhs(), depth + 1))
+      return false;
+  }
+  return true;
+}
+
+perf_instance_kindt perf_memory_analysist::removal_entry(
+  const irep_idt &function,
+  std::size_t root,
+  std::string &text_out)
+{
+  const auto c = callers.find(function);
+  if(c == callers.end())
+    return perf_instance_kindt::NONE;
+  perf_instance_kindt best = perf_instance_kindt::NONE;
+  std::string freed_by;
+  bool other = false;
+  const auto sites = c->second;
+  for(const auto &site : sites)
+  {
+    const auto &arguments = site.call->call_arguments();
+    if(root >= arguments.size())
+      continue;
+    const auto f = facts.find(site.caller);
+    bool frees = false;
+    if(f != facts.end())
+    {
+      for(const auto &v : eval(site.caller, f->second, arguments[root]))
+      {
+        if(v.kind == valuet::kindt::PARAMETER)
+        {
+          const auto s = summaries.find(site.caller);
+          if(s == summaries.end())
+            continue;
+          const auto p = s->second.parameter_fates.find(v.index);
+          if(p == s->second.parameter_fates.end())
+            continue;
+          for(const auto &fate : p->second)
+            frees |= fate.kind == perf_memory_fatet::kindt::FREE;
+        }
+        else if(
+          v.kind == valuet::kindt::FRESH &&
+          v.index < f->second.fresh_fates.size())
+        {
+          for(const auto &fate : f->second.fresh_fates[v.index])
+            frees |= fate.kind == perf_memory_fatet::kindt::FREE;
+        }
+      }
+    }
+    if(frees)
+    {
+      if(freed_by.empty())
+        freed_by = perf_aspace_display_name(site.caller);
+      continue;
+    }
+    other = true;
+    perf_instance_kindt kind = perf_instance_kindt::NONE;
+    std::string t;
+    const auto inner = loops_of(site.caller, site.call);
+    bool event = false;
+    for(const auto &h : inner)
+      event |= event_loop(site.caller, h);
+    const bool setup = configuration_only.count(site.caller) != 0 && !event;
+    if(!inner.empty() && !setup)
+    {
+      kind =
+        event ? perf_instance_kindt::EVENT_LOOP : perf_instance_kindt::LOOP;
+      t = loop_evidence(site.caller, inner, event, false).evidence.text;
+    }
+    bool one_off = false;
+    const auto &own = function_evidence(site.caller, one_off);
+    for(const auto &x : own)
+    {
+      if(x.evidence.setup)
+        continue;
+      if(static_cast<int>(x.evidence.kind) > static_cast<int>(kind))
+      {
+        kind = x.evidence.kind;
+        t = x.evidence.text;
+      }
+      break;
+    }
+    if(kind == perf_instance_kindt::NONE && one_off)
+      kind = perf_instance_kindt::ONE_OFF;
+    if(text_out.empty() || static_cast<int>(kind) > static_cast<int>(best))
+    {
+      best = kind;
+      text_out = (t.empty() ? as_string(kind) : t) + ", called by " +
+                 perf_aspace_display_name(site.caller);
+    }
+  }
+  if(!other && !freed_by.empty())
+  {
+    text_out = "only where the owner is freed (" + freed_by + ")";
+    return perf_instance_kindt::ONE_OFF;
+  }
+  return best;
+}
+
+perf_instance_kindt perf_memory_analysist::registration_frequency(
+  const irep_idt &function,
+  std::string &text_out)
+{
+  const auto r = cleanup_registrations.find(function);
+  if(r == cleanup_registrations.end())
+    return perf_instance_kindt::NONE;
+  perf_instance_kindt best = perf_instance_kindt::NONE;
+  const auto sites = r->second;
+  for(const auto &site : sites)
+  {
+    bool one_off = false;
+    const auto evidence = evidence_of(site.caller, site.call, one_off);
+    perf_instance_kindt kind = perf_instance_kindt::NONE;
+    if(!evidence.empty() && !evidence.front().evidence.setup)
+      kind = evidence.front().evidence.kind;
+    else if(one_off)
+      kind = perf_instance_kindt::ONE_OFF;
+    if(text_out.empty() || static_cast<int>(kind) > static_cast<int>(best))
+    {
+      best = kind;
+      std::string pool;
+      const auto &arguments = site.call->call_arguments();
+      if(
+        perf_aspace_display_name(site.callee).rfind("apr_pool_cleanup", 0) ==
+          0 &&
+        !arguments.empty())
+      {
+        std::string t;
+        const perf_pool_classt c = pool_class(site.caller, arguments[0], 0, t);
+        pool = ", on the " + as_string(c) + " pool " + t;
+      }
+      text_out = "registered with " + perf_aspace_display_name(site.callee) +
+                 " in " + where(site.caller, site.call) + " (" +
+                 as_string(kind) + pool + ")";
+    }
+  }
+  return best;
+}
+
+void perf_memory_analysist::make_allocators()
+{
+  for(const auto &f : goto_model.goto_functions.function_map)
+  {
+    if(!f.second.body_available())
+      continue;
+    const auto &instructions = f.second.body.instructions;
+    for(auto t = instructions.begin(); t != instructions.end(); ++t)
+    {
+      if(!t->is_function_call())
+        continue;
+      const std::string name =
+        perf_aspace_display_name(perf_callee_name(t->call_function()));
+      if(name != "apr_allocator_create" || t->call_arguments().empty())
+        continue;
+      const exprt &a0 = skip_typecast(t->call_arguments()[0]);
+      if(a0.id() != ID_address_of)
+        continue;
+      const exprt &object = skip_typecast(to_address_of_expr(a0).object());
+      const auto same = [&object](const exprt &x)
+      { return skip_typecast(x) == object; };
+      perf_allocator_objectt a;
+      a.id = allocators.size();
+      a.function = f.first;
+      a.at = t;
+      a.location = perf_aspace_location_text(t->source_location());
+      bool one_off = false;
+      for(const auto &e : evidence_of(f.first, t, one_off))
+        a.evidence.push_back(e.evidence);
+      a.one_off = one_off;
+      a.limit_source = "unlimited";
+      a.limit_text =
+        "no apr_allocator_max_free_set in " +
+        perf_aspace_display_name(f.first) +
+        ": APR's default APR_ALLOCATOR_MAX_FREE_UNLIMITED keeps every freed "
+        "block";
+      for(const auto &u : instructions)
+      {
+        if(!u.is_function_call())
+          continue;
+        const std::string n =
+          perf_aspace_display_name(perf_callee_name(u.call_function()));
+        const auto &arguments = u.call_arguments();
+        if(
+          n == "apr_allocator_max_free_set" && arguments.size() == 2 &&
+          same(arguments[0]))
+        {
+          const exprt v = skip_typecast(simplify_expr(arguments[1], ns));
+          const auto rounded = [](const mp_integer &x)
+          { return (x + 4095) / 4096 * 4096; };
+          if(v.is_constant())
+          {
+            const auto c = numeric_cast<mp_integer>(to_constant_expr(v));
+            if(c.has_value() && *c == 0)
+            {
+              a.limit_source = "unlimited";
+              a.limit_text = "apr_allocator_max_free_set(..., 0): unlimited";
+            }
+            else if(c.has_value())
+            {
+              a.limit_source = "constant";
+              a.limit = rounded(*c);
+              a.limit_text =
+                "apr_allocator_max_free_set(..., " + integer2string(*c) + ")";
+            }
+            continue;
+          }
+          std::string key;
+          std::string vtext = text(f.first, v);
+          if(v.id() == ID_symbol)
+          {
+            const symbolt *g = lookup(to_symbol_expr(v).get_identifier());
+            if(g != nullptr && g->is_static_lifetime)
+            {
+              key = "global:" + id2string(g->name);
+              if(g->value.is_constant())
+              {
+                const auto c =
+                  numeric_cast<mp_integer>(to_constant_expr(g->value));
+                if(c.has_value() && *c != 0)
+                  a.limit = rounded(*c);
+              }
+            }
+          }
+          else if(
+            v.id() == ID_member &&
+            to_member_expr(v).compound().type().id() == ID_struct_tag)
+          {
+            key =
+              tag_name(to_struct_tag_type(to_member_expr(v).compound().type())
+                         .get_identifier()) +
+              "." + id2string(to_member_expr(v).get_component_name());
+          }
+          a.limit_source = "unknown";
+          a.limit_text = "apr_allocator_max_free_set(..., " + vtext + ")";
+          const auto as = assignments.find(key);
+          if(!key.empty() && as != assignments.end())
+          {
+            std::string set_up, configured;
+            for(const auto &entry : as->second)
+            {
+              // the zero of a static initialisation, if others assign it
+              if(entry.first == INITIALIZE_FUNCTION && as->second.size() > 1)
+              {
+                continue;
+              }
+              const exprt rhs = skip_typecast(simplify_expr(entry.second, ns));
+              const auto c = rhs.is_constant()
+                               ? numeric_cast<mp_integer>(to_constant_expr(rhs))
+                               : std::optional<mp_integer>{};
+              if(c.has_value())
+              {
+                if(*c != 0 && (!a.limit.has_value() || rounded(*c) > *a.limit))
+                  a.limit = rounded(*c);
+                set_up += (set_up.empty() ? "" : ", ") + integer2string(*c) +
+                          " in " + perf_aspace_display_name(entry.first);
+              }
+              else
+              {
+                configured += (configured.empty() ? "" : ", ") +
+                              perf_aspace_display_name(entry.first);
+              }
+            }
+            a.limit_source = "configured";
+            if(!set_up.empty())
+              a.limit_text += "; " + vtext + " = " + set_up;
+            if(!configured.empty())
+              a.limit_text += "; set from the configuration in " + configured;
+          }
+          else if(!key.empty() && !a.limit.has_value())
+          {
+            a.limit_source = "configured";
+            a.limit_text += "; " + vtext + " is not assigned in this model";
+          }
+        }
+        else if(
+          (n == "apr_pool_create_ex" && arguments.size() == 4 &&
+           same(arguments[3])) ||
+          ((n == "apr_pool_create_unmanaged_ex" ||
+            n == "apr_pool_create_core_ex") &&
+           arguments.size() == 3 && same(arguments[2])))
+        {
+          const exprt &p = skip_typecast(arguments[0]);
+          if(p.id() == ID_address_of && a.pools.size() < 4)
+            a.pools.push_back(text(f.first, to_address_of_expr(p).object()));
+        }
+      }
+      allocators.push_back(std::move(a));
+    }
+  }
+}
+
+void perf_memory_analysist::compute_long_running()
+{
+  for(const auto &use : address_uses)
+  {
+    for(const auto &r : use.second.registrars)
+    {
+      if(is_event_registrar(perf_aspace_display_name(r)))
+      {
+        long_running = true;
+        return;
+      }
+    }
+  }
+  for(const auto &f : goto_model.goto_functions.function_map)
+  {
+    if(!f.second.body_available())
+      continue;
+    const auto &instructions = f.second.body.instructions;
+    for(auto t = instructions.begin(); t != instructions.end(); ++t)
+    {
+      if(
+        t->is_function_call() &&
+        perf_aspace_is_event_wait(perf_callee_name(t->call_function())) &&
+        !loops_of(f.first, t).empty())
+      {
+        long_running = true;
+        return;
+      }
+    }
+  }
+}
+
 // Allocation sites
 
 std::string perf_memory_analysist::root_text(
@@ -4156,9 +5197,9 @@ void perf_memory_analysist::collect_fates(
       f.kind == perf_memory_fatet::kindt::STORE ||
       f.kind == perf_memory_fatet::kindt::INSERT)
     {
-      if(f.location.key.rfind("local:", 0) == 0)
+      if(f.location.container().rfind("local:", 0) == 0)
         continue;
-      s.key = f.location.key;
+      s.key = f.location.container();
       bool global = false, long_lived = false;
       s.root = root_text(function, f.location, 0, global, long_lived);
       if(f.kind == perf_memory_fatet::kindt::INSERT)
@@ -4717,6 +5758,17 @@ void perf_memory_analysist::make_sites()
       }
       site.one_off = one_off;
       site.scope = thread_reachable.count(f.first) != 0 ? "thread" : "process";
+      // the pool or context of a pool allocation
+      if(
+        v.at->is_function_call() && !v.at->call_arguments().empty() &&
+        (site.family == perf_allocatort::APR_POOL ||
+         site.family == perf_allocatort::NGX_POOL ||
+         site.family == perf_allocatort::TALLOC) &&
+        site.in_wrapper.empty())
+      {
+        site.pool_class =
+          pool_class(f.first, v.at->call_arguments()[0], 0, site.pool_text);
+      }
       retention(site, v, i);
       compute_pmax(site, size_expr, count, entries);
       sites.push_back(std::move(site));
@@ -4729,22 +5781,42 @@ void perf_memory_analysist::make_containers()
   // removals from the middle of lists of a node type, when the list is not
   // known
   std::map<std::string, std::vector<perf_container_opt>> middle;
+  // insertions in callees of the model, by where they happen, as their
+  // callers see them: the caller and the cap that guards the call, if any
+  std::map<std::string, std::vector<std::pair<std::string, std::string>>>
+    lifted;
   for(const auto &entry : facts)
   {
     const irep_idt &function = entry.first;
     const bool paired = is_release_name(perf_aspace_display_name(function)) ||
                         cleanup_functions.count(function) != 0;
-    const auto add = [&](const container_eventt &e, bool insertion)
+    std::string registration;
+    perf_instance_kindt registered = perf_instance_kindt::NONE;
+    if(cleanup_functions.count(function) != 0)
+      registered = registration_frequency(function, registration);
+    // kind: 0 insertion, 1 removal, 2 lookup
+    const auto add = [&](const container_eventt &e, int kind)
     {
+      const std::string &key = e.location.container();
       if(
-        e.from_model_callee || e.location.key.empty() ||
-        e.location.key.rfind("local:", 0) == 0 ||
-        e.location.key.find(CPROVER_PREFIX) != std::string::npos)
+        e.from_model_callee && kind == 0 && !e.origin.empty() &&
+        lifted[e.origin].size() < 32)
+      {
+        lifted[e.origin].emplace_back(
+          where(function, e.at),
+          e.capped ? (e.cap.empty() ? std::string{"capped"} : e.cap)
+                   : std::string{});
+      }
+      if(
+        e.from_model_callee || key.empty() || key.rfind("local:", 0) == 0 ||
+        key.find(CPROVER_PREFIX) != std::string::npos)
       {
         return;
       }
-      perf_containert &c = containers[e.location.key];
-      c.key = e.location.key;
+      perf_containert &c = containers[key];
+      c.key = key;
+      if(!e.location.instance.empty() && c.generic.empty())
+        c.generic = e.location.key;
       std::string root = e.location.global              ? "global"
                          : e.location.root.has_value()  ? "parameter"
                          : e.location.owner.has_value() ? "owned"
@@ -4762,13 +5834,14 @@ void perf_memory_analysist::make_containers()
         "", "local", "owned", "parameter", "long-lived", "global"};
       const auto rank = [](const std::string &r)
       { return std::find(order.begin(), order.end(), r) - order.begin(); };
-      if(rank(root) > rank(c.root))
+      if(kind != 2 && rank(root) > rank(c.root))
         c.root = root;
       if(e.node.has_value() && c.node.empty())
         c.node = tag_name(*e.node);
       perf_container_opt op;
       op.function = function;
       op.where = where(function, e.at);
+      op.location = e.at->source_location();
       op.how = e.how;
       op.via = e.via.empty() || e.origin.empty()
                  ? e.via
@@ -4778,36 +5851,101 @@ void perf_memory_analysist::make_containers()
       const auto evidence = evidence_of(function, e.at, one_off);
       op.frequency = perf_instance_kindt::NONE;
       if(!evidence.empty() && !evidence.front().evidence.setup)
+      {
         op.frequency = evidence.front().evidence.kind;
+        op.evidence = evidence.front().evidence.text;
+      }
       else if(one_off)
         op.frequency = perf_instance_kindt::ONE_OFF;
+      for(const auto &x : evidence)
+      {
+        if(!x.evidence.setup && op.evidence_list.size() < 4)
+          op.evidence_list.push_back(x.evidence);
+      }
       op.one_off = one_off;
+      {
+        bool entry_one_off = false;
+        const auto &own = function_evidence(function, entry_one_off);
+        for(const auto &x : own)
+        {
+          if(!x.evidence.setup)
+          {
+            op.entry = x.evidence.kind;
+            op.entry_evidence = x.evidence.text;
+            break;
+          }
+        }
+        if(op.entry == perf_instance_kindt::NONE && entry_one_off)
+          op.entry = perf_instance_kindt::ONE_OFF;
+        // a removal from a container reached from a parameter: not on the
+        // calls that free the parameter's object
+        if(kind == 1 && e.location.root.has_value())
+        {
+          std::string t;
+          const perf_instance_kindt k =
+            removal_entry(function, *e.location.root, t);
+          if(!t.empty())
+          {
+            op.entry = k;
+            op.entry_evidence = t;
+          }
+        }
+      }
+      // a cleanup or destructor runs as often as it is registered
+      if(
+        !registration.empty() && (op.entry == perf_instance_kindt::NONE ||
+                                  op.entry == perf_instance_kindt::CALLBACK))
+      {
+        op.registration = registration;
+        op.entry = registered;
+        op.entry_evidence = registration;
+        if(
+          op.frequency == perf_instance_kindt::NONE ||
+          op.frequency == perf_instance_kindt::CALLBACK)
+        {
+          op.frequency = registered;
+          op.one_off = registered == perf_instance_kindt::ONE_OFF;
+        }
+      }
       op.cap = e.cap;
       if(e.capped && op.cap.empty())
         op.cap = "in " + op.via;
       op.evicts = e.evicts;
-      auto &list = insertion ? c.inserts : c.removals;
+      op.guard = e.guard;
+      if(kind == 0 && e.at->is_function_call())
+      {
+        const std::string callee =
+          perf_aspace_display_name(perf_callee_name(e.at->call_function()));
+        const auto k = key_argument(callee);
+        if(k.has_value() && *k < e.at->call_arguments().size())
+        {
+          const exprt &a = e.at->call_arguments()[*k];
+          op.key_text = text(function, a);
+          op.constant_key = constant_value(function, a, 0);
+        }
+      }
+      auto &list = kind == 0 ? c.inserts : kind == 1 ? c.removals : c.lookups;
       const bool duplicate = std::any_of(
         list.begin(),
         list.end(),
         [&op](const perf_container_opt &x)
         { return x.where == op.where && x.how == op.how && x.via == op.via; });
-      if(insertion && c.style.empty())
+      if(kind == 0 && c.style.empty())
         c.style = e.how;
       if(!duplicate && list.size() < 32)
         list.push_back(op);
       if(
-        !insertion && e.how == "unlink-middle" && e.location.base.empty() &&
+        kind == 1 && e.how == "unlink-middle" && e.location.base.empty() &&
         e.node.has_value())
       {
         middle[tag_name(*e.node)].push_back(op);
       }
     };
     for(const auto &e : entry.second.inserts)
-      add(e, true);
+      add(e, 0);
     for(const auto &e : entry.second.removes)
     {
-      add(e, false);
+      add(e, 1);
       // an unlinking from the middle of the list whose head the node was
       // loaded from (`head->next = old->next`)
       if(
@@ -4816,7 +5954,58 @@ void perf_memory_analysist::make_containers()
       {
         container_eventt b = e;
         b.location.key = e.location.base;
-        add(b, false);
+        add(b, 1);
+      }
+    }
+  }
+  // lookups, only in containers that are filled
+  for(const auto &entry : facts)
+  {
+    const irep_idt &function = entry.first;
+    for(const auto &e : entry.second.lookups)
+    {
+      const auto c = containers.find(e.location.container());
+      if(c == containers.end() || c->second.lookups.size() >= 16)
+        continue;
+      perf_container_opt op;
+      op.function = function;
+      op.where = where(function, e.at);
+      op.location = e.at->source_location();
+      op.how = e.how;
+      bool one_off = false;
+      const auto evidence = evidence_of(function, e.at, one_off);
+      if(!evidence.empty() && !evidence.front().evidence.setup)
+      {
+        op.frequency = evidence.front().evidence.kind;
+        op.evidence = evidence.front().evidence.text;
+      }
+      else if(one_off)
+        op.frequency = perf_instance_kindt::ONE_OFF;
+      op.one_off = one_off;
+      c->second.lookups.push_back(op);
+    }
+  }
+  // caps in the callers of functions that insert: a cap in every caller
+  // caps the insertion
+  for(auto &c : containers)
+  {
+    for(auto &op : c.second.inserts)
+    {
+      const auto l = lifted.find(op.where);
+      if(l == lifted.end())
+        continue;
+      for(const auto &caller : l->second)
+      {
+        if(caller.second.empty())
+          ++op.uncapped_callers;
+        else if(op.capped_callers.size() < 8)
+          op.capped_callers.push_back(caller.first + ": " + caller.second);
+      }
+      if(
+        op.cap.empty() && !op.capped_callers.empty() &&
+        op.uncapped_callers == 0)
+      {
+        op.cap = "in every caller: " + op.capped_callers.front();
       }
     }
   }
@@ -4972,6 +6161,8 @@ void perf_memory_analysist::run()
   make_containers();
   make_sites();
   compute_forks();
+  make_allocators();
+  compute_long_running();
   log.status() << "perf-findings: memory facts: " << sites.size()
                << " allocation sites, " << wrappers.size() << " wrappers, "
                << layouts.size() << " struct types, " << containers.size()
@@ -5057,6 +6248,11 @@ void perf_memory_analysist::output(std::ostream &out) const
       j["scope"] = json_stringt{site.scope};
     }
     j["lifetime"] = json_stringt{as_string(site.lifetime)};
+    if(!site.pool_text.empty())
+    {
+      j["pool"] = json_stringt{as_string(site.pool_class)};
+      j["poolText"] = json_stringt{site.pool_text};
+    }
     json_arrayt stores;
     for(const auto &s : site.stores)
     {
@@ -5209,6 +6405,23 @@ void perf_memory_analysist::output(std::ostream &out) const
           x["cap"] = json_stringt{op.cap};
         if(op.evicts)
           x["evicts"] = jsont::json_boolean(true);
+        if(op.guard != perf_removal_guardt::NONE)
+          x["guard"] = json_stringt{as_string(op.guard)};
+        if(!op.registration.empty())
+          x["registration"] = json_stringt{op.registration};
+        if(!op.key_text.empty())
+          x["key"] = json_stringt{op.key_text};
+        if(op.constant_key)
+          x["constantKey"] = jsont::json_boolean(true);
+        if(!op.capped_callers.empty())
+        {
+          json_arrayt callers;
+          for(const auto &c : op.capped_callers)
+            callers.push_back(json_stringt{c});
+          x["cappedCallers"] = std::move(callers);
+          x["uncappedCallers"] =
+            json_numbert{std::to_string(op.uncapped_callers)};
+        }
         a.push_back(std::move(x));
       }
       return a;
@@ -5219,12 +6432,48 @@ void perf_memory_analysist::output(std::ostream &out) const
       j["inserts"] = ops(c.inserts);
     if(!c.removals.empty())
       j["removals"] = ops(c.removals);
+    if(!c.lookups.empty())
+      j["lookups"] = ops(c.lookups);
+    if(!c.generic.empty())
+      j["generic"] = json_stringt{c.generic};
+    out << one_line(j) << '\n';
+  }
+  // allocators
+  for(const auto &a : allocators)
+  {
+    json_objectt j;
+    j["fact"] = json_stringt{"allocator"};
+    j["function"] = json_stringt{perf_aspace_display_name(a.function)};
+    j["at"] = json_stringt{a.location};
+    j["instances"] = json_stringt{as_string(a.instance_kind())};
+    json_arrayt evidence;
+    for(const auto &e : a.evidence)
+    {
+      json_objectt x;
+      x["kind"] = json_stringt{as_string(e.kind)};
+      x["text"] = json_stringt{e.text};
+      evidence.push_back(std::move(x));
+    }
+    if(!evidence.empty())
+      j["evidence"] = std::move(evidence);
+    j["limitSource"] = json_stringt{a.limit_source};
+    if(a.limit.has_value())
+      j["limit"] = json_number(*a.limit);
+    j["limitText"] = json_stringt{a.limit_text};
+    json_arrayt pools;
+    for(const auto &p : a.pools)
+      pools.push_back(json_stringt{p});
+    if(!pools.empty())
+      j["pools"] = std::move(pools);
     out << one_line(j) << '\n';
   }
   json_objectt m;
   m["fact"] = json_stringt{"model"};
   m["library"] = jsont::json_boolean(library);
   m["forksPerConnection"] = jsont::json_boolean(forks);
+  m["longRunning"] = jsont::json_boolean(long_running);
+  if(!allocators.empty())
+    m["allocators"] = json_numbert{std::to_string(allocators.size())};
   m["sites"] = json_numbert{std::to_string(sites.size())};
   m["types"] = json_numbert{std::to_string(layouts.size())};
   m["containers"] = json_numbert{std::to_string(containers.size())};
@@ -5306,6 +6555,23 @@ bool perf_memory_factst::program() const
 bool perf_memory_factst::forks_per_connection() const
 {
   return analysis->forks;
+}
+
+bool perf_memory_factst::long_running() const
+{
+  return analysis->long_running;
+}
+
+const std::vector<perf_allocator_objectt> &
+perf_memory_factst::allocators() const
+{
+  return analysis->allocators;
+}
+
+std::optional<source_locationt>
+perf_memory_factst::function_location(const irep_idt &function) const
+{
+  return analysis->function_location(function);
 }
 
 void perf_memory_factst::output(std::ostream &out) const

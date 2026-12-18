@@ -43,6 +43,11 @@ Author: Michael Tautschnig
 ///   maximum (L-cap), and preallocation for every possible descriptor or
 ///   connection (P-max), ranked by the bytes saved per instance times the
 ///   instance evidence (perf_layout.h).
+/// - RT growth and retention (with --perf-rt): insertions per request into
+///   long-lived containers that nothing bounds (RT-ins, RT-cache),
+///   allocations per request from long-lived pools and per-connection
+///   allocators that keep a request's peak (RT-pool), and buffers that grow
+///   and never shrink (RT-cap) (perf_retention.h).
 ///
 /// Each finding records the side conditions that make it valid and how they
 /// were established: by a sound static footprint analysis (`proven`), by a
@@ -86,6 +91,7 @@ class optionst;
   "(perf-s1)(perf-s1-only)" \
   "(perf-f9c-only)(perf-j1-only)" \
   "(perf-l)(perf-l-only)" \
+  "(perf-rt)(perf-rt-only)" \
   "(perf-threaded-clients):" \
   "(perf-summaries-meta):(perf-interface-out):(perf-callee-report):" \
   "(perf-critical-sections)(perf-critical-sections-only)" \
@@ -161,6 +167,12 @@ class optionst;
   " times the instance evidence; with {y--perf-installed-headers}, structs" \
   " of installed headers are ranked down (an ABI change)\n" \
   " {y--perf-l-only} \t report only the L findings\n" \
+  " {y--perf-rt} \t also report RT findings (memory growth and retention):" \
+  " insertions per request into long-lived containers without a removal," \
+  " cap or eviction (RT-ins, RT-cache), allocations per request from" \
+  " long-lived pools and per-connection allocators that keep a request's" \
+  " peak (RT-pool), and buffers that grow and never shrink (RT-cap)\n" \
+  " {y--perf-rt-only} \t report only the RT findings\n" \
   " {y--perf-f9c-only} \t report only the F9 findings of pattern F9c" \
   " (removals and insertions through callees, in GLib's collections, and" \
   " front consumption of a buffer by memmove), the same ones as without" \
@@ -169,10 +181,11 @@ class optionst;
   " bulk operations that search a list once per item); the detector-only" \
   " options {y--perf-address-space-only}," \
   " {y--perf-critical-sections-only}, {y--perf-x1-only}, {y--perf-s1-only}," \
-  " {y--perf-f9c-only}, {y--perf-j1-only} and {y--perf-l-only} can be" \
-  " combined: the findings of each selected class are reported, and with" \
-  " one of them {y--perf-address-space}, {y--perf-critical-sections}," \
-  " {y--perf-x1}, {y--perf-s1} and {y--perf-l} select their classes as" \
+  " {y--perf-f9c-only}, {y--perf-j1-only}, {y--perf-l-only} and" \
+  " {y--perf-rt-only} can be combined: the findings of each selected class" \
+  " are reported, and with one of them {y--perf-address-space}," \
+  " {y--perf-critical-sections}, {y--perf-x1}, {y--perf-s1}, {y--perf-l}" \
+  " and {y--perf-rt} select their classes as" \
   " well\n" \
   " {y--perf-threaded-clients} {ufile} \t read, per function, the client" \
   " packages that start threads and call it (lines: function, count," \
@@ -327,12 +340,13 @@ struct perf_finding_capt
 /// One finding or one dropped candidate.
 struct perf_findingt
 {
-  /// F1, F2, F4, F7 or C1.
+  /// F1, F2, F4, F7, C1, RT, ...
   std::string finding_class;
   /// The form of the class, if the finding is of a form that is reported
   /// under an existing class: "F9c" (an F9 removal or insertion through a
   /// callee, in a C library collection, or a front consumption of a buffer)
-  /// or "J1" (an F6 repetition inside a JDK bulk operation). Empty for the
+  /// or "J1" (an F6 repetition inside a JDK bulk operation); for RT the
+  /// sub-rule ("RT-ins", "RT-cache", "RT-pool", "RT-cap"). Empty for the
   /// other findings.
   std::string pattern;
   /// The function containing the loop.

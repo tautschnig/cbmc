@@ -1,0 +1,23 @@
+CORE
+library.c
+--perf-findings --perf-rt-only --perf-show-dropped
+^EXIT=0$
+^SIGNAL=0$
+^perf-findings: retention: 1 RT findings \(1 RT-ins, 0 RT-cache, 0 RT-pool, 0 RT-cap\), 0 dropped$
+^library.c:109: RT \[assumed\] in cookie_add: insertion into jar.cookies \(linked-list\) by llist_append \(llist_append library.c:\d+\)$
+^  note: frequency: per-request: request root header_callback \(stored in handle.on_header\)$
+^  note: container: jar.cookies \(linked-list, root long-lived, a llist held there\)$
+^  note: removal \(expiry\): unlink in remove_expired library.c:\d+ \(loop\)$
+^  note: removal \(replace\): unlink in replace_existing library.c:\d+ \(loop\)$
+^  note: removal \(api\): unlink in jar_clear library.c:\d+ \(exported\)$
+^  size: large, saving O\(requests\) -> O\(live requests\)$
+--
+^warning
+--
+A cookie jar as curl's: a cookie per response header is appended to a
+list of a generic list type held in the jar (an array member); the jar
+removes expired cookies (an expiry test), replaces a cookie of the same
+name, and clients can clear it (an exported function), but nothing limits
+the number of cookies. The container is the member that holds the list,
+seen through the generic type's functions (instance keys), and the removals
+of the nodes walked from its head (returned loads) are its removals.
