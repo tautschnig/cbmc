@@ -536,6 +536,21 @@ private:
   const perf_allocation_sitet &site(std::size_t id);
   instancest instances(std::size_t id, const std::optional<pmax_choicet> &pmax);
   std::optional<pmax_choicet> choose_pmax(const perf_allocation_sitet &site);
+  /// \return true if the object of \p site outlives the iteration of a loop
+  ///   around its allocation: it is an element of an array or container,
+  ///   it is kept in a global, or a store keeps it (into an object reached
+  ///   from a parameter, a global or a callee's object, or a member of an
+  ///   allocated object that outlives it, followed up to four owners from
+  ///   \p depth); not if it is freed in the call without being returned,
+  ///   or stored only into locals and members of objects that die
+  bool outlives(const perf_allocation_sitet &site, std::size_t depth);
+  /// \return the allocation site of \p function (a display name) whose
+  ///   object is of the struct \p tag or has a member of that struct, other
+  ///   than \p site; null if none
+  const perf_allocation_sitet *owner_site(
+    const perf_allocation_sitet &site,
+    const std::string &function,
+    const std::string &tag);
   std::optional<mp_integer> element_bytes(const perf_allocation_sitet &site);
   std::optional<mp_integer>
   default_of(const std::string &name, std::string &where);
@@ -981,6 +996,99 @@ layout_detectort::element_bytes(const perf_allocation_sitet &s)
   return {};
 }
 
+bool layout_detectort::outlives(
+  const perf_allocation_sitet &s,
+  std::size_t depth)
+{
+  if(
+    s.per_element || s.lifetime == perf_lifetimet::GLOBAL ||
+    s.lifetime == perf_lifetimet::LONG_LIVED)
+  {
+    return true;
+  }
+  if(s.lifetime == perf_lifetimet::TRANSIENT)
+    return false;
+  // freed in the same call and not returned, also through a destroy
+  // function (hashcat's autodetect_hashmode_test_destroy)
+  const std::string here = perf_aspace_display_name(s.function) + " ";
+  bool freed = false, returned = false;
+  for(const auto &store : s.stores)
+  {
+    const bool in_call = store.where.rfind(here, 0) == 0;
+    freed |= store.kind == perf_memory_fatet::kindt::FREE && in_call;
+    returned |= store.kind == perf_memory_fatet::kindt::RETURN && in_call;
+  }
+  if(freed && !returned)
+    return false;
+  // kept by a store, unless the store is into a local of a function (seen
+  // there, not in a callee's summary) or into a member of an object
+  // allocated in the same function that does not outlive the call
+  // (maqview's gz_stream members)
+  static const std::string fresh = "object of a fresh allocation in ";
+  for(const auto &store : s.stores)
+  {
+    if(
+      store.kind != perf_memory_fatet::kindt::STORE &&
+      store.kind != perf_memory_fatet::kindt::INSERT)
+    {
+      continue;
+    }
+    if(store.root == "local" && store.via.empty())
+      continue;
+    if(store.root.rfind(fresh, 0) == 0)
+    {
+      const perf_allocation_sitet *owner = owner_site(
+        s,
+        store.root.substr(fresh.size()),
+        store.key.substr(0, store.key.find('.')));
+      if(owner != nullptr && (depth >= 4 || !outlives(*owner, depth + 1)))
+        continue;
+    }
+    return true;
+  }
+  return false;
+}
+
+const perf_allocation_sitet *layout_detectort::owner_site(
+  const perf_allocation_sitet &s,
+  const std::string &function,
+  const std::string &tag)
+{
+  const auto name_of = [this](const irep_idt &t)
+  {
+    const perf_type_layoutt *l = facts.layout(t);
+    return l == nullptr ? std::string{} : l->name;
+  };
+  const perf_allocation_sitet *embedding = nullptr;
+  for(const auto &o : facts.sites())
+  {
+    if(
+      &o == &s || !o.tag.has_value() ||
+      perf_aspace_display_name(o.function) != function)
+    {
+      continue;
+    }
+    if(name_of(*o.tag) == tag)
+      return &o;
+    // a struct member of the object (`s->stream.next_in` with a z_stream
+    // inside the gz_stream)
+    const symbolt *t = goto_model.symbol_table.lookup(*o.tag);
+    if(embedding != nullptr || t == nullptr || t->type.id() != ID_struct)
+      continue;
+    for(const auto &c : to_struct_type(t->type).components())
+    {
+      if(
+        c.type().id() == ID_struct_tag &&
+        name_of(to_struct_tag_type(c.type()).get_identifier()) == tag)
+      {
+        embedding = &o;
+        break;
+      }
+    }
+  }
+  return embedding;
+}
+
 std::optional<pmax_choicet>
 layout_detectort::choose_pmax(const perf_allocation_sitet &s)
 {
@@ -993,6 +1101,16 @@ layout_detectort::choose_pmax(const perf_allocation_sitet &s)
                              s.instance_kind() == perf_instance_kindt::NONE));
   for(const auto &p : s.pmax)
   {
+    // a slot per iteration of a loop bounded by the maximum only if the
+    // object outlives the iteration; an array of slots freed in the call
+    // that allocates it is a scratch buffer (hashcat's 16 MiB buffer per
+    // probed hash mode, GMT's text buffers per annotation)
+    if(
+      p.in == "loop-bound" ? !outlives(s, 0)
+                           : s.lifetime == perf_lifetimet::TRANSIENT)
+    {
+      continue;
+    }
     pmax_choicet c;
     c.pmax = p;
     // the descriptor limits by their source, other maxima by the variable
@@ -1961,7 +2079,8 @@ void layout_detectort::pmax_findings(std::vector<perf_findingt> &findings)
   std::map<std::pair<irep_idt, std::string>, groupt> groups;
   for(const auto &s : facts.sites())
   {
-    if(s.pmax.empty())
+    // the sites in allocation wrappers: their calls are sites of their own
+    if(s.pmax.empty() || !s.in_wrapper.empty())
       continue;
     const auto c = choose_pmax(s);
     if(!c.has_value())

@@ -1,0 +1,25 @@
+CORE
+transient.c
+--perf-findings --perf-l-only --perf-show-small --perf-show-dropped
+^EXIT=0$
+^SIGNAL=0$
+^perf-findings: 3 findings, 0 dropped candidates
+^transient.c:\d+: L \[proven\] in main: 2 allocations in main sized by the maximum max_conns \(configured-max\): 88 bytes per slot, 90,112 bytes at 1,024 slots$
+^transient.c:\d+: L \[proven\] in zr_open: 2 allocations in zr_open sized by the maximum max_streams \(configured-max\): 4,144 bytes per slot, 66,304 bytes at 16 slots$
+^  trip count \(n\): one slot per unit of the maximum max_streams \(configured-max\) in the loop-bound: 16 \(the initial value of max_streams\), per process$
+--
+^transient.c:\d+: L .* in (info_single|autodetect_test|draw_cam|gz_read_index|copy_job|end_case|p_calloc):
+^warning
+--
+A loop bounded by a maximum stands for a slot per iteration only if the
+object allocated in it outlives the iteration: not a scratch buffer freed
+in the same call (hashcat's 16 MiB buffer per probed hash mode), objects
+freed by a destroy function in the same call (hashcat's
+autodetect_hashmode_test), arrays held in a local struct and freed
+(gltron's drawCam), a stream and its buffers closed in the same call
+(maqview's gz_open), an object returned to a caller that frees it
+(slurm's copy_job_record_to_job_desc); and the site inside a calloc
+wrapper (cdrkit's _pcalloc) is left to its calls, which free the block.
+Reported: a connection object per slot kept in an array, and a stream per
+slot returned and kept in the server's array although an error path frees
+it (maqview's zropen in createViewServer).
