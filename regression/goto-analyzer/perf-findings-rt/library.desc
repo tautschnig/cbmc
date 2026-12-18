@@ -7,9 +7,9 @@ library.c
 ^library.c:109: RT \[assumed\] in cookie_add: insertion into jar.cookies \(linked-list\) by llist_append \(llist_append library.c:\d+\)$
 ^  note: frequency: per-request: request root header_callback \(stored in handle.on_header\)$
 ^  note: container: jar.cookies \(linked-list, root long-lived, a llist held there\)$
-^  note: removal \(expiry\): unlink in remove_expired library.c:\d+ \(loop\)$
-^  note: removal \(replace\): unlink in replace_existing library.c:\d+ \(loop\)$
-^  note: removal \(api\): unlink in jar_clear library.c:\d+ \(exported\)$
+^  note: removal \(expiry\): (unlink|remove) in remove_expired library.c:\d+ \(loop\)$
+^  note: removal \(replace\): (unlink|remove) in replace_existing library.c:\d+ \(loop\)$
+^  note: removal \(api\): (unlink|remove) in jar_clear library.c:\d+ \(exported\)$
 ^  size: large, saving O\(requests\) -> O\(live requests\)$
 --
 ^warning

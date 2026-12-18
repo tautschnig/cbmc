@@ -691,6 +691,36 @@ bool is_release_name(const std::string &function)
   return false;
 }
 
+/// \return true if the name \p name says that the function removes an
+///   element from a container (remove, del, delete, erase, unlink, pop,
+///   dequeue, steal, evict, expire, purge, prune, detach, extract, clear)
+bool is_removal_call_name(const std::string &name)
+{
+  static const std::set<std::string> words{
+    "remove",
+    "rm",
+    "del",
+    "delete",
+    "erase",
+    "unlink",
+    "pop",
+    "dequeue",
+    "steal",
+    "evict",
+    "expire",
+    "purge",
+    "prune",
+    "detach",
+    "extract",
+    "clear"};
+  for(const auto &w : perf_aspace_name_words(name))
+  {
+    if(words.count(w) != 0)
+      return true;
+  }
+  return false;
+}
+
 /// \return true if \p name registers a cleanup or destructor callback
 bool is_cleanup_registrar(const std::string &name)
 {
@@ -1629,6 +1659,11 @@ struct local_factst
   std::vector<container_eventt> removes;
   /// Lookups by key in containers (direct calls of the lookup table).
   std::vector<container_eventt> lookups;
+  /// The insertions and removals lifted from callees' summaries (at most
+  /// 64 each are kept, so that a function that calls many functions with
+  /// effects keeps its own events, at most 256 in all).
+  std::size_t lifted_inserts = 0;
+  std::size_t lifted_removes = 0;
   /// Locals that hold the size of a container (the result of a size
   /// function).
   std::map<irep_idt, locationt> size_locals;
@@ -2974,7 +3009,7 @@ void perf_memory_analysist::lift_call(
     c.origin = e.where;
     c.capped = e.capped;
     c.evicts = e.evicts;
-    if(l.inserts.size() < 64)
+    if(l.lifted_inserts++ < 64)
       l.inserts.push_back(std::move(c));
   }
   for(const auto &e : summary.removes)
@@ -2988,7 +3023,7 @@ void perf_memory_analysist::lift_call(
     c.via = name;
     c.origin = e.where;
     c.guard = perf_removal_guard_of(e.guard);
-    if(l.removes.size() < 64)
+    if(l.lifted_removes++ < 64)
       l.removes.push_back(std::move(c));
   }
 }
@@ -3374,7 +3409,7 @@ void perf_memory_analysist::analyse_assignment(
   {
     for(const auto &x : locations)
     {
-      if(l.inserts.size() >= 64)
+      if(l.inserts.size() >= 256)
         break;
       container_eventt c;
       c.location = x;
@@ -3403,7 +3438,7 @@ void perf_memory_analysist::analyse_assignment(
     {
       for(const auto &x : locations)
       {
-        if(l.removes.size() >= 64)
+        if(l.removes.size() >= 256)
           break;
         container_eventt c;
         c.location = x;
@@ -3422,7 +3457,7 @@ void perf_memory_analysist::analyse_assignment(
   {
     for(const auto &x : locations)
     {
-      if(x.key.empty() || x.owner.has_value() || l.removes.size() >= 64)
+      if(x.key.empty() || x.owner.has_value() || l.removes.size() >= 256)
         continue;
       container_eventt c;
       c.location = x;
@@ -3502,7 +3537,7 @@ void perf_memory_analysist::analyse_call(
     {
       if(
         v.kind == valuet::kindt::LOAD && !v.location.key.empty() &&
-        !v.location.local && l.removes.size() < 64)
+        !v.location.local && l.removes.size() < 256)
       {
         container_eventt c;
         c.location = v.location;
@@ -3540,13 +3575,13 @@ void perf_memory_analysist::analyse_call(
     if(removal)
     {
       event.how = "remove";
-      if(l.removes.size() < 64)
+      if(l.removes.size() < 256)
         l.removes.push_back(event);
     }
     else
     {
       event.how = ins->second.style;
-      if(l.inserts.size() < 64)
+      if(l.inserts.size() < 256)
         l.inserts.push_back(event);
       for(const auto e : ins->second.elements)
       {
@@ -3573,7 +3608,7 @@ void perf_memory_analysist::analyse_call(
       deref_location(eval(function, l, arguments[rem->second.first]), {});
     event.how = rem->second.second;
     event.at = t;
-    if(l.removes.size() < 64)
+    if(l.removes.size() < 256)
       l.removes.push_back(event);
   }
   const auto look = lookups().find(name);
@@ -3599,6 +3634,38 @@ void perf_memory_analysist::analyse_call(
   }
   if(handled || allocator_of(name).has_value())
     return;
+  // a call of a function named for removing that gets the address of a
+  // member or global (`vertices_del(&ted->vertices, v)`, `rb_erase(&n->rb,
+  // &m->io_events)`): a removal from the container held there, whatever
+  // the callee's own facts say (balanced trees relink nodes when they
+  // remove one)
+  if(is_removal_call_name(name))
+  {
+    for(const auto &a : arguments)
+    {
+      for(const auto &v : eval(function, l, a))
+      {
+        // a member (keys are type-based, so also of an object reached
+        // through a local whose source is not known) or a global
+        if(
+          v.kind != valuet::kindt::ADDRESS || v.location.key.empty() ||
+          v.location.key.rfind("local:", 0) == 0 ||
+          (v.location.local && v.location.key.find('.') == std::string::npos) ||
+          l.removes.size() >= 256)
+        {
+          continue;
+        }
+        container_eventt c;
+        c.location = v.location;
+        c.location.element = false;
+        c.location.local = false;
+        c.how = "remove";
+        c.at = t;
+        c.via = name;
+        l.removes.push_back(c);
+      }
+    }
+  }
   // callees with summaries (direct, or the candidates of a pointer)
   std::vector<irep_idt> targets;
   if(t->call_function().id() == ID_symbol)

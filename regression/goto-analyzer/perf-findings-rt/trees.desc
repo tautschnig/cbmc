@@ -1,0 +1,19 @@
+CORE
+trees.c
+--perf-findings --perf-rt-only --perf-show-dropped
+^EXIT=0$
+^SIGNAL=0$
+^perf-findings: retention: 1 RT findings \(1 RT-ins, 0 RT-cache, 0 RT-pool, 0 RT-cap\), 1 dropped$
+^trees.c:62: RT \[proven\] in on_request: insertion into master.timers \(linked-list\) by rb_add
+^trees.c:60: dropped RT candidate in on_request: insertion into master.events
+^  reason: removed at per-request frequency: remove in cancel trees.c:\d+ via rb_erase
+--
+^trees.c:\d+: RT .*master.events
+^warning
+--
+Embedded tree nodes as the kernel's and keepalived's rbtree: a call of a
+function named for removing (rb_erase) that gets the address of a member
+holding a container removes from it, also when the member is reached
+through a local whose source is not known; the relinking inside the
+removal (rb_change_child) is not an insertion. The parent commit reported
+both trees.

@@ -249,7 +249,8 @@ bool request_level(const irep_idt &function)
 }
 
 /// \return true if the name \p name says that the function removes,
-///   rebalances or frees (an insertion seen there relinks nodes)
+///   rebalances, relinks (`__rb_change_child`) or frees (an insertion seen
+///   there relinks nodes)
 bool removal_function_name(const std::string &name)
 {
   for(const auto &w : perf_aspace_name_words(name))
@@ -260,7 +261,8 @@ bool removal_function_name(const std::string &name)
       w == "free" || w == "destroy" || w == "clear" || w == "flush" ||
       w == "erase" || w == "take" || w == "steal" || w == "dequeue" ||
       w == "prune" || w == "purge" || w == "evict" || w == "expire" ||
-      w == "cleanup" || w == "reap" || w == "deinit" || w == "fini")
+      w == "cleanup" || w == "reap" || w == "deinit" || w == "fini" ||
+      w == "change" || w == "swap" || w == "transplant" || w == "relink")
     {
       return true;
     }

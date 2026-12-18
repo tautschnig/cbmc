@@ -5,7 +5,7 @@ main.c
 ^SIGNAL=0$
 ^\{"fact":"container","insertCount":1,"inserts":\[\{"frequency":"per-request","how":"glib-hash","key":"\(void \*\)key","where":"on_readable main.c:\d+"\}\],"key":"global:sessions","removalCount":0,"root":"global","style":"glib-hash"\}$
 ^\{"fact":"container",.*"key":"global:stack",.*"removals":\[\{"frequency":"per-request","how":"unlink","paired":true,"where":"pop main.c:\d+"\},\{"frequency":"per-request","how":"free","paired":true,"where":"pop main.c:\d+"\}
-^\{"fact":"container",.*"inserts":\[\{"evicts":true,"frequency":"per-request","how":"linked-list","where":"on_readable main.c:\d+"\}\],"key":"global:pending",.*"removals":\[\{"frequency":"per-request","guard":"other","how":"unlink","via":"list_remove \(list_remove main.c:\d+\)","where":"on_readable main.c:\d+"\}
+^\{"fact":"container",.*"inserts":\[\{"evicts":true,"frequency":"per-request","how":"linked-list","where":"on_readable main.c:\d+"\}\],"key":"global:pending",.*"removals":\[.*\{"frequency":"per-request","guard":"other","how":"unlink","via":"list_remove \(list_remove main.c:\d+\)","where":"on_readable main.c:\d+"\}
 ^\{"fact":"container",.*"inserts":\[\{"cap":"cache_count < 1000 at main.c:\d+","frequency":"per-request","how":"linked-list","where":"on_readable main.c:\d+"\}\],"key":"global:cache",
 ^\{"fact":"container",.*"inserts":\[\{"evicts":true,"frequency":"per-request","how":"linked-list","where":"on_readable main.c:\d+"\}\],"key":"global:lru",.*"how":"unlink-middle"
 ^\{"fact":"container",.*"inserts":\[\{"frequency":"one-off","how":"linked-list","oneOff":true,"where":"load_config main.c:\d+"\}\],"key":"global:config_list",.*"removalCount":0,
