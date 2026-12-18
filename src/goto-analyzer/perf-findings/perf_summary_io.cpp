@@ -222,6 +222,75 @@ static json_objectt json_address_space_op(const perf_aspace_opt &op)
 }
 
 /// \return the X1 operation \p op as JSON
+/// \return the memory facts \p ops as JSON
+static json_objectt json_memory_ops(const perf_memory_summaryt &ops)
+{
+  json_objectt result;
+  json_arrayt fates;
+  for(const auto &entry : ops.parameter_fates)
+  {
+    for(const auto &f : entry.second)
+    {
+      json_objectt x;
+      x["parameter"] = json_index(entry.first);
+      x["kind"] = json_stringt{as_string(f.kind)};
+      if(!f.key.empty())
+        x["key"] = json_stringt{f.key};
+      if(f.root.has_value())
+        x["root"] = json_index(*f.root);
+      if(!f.where.empty())
+        x["where"] = json_stringt{f.where};
+      fates.push_back(std::move(x));
+    }
+  }
+  if(!fates.empty())
+    result["fates"] = std::move(fates);
+  const auto effects = [](const std::set<perf_container_effectt> &set)
+  {
+    json_arrayt a;
+    for(const auto &e : set)
+    {
+      json_objectt x;
+      if(!e.key.empty())
+        x["key"] = json_stringt{e.key};
+      if(e.root.has_value())
+        x["root"] = json_index(*e.root);
+      x["how"] = json_stringt{e.how};
+      if(!e.where.empty())
+        x["where"] = json_stringt{e.where};
+      if(e.capped)
+        x["capped"] = jsont::json_boolean(true);
+      if(e.evicts)
+        x["evicts"] = jsont::json_boolean(true);
+      a.push_back(std::move(x));
+    }
+    return a;
+  };
+  if(!ops.inserts.empty())
+    result["inserts"] = effects(ops.inserts);
+  if(!ops.removes.empty())
+    result["removes"] = effects(ops.removes);
+  if(!ops.fresh_sites.empty())
+  {
+    json_arrayt a;
+    for(const auto &f : ops.fresh_sites)
+      a.push_back(json_stringt{f});
+    result["freshSites"] = std::move(a);
+    if(!ops.fresh_tag.empty())
+      result["freshTag"] = json_stringt{ops.fresh_tag};
+    if(!ops.fresh_size.empty())
+      result["freshSize"] = json_stringt{ops.fresh_size};
+  }
+  if(!ops.fresh_out.empty())
+  {
+    json_arrayt a;
+    for(const auto p : ops.fresh_out)
+      a.push_back(json_index(p));
+    result["freshOut"] = std::move(a);
+  }
+  return result;
+}
+
 static json_objectt json_library_op(const perf_x1_opt &op)
 {
   json_objectt result;
@@ -492,6 +561,8 @@ to_json(const function_summaryt &summary, field_tablet &table)
       ops.push_back(json_library_op(op));
     result["libraryOps"] = std::move(ops);
   }
+  if(!summary.memory_ops.empty())
+    result["memoryOps"] = json_memory_ops(summary.memory_ops);
   return result;
 }
 
@@ -752,6 +823,68 @@ static perf_x1_opt library_op_of(const jsont &json)
   return op;
 }
 
+/// \return the memory facts in \p json (a `memoryOps` member)
+static perf_memory_summaryt memory_ops_of(const jsont &json)
+{
+  perf_memory_summaryt ops;
+  if(json.is_null())
+    return ops;
+  for(const auto &x : optional_array_of(member(json, "fates")))
+  {
+    const auto parameter = optional_index(member(x, "parameter"));
+    if(!parameter.has_value())
+      throw malformedt{};
+    perf_memory_fatet f;
+    const std::string &kind = member(x, "kind").value;
+    if(kind == "free")
+      f.kind = perf_memory_fatet::kindt::FREE;
+    else if(kind == "store")
+      f.kind = perf_memory_fatet::kindt::STORE;
+    else if(kind == "insert")
+      f.kind = perf_memory_fatet::kindt::INSERT;
+    else if(kind == "return")
+      f.kind = perf_memory_fatet::kindt::RETURN;
+    else if(kind == "escape")
+      f.kind = perf_memory_fatet::kindt::ESCAPE;
+    else
+      throw malformedt{};
+    f.key = member(x, "key").value;
+    f.root = optional_index(member(x, "root"));
+    f.where = member(x, "where").value;
+    ops.parameter_fates[*parameter].insert(f);
+  }
+  const auto effects = [](const jsont &list)
+  {
+    std::set<perf_container_effectt> set;
+    for(const auto &x : optional_array_of(list))
+    {
+      perf_container_effectt e;
+      e.key = member(x, "key").value;
+      e.root = optional_index(member(x, "root"));
+      e.how = member(x, "how").value;
+      e.where = member(x, "where").value;
+      e.capped = boolean_of(member(x, "capped"));
+      e.evicts = boolean_of(member(x, "evicts"));
+      set.insert(e);
+    }
+    return set;
+  };
+  ops.inserts = effects(member(json, "inserts"));
+  ops.removes = effects(member(json, "removes"));
+  for(const auto &x : optional_array_of(member(json, "freshSites")))
+    ops.fresh_sites.push_back(x.value);
+  ops.fresh_tag = member(json, "freshTag").value;
+  ops.fresh_size = member(json, "freshSize").value;
+  for(const auto &x : optional_array_of(member(json, "freshOut")))
+  {
+    const auto p = optional_index(x);
+    if(!p.has_value())
+      throw malformedt{};
+    ops.fresh_out.insert(*p);
+  }
+  return ops;
+}
+
 static std::optional<function_summaryt> from_json(const jsont &json)
 {
   try
@@ -926,6 +1059,8 @@ static std::optional<function_summaryt> from_json(const jsont &json)
       result.address_space_ops.push_back(address_space_op_of(o));
     for(const auto &o : optional_array_of(member(json, "libraryOps")))
       result.library_ops.push_back(library_op_of(o));
+    // Since the memory facts (perf_memory_facts.h); older files have none.
+    result.memory_ops = memory_ops_of(member(json, "memoryOps"));
     result.source = perf_summary_sourcet::FILE;
     return result;
   }

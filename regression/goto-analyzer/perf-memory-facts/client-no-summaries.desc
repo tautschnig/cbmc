@@ -1,0 +1,12 @@
+CORE
+client.c
+--perf-findings --perf-memory-facts -
+^EXIT=0$
+^SIGNAL=0$
+^\{"allocator":"malloc",.*"function":"main",.*"lifetime":"escapes",.*"stores":\[\{"key":"cache_add","kind":"escape",
+--
+^warning
+"fact":"container"
+--
+Without the library's summaries, the client's allocation escapes into
+cache_add, a function without a body.

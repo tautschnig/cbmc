@@ -1,0 +1,27 @@
+CORE
+main.c
+--perf-findings --perf-memory-facts - --perf-memory-facts-no-bounds
+^EXIT=0$
+^SIGNAL=0$
+^\{"allocator":"talloc_named_const",.*"bytes":128,.*"family":"talloc",.*"size":24\}$
+^\{"allocator":"palloc",.*"bytes":40,.*"family":"palloc",.*"size":24\}$
+^\{"allocator":"palloc",.*"bytes":40,.*"family":"palloc",.*"size":32\}$
+^\{"allocator":"palloc",.*"bytes":72,.*"family":"palloc",.*"size":33\}$
+^\{"allocator":"palloc",.*"bytes":9056,.*"family":"palloc",.*"size":9000\}$
+^\{"allocator":"apr_palloc",.*"bytes":16,.*"family":"apr-pool",.*"size":13\}$
+^\{"allocator":"ngx_palloc",.*"bytes":16,.*"family":"ngx-pool",.*"size":13\}$
+^\{"allocator":"obstack_alloc",.*"bytes":16,.*"family":"obstack",.*"size":5\}$
+^\{"allocator":"malloc",.*"bytes":32,.*"function":"pools",.*"size":1,
+^\{"allocator":"malloc",.*"bytes":32,.*"function":"pools",.*"size":24,
+^\{"allocator":"malloc",.*"bytes":48,.*"function":"pools",.*"size":25,
+^\{"allocator":"malloc",.*"bytes":48,.*"function":"pools",.*"size":40,
+^\{"allocator":"malloc",.*"bytes":8208,.*"function":"conn_read",.*"size":8192,
+--
+^warning: ignoring
+--
+The allocator model: glibc chunks on 64-bit targets (request plus 8 bytes,
+rounded up to 16, at least 32), talloc's 96-byte header before the malloc
+chunk, PostgreSQL's AllocSet (8-byte chunk header and a power of two of at
+least 8 bytes; a dedicated malloc block of size + 48 above 8 KiB), APR and
+nginx pools (8-byte rounding), obstacks (16-byte alignment). The 24- and
+32-byte palloc requests take the same 40 bytes.

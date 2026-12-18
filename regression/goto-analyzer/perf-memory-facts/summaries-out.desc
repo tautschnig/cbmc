@@ -1,0 +1,19 @@
+CORE
+cache_lib.c
+--perf-findings --perf-address-space-only --perf-summaries-out -
+^EXIT=0$
+^SIGNAL=0$
+"memoryOps": \{
+"key": "cache.items",
+"kind": "insert",
+"capped": true,
+"how": "unlink",
+"freshSites": \[
+--
+^warning
+--
+The summary file records the memory facts of the library's functions:
+cache_add inserts its second parameter's object into the list of the first
+parameter's cache (cache.items), guarded by a cap; cache_remove unlinks from
+it; item_new returns a fresh allocation. cache_lib.summaries is the output of
+this test.

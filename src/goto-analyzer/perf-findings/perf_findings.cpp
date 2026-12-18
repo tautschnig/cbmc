@@ -55,6 +55,7 @@ Author: Michael Tautschnig
 #include "perf_jvm.h"
 #include "perf_library.h"
 #include "perf_library_ops.h"
+#include "perf_memory_facts.h"
 #include "perf_memory_probe.h"
 #include "perf_output.h"
 #include "perf_rust.h"
@@ -497,6 +498,19 @@ void perf_findings_options(const cmdlinet &cmdline, optionst &options)
       options.set_option(
         "perf-memory-probe", cmdline.get_value("perf-memory-probe"));
     }
+    if(cmdline.isset("perf-memory-facts"))
+    {
+      options.set_option(
+        "perf-memory-facts", cmdline.get_value("perf-memory-facts"));
+    }
+    if(cmdline.isset("perf-installed-headers"))
+    {
+      options.set_option(
+        "perf-installed-headers", cmdline.get_value("perf-installed-headers"));
+    }
+    options.set_option(
+      "perf-memory-facts-no-bounds",
+      cmdline.isset("perf-memory-facts-no-bounds"));
   }
   else if(cmdline.isset("sarif"))
   {
@@ -529,6 +543,15 @@ void perf_findings_options(const cmdlinet &cmdline, optionst &options)
     throw invalid_command_line_argument_exceptiont(
       "the memory probe is only supported with --perf-findings",
       "--perf-memory-probe");
+  }
+  else if(
+    cmdline.isset("perf-memory-facts") ||
+    cmdline.isset("perf-installed-headers") ||
+    cmdline.isset("perf-memory-facts-no-bounds"))
+  {
+    throw invalid_command_line_argument_exceptiont(
+      "the memory facts are only supported with --perf-findings",
+      "--perf-memory-facts");
   }
   else
   {
@@ -772,6 +795,51 @@ int perf_findings(
       findings, dropped, std::move(statistics), options, log);
   }
 
+  // the memory facts run alone, like the probe
+  if(options.is_set("perf-memory-facts"))
+  {
+    std::optional<std::set<irep_idt>> exported;
+    const auto files = options.get_list_option("perf-input-files");
+    if(files.size() == 1 && !options.get_bool_option("perf-no-visibility"))
+    {
+      if(const auto e = perf_read_exported_functions(files.front()))
+        exported = e->functions;
+    }
+    perf_memory_facts_optionst memory_options;
+    memory_options.loop_bounds =
+      !options.get_bool_option("perf-memory-facts-no-bounds");
+    memory_options.client_loops_file = options.get_option("perf-client-loops");
+    memory_options.installed_headers =
+      options.get_option("perf-installed-headers");
+    const perf_memory_factst facts{
+      goto_model,
+      ns,
+      function_pointers,
+      database,
+      exported,
+      memory_options,
+      log};
+    const std::string file = options.get_option("perf-memory-facts");
+    if(file == "-")
+      facts.output(std::cout);
+    else
+    {
+      std::ofstream out{file};
+      facts.output(out);
+      if(!out)
+      {
+        log.error() << "failed to write '" << file << "'" << messaget::eom;
+        return CPROVER_EXIT_INTERNAL_ERROR;
+      }
+    }
+    const auto end = std::chrono::steady_clock::now();
+    statistics.seconds = std::chrono::duration<double>(end - start).count();
+    statistics.detectors_seconds = statistics.seconds;
+    statistics.peak_rss_kb_end = peak_rss_kb();
+    return perf_write_reports(
+      findings, dropped, std::move(statistics), options, log);
+  }
+
   // P1 (perf_address_space.h), X1 (perf_library_ops.h) and S1
   // (perf_small_io.h): with detector-only options, the loop detectors do not
   // run, and the summaries are only computed for the outputs that need them
@@ -794,6 +862,8 @@ int perf_findings(
     perf_address_space_summaries(
       goto_model, ns, function_pointers, database, summaries);
     perf_library_ops_summaries(
+      goto_model, ns, function_pointers, database, summaries);
+    perf_memory_summaries(
       goto_model, ns, function_pointers, database, summaries);
   }
   statistics.summaries_seconds =

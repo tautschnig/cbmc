@@ -1,0 +1,39 @@
+CORE
+main.c
+--perf-findings --perf-memory-facts -
+^EXIT=0$
+^SIGNAL=0$
+^\{"allocator":"calloc","array":true,.*"function":"main",.*"instances":"one-off","lifetime":"global","oneOff":true,"pmax":\[\{"in":"count","source":"getdtablesize","via":"getdtablesize\(\)"\}\],"scope":"process",.*"key":"global:slots","kind":"store",
+^\{"allocator":"malloc",.*"function":"main",.*"pmax":\[\{"in":"size","source":"_SC_OPEN_MAX","via":"sysconf\(_SC_OPEN_MAX\)"\}\],
+^\{"allocator":"malloc",.*"function":"main",.*"pmax":\[\{"in":"size","source":"RLIMIT_NOFILE","via":"getrlimit\(RLIMIT_NOFILE\).rlim_cur"\}\],
+^\{"allocator":"malloc","array":true,.*"count":"\(unsigned long int\)max_clients",.*"pmax":\[\{"in":"count","source":"configured-max","via":"max_clients"\}\],
+^\{"allocator":"malloc",.*"evidence":\[\{"kind":"per-request","text":"request root on_readable \(passed to event_add_handler\)"\}\],.*"function":"on_readable",.*"lifetime":"global","perElement":true,"size":16,"stores":\[\{"key":"global:sessions","kind":"insert","removals":0,"root":"global; glib-hash",
+^\{"allocator":"malloc",.*"function":"on_readable",.*"lifetime":"transient","size":512,"stores":\[\{"kind":"free",
+^\{"allocator":"malloc",.*"function":"push",.*"instances":"per-request","lifetime":"global",.*"key":"global:stack","kind":"insert","pairedRemovals":2,"removals":2,
+^\{"allocator":"malloc",.*"function":"conn_read",.*"lifetime":"long-lived","size":8192,"stores":\[\{"key":"conn.buffer","kind":"store","removals":0,"root":"parameter 0 of request root conn_read",
+^\{"allocator":"malloc",.*"function":"conn_read",.*"lifetime":"escapes","size":64,"stores":\[\{"key":"external_keep","kind":"escape",
+^\{"allocator":"calloc",.*"evidence":\[\{"depth":1,"kind":"event-loop","text":"in the event loop of main at main.c:\d+",.*"function":"accept_client",.*"instances":"event-loop","lifetime":"global",.*"key":"global:connections","kind":"insert",
+^\{"allocator":"checked_alloc",.*"evidence":\[\{"kind":"loop","text":"in the loop of read_records at main.c:\d+","trip":"large",.*"function":"read_records",.*"instances":"loop",.*"oneOff":true,"perElement":true,"size":4120,.*"key":"global:records","kind":"insert","removals":0,
+^\{"allocator":"malloc",.*"function":"load_config",.*"instances":"one-off","lifetime":"global","oneOff":true,"size":16,.*"key":"global:config","kind":"store",
+^\{"allocator":"strdup","at":"main.c:\d+","copy":true,.*"function":"load_config",.*"key":"config.name","kind":"store",
+^\{"allocator":"checked_alloc",.*"function":"node_new",.*"instances":"per-request",.*"lifetime":"global",.*"stores":\[\{"key":"global:config_list","kind":"insert",.*"via":"returned to load_config".*\{"key":"global:pending","kind":"insert",.*"via":"returned to on_readable"
+^\{"allocator":"malloc",.*"function":"node_create",.*"lifetime":"global",.*"stores":\[\{"key":"global:cache","kind":"insert",.*"via":"returned to on_readable"
+^\{"allocator":"malloc",.*"function":"checked_alloc",.*"inWrapper":"checked_alloc",.*"lifetime":"returned",
+^\{"allocator":"checked_alloc",.*"function":"read_records",.*"wrapper":true\}$
+--
+^warning: ignoring
+--
+Instance evidence, P-max and retention per allocation site: start-up arrays
+sized by getdtablesize(), sysconf(_SC_OPEN_MAX), RLIMIT_NOFILE and a
+configured maximum (one-off, per process); a session key inserted per
+request into a global hash table and never removed; a scratch buffer freed
+in the same handler (transient); a node pushed per request onto a stack that
+pop unlinks (removals, two of them in pop, a paired function by its name); a
+connection buffer stored into the connection object of a handler (long-lived
+per connection); a block passed to a function without a body (escapes); a
+connection object linked per accept in the event loop (the inner loop over
+the ready events is inside the loop that waits); a record per input line
+(a loop with an input-dependent trip count in a function that main calls
+once); objects returned by a constructor and by an out-parameter and kept by
+their callers; the allocation in the wrapper checked_alloc, whose calls are
+sites of their own.

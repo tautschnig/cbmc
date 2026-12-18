@@ -1,0 +1,390 @@
+{
+  "addressTakenFields": [ 0, 1 ],
+  "fieldConstants": [ ],
+  "fields": [ [ "tag-item", "next" ], [ "tag-cache", "items" ], [ "tag-cache", "count" ], [ "", "" ], [ "tag-cache", "max" ] ],
+  "format": "cbmc-perf-summaries",
+  "functions": [
+    {
+      "accumulations": [ ],
+      "boundedFields": [ ],
+      "boundedValues": [ ],
+      "buckets": [ ],
+      "cachedAppends": [ ],
+      "caps": [ ],
+      "consumedPaths": [ ],
+      "cost": {
+        "class": "constant",
+        "parameters": [ ],
+        "paths": [ ]
+      },
+      "effects": {
+        "allocates": true,
+        "io": false,
+        "unknown": false,
+        "untypedWritesAnywhere": false,
+        "writesArguments": [ ],
+        "writesFields": [ ],
+        "writesGlobals": [ ]
+      },
+      "emptiedFields": [ ],
+      "emptyGrowth": [ ],
+      "file": "cache_lib.c",
+      "fingerprint": "cache_lib.c:43:11:262662229",
+      "flagGrowth": [ ],
+      "grownFields": [ ],
+      "grownLists": [ ],
+      "growthConditions": [ ],
+      "memoryOps": {
+        "fates": [
+          {
+            "key": "item.data",
+            "kind": "store",
+            "parameter": 0,
+            "where": "item_new cache_lib.c:44"
+          }
+        ],
+        "freshSites": [ "item_new cache_lib.c:43" ],
+        "freshTag": "item"
+      },
+      "name": "item_new",
+      "netGrownFields": [ ],
+      "ownWritesFields": [ ],
+      "resetFields": [ ],
+      "resetLists": [ ],
+      "returnsFresh": true,
+      "scaledFields": [ ],
+      "shrunkFields": [ ],
+      "steps": [ ],
+      "switchedFields": [ ],
+      "tailWalks": [ ],
+      "traversal": {
+        "arguments": [ ],
+        "comparison": false,
+        "list": false
+      },
+      "truncatedFields": [ ]
+    },
+    {
+      "accumulations": [ ],
+      "boundedFields": [ ],
+      "boundedValues": [ ],
+      "buckets": [ ],
+      "cachedAppends": [ ],
+      "caps": [
+        {
+          "counter": {
+            "root": 0,
+            "steps": [ [ false, 2 ] ],
+            "text": "p0->count"
+          },
+          "field": 4,
+          "function": "cache_add",
+          "path": {
+            "root": 0,
+            "steps": [ [ false, 1 ], [ true, 3 ] ],
+            "text": "*p0->items"
+          },
+          "text": "c->max"
+        },
+        {
+          "counter": {
+            "root": 0,
+            "steps": [ [ false, 2 ] ],
+            "text": "p0->count"
+          },
+          "field": 4,
+          "function": "cache_add",
+          "path": {
+            "root": 0,
+            "steps": [ [ false, 2 ] ],
+            "text": "p0->count"
+          },
+          "text": "c->max"
+        }
+      ],
+      "consumedPaths": [ ],
+      "cost": {
+        "class": "constant",
+        "parameters": [ ],
+        "paths": [ ]
+      },
+      "effects": {
+        "allocates": false,
+        "io": false,
+        "unknown": false,
+        "untypedWritesAnywhere": false,
+        "writesArguments": [ ],
+        "writesFields": [ 0, 1, 2 ],
+        "writesGlobals": [ ]
+      },
+      "emptiedFields": [ ],
+      "emptyGrowth": [ ],
+      "file": "cache_lib.c",
+      "fingerprint": "cache_lib.c:8:7:35667222",
+      "flagGrowth": [ ],
+      "grownFields": [
+        {
+          "by": "1",
+          "path": {
+            "root": 0,
+            "steps": [ [ false, 2 ] ],
+            "text": "p0->count"
+          }
+        }
+      ],
+      "grownLists": [
+        {
+          "root": 0,
+          "steps": [ [ false, 1 ], [ true, 3 ] ],
+          "text": "*p0->items"
+        }
+      ],
+      "growthConditions": [
+        {
+          "kind": "guarded",
+          "path": {
+            "root": 0,
+            "steps": [ [ false, 1 ], [ true, 3 ] ],
+            "text": "*p0->items"
+          },
+          "text": "`!(c->count >= c->max)` in cache_add (line 8)"
+        },
+        {
+          "kind": "guarded",
+          "path": {
+            "root": 0,
+            "steps": [ [ false, 2 ] ],
+            "text": "p0->count"
+          },
+          "text": "`!(c->count >= c->max)` in cache_add (line 8)"
+        }
+      ],
+      "memoryOps": {
+        "fates": [
+          {
+            "key": "cache.items",
+            "kind": "insert",
+            "parameter": 1,
+            "root": 0,
+            "where": "cache_add cache_lib.c:11"
+          }
+        ],
+        "inserts": [
+          {
+            "capped": true,
+            "how": "linked-list",
+            "key": "cache.items",
+            "root": 0,
+            "where": "cache_add cache_lib.c:11"
+          }
+        ]
+      },
+      "name": "cache_add",
+      "netGrownFields": [ ],
+      "ownWritesFields": [ 0, 1, 2 ],
+      "resetFields": [ ],
+      "resetLists": [ ],
+      "returnsFresh": false,
+      "scaledFields": [ ],
+      "shrunkFields": [ ],
+      "steps": [ ],
+      "switchedFields": [ 0, 1 ],
+      "tailWalks": [ ],
+      "traversal": {
+        "arguments": [ ],
+        "comparison": false,
+        "list": false
+      },
+      "truncatedFields": [ ]
+    },
+    {
+      "accumulations": [ ],
+      "boundedFields": [ ],
+      "boundedValues": [ ],
+      "buckets": [ ],
+      "cachedAppends": [ ],
+      "caps": [ ],
+      "consumedPaths": [ ],
+      "cost": {
+        "class": "linear",
+        "parameters": [ ],
+        "paths": [
+          {
+            "root": 0,
+            "steps": [ [ false, 1 ], [ true, 3 ] ],
+            "text": "*p0->items"
+          }
+        ]
+      },
+      "effects": {
+        "allocates": false,
+        "io": false,
+        "unknown": false,
+        "untypedWritesAnywhere": true,
+        "writesArguments": [ ],
+        "writesFields": [ 2 ],
+        "writesGlobals": [ ]
+      },
+      "emptiedFields": [ ],
+      "emptyGrowth": [ ],
+      "file": "cache_lib.c",
+      "fingerprint": "cache_lib.c:18:12:912345653",
+      "flagGrowth": [ ],
+      "grownFields": [ ],
+      "grownLists": [ ],
+      "growthConditions": [ ],
+      "memoryOps": {
+        "removes": [
+          {
+            "how": "unlink",
+            "key": "cache.items",
+            "root": 0,
+            "where": "cache_remove cache_lib.c:23"
+          },
+          {
+            "how": "unlink",
+            "key": "item.next",
+            "root": 0,
+            "where": "cache_remove cache_lib.c:23"
+          }
+        ]
+      },
+      "name": "cache_remove",
+      "netGrownFields": [ ],
+      "ownWritesFields": [ 2 ],
+      "resetFields": [ ],
+      "resetLists": [ ],
+      "returnsFresh": false,
+      "scaledFields": [ ],
+      "shrunkFields": [
+        {
+          "root": 0,
+          "steps": [ [ false, 2 ] ],
+          "text": "p0->count"
+        }
+      ],
+      "steps": [ ],
+      "switchedFields": [ ],
+      "tailWalks": [ ],
+      "traversal": {
+        "arguments": [
+          {
+            "argument": 0,
+            "link": 0,
+            "list": true,
+            "readsFields": [ 0, 1 ],
+            "readsUntyped": true,
+            "steps": [ [ false, 1 ], [ true, 3 ] ]
+          }
+        ],
+        "comparison": false,
+        "list": true
+      },
+      "truncatedFields": [ ]
+    },
+    {
+      "accumulations": [ ],
+      "boundedFields": [ ],
+      "boundedValues": [ ],
+      "buckets": [ ],
+      "cachedAppends": [ ],
+      "caps": [ ],
+      "consumedPaths": [ ],
+      "cost": {
+        "class": "linear",
+        "parameters": [ ],
+        "paths": [
+          {
+            "root": 0,
+            "steps": [ [ false, 1 ], [ true, 3 ] ],
+            "text": "*p0->items"
+          }
+        ]
+      },
+      "effects": {
+        "allocates": true,
+        "io": false,
+        "unknown": false,
+        "untypedWritesAnywhere": true,
+        "writesArguments": [ 0 ],
+        "writesFields": [ 1 ],
+        "writesGlobals": [ ]
+      },
+      "emptiedFields": [ ],
+      "emptyGrowth": [ ],
+      "file": "cache_lib.c",
+      "fingerprint": "cache_lib.c:30:14:828699212",
+      "flagGrowth": [ ],
+      "grownFields": [ ],
+      "grownLists": [ ],
+      "growthConditions": [ ],
+      "memoryOps": {
+        "fates": [
+          {
+            "kind": "free",
+            "parameter": 0,
+            "where": "cache_destroy cache_lib.c:38"
+          }
+        ],
+        "removes": [
+          {
+            "how": "clear",
+            "key": "cache.items",
+            "root": 0,
+            "where": "cache_destroy cache_lib.c:37"
+          },
+          {
+            "how": "free",
+            "key": "cache.items",
+            "root": 0,
+            "where": "cache_destroy cache_lib.c:34"
+          },
+          {
+            "how": "free",
+            "key": "item.next",
+            "root": 0,
+            "where": "cache_destroy cache_lib.c:34"
+          }
+        ]
+      },
+      "name": "cache_destroy",
+      "netGrownFields": [ ],
+      "ownWritesFields": [ 1 ],
+      "resetFields": [ ],
+      "resetLists": [
+        {
+          "root": 0,
+          "steps": [ [ false, 1 ], [ true, 3 ] ],
+          "text": "*p0->items"
+        }
+      ],
+      "returnsFresh": false,
+      "scaledFields": [ ],
+      "shrunkFields": [ ],
+      "steps": [ ],
+      "switchedFields": [ ],
+      "tailWalks": [ ],
+      "traversal": {
+        "arguments": [
+          {
+            "argument": 0,
+            "link": 0,
+            "list": true,
+            "readsFields": [ 0, 1 ],
+            "readsUntyped": true,
+            "steps": [ [ false, 1 ], [ true, 3 ] ]
+          }
+        ],
+        "comparison": false,
+        "list": true
+      },
+      "truncatedFields": [ ]
+    }
+  ],
+  "library": {
+    "kind": "full"
+  },
+  "mergedTags": [ ],
+  "selfUpdatedFields": [ 2 ],
+  "version": 4
+}

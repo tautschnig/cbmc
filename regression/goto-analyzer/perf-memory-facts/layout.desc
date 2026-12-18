@@ -1,0 +1,18 @@
+CORE
+main.c
+--perf-findings --perf-memory-facts - --perf-memory-facts-no-bounds --perf-installed-headers installed.txt
+^EXIT=0$
+^SIGNAL=0$
+^\{"abi":"source","align":8,"best":4120,"bufferBytes":4096,"buffers":\[\{"bytes":4096,"member":"path","offset":16\}\],"chunk":4128,"chunkBest":4128,"fact":"type","file":"main.c","holes":\[\{"after":"kind","bytes":7,"offset":1\}\],"line":"\d+","padding":7,"siteInstances":\{"loop":1\},"sites":1,"size":4120,"tag":"record"\}$
+^\{"abi":"source","align":8,"best":16,.*"holes":\[\{"after":"value","bytes":4,"offset":12\}\],.*"tag":"node","tailPadding":4\}$
+^\{"abi":"installed",.*"file":"public.h",.*"tag":"public_entry"\}$
+^\{"abi":"not-installed",.*"file":"private.h",.*"tag":"private_entry"\}$
+^\{"abi":"source",.*"bufferBytes":46,"buffers":\[\{"bytes":46,"member":"peer","offset":4\}\],.*"tag":"conn"\}$
+--
+^warning: ignoring
+--
+Layout facts: holes with the member before them, tail padding, the size with
+the members sorted by alignment, inline character buffers, and the ABI
+status from the list of installed headers (installed.txt lists public.h
+under an install directory; private.h is not listed; main.c is a source
+file).

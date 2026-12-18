@@ -44,6 +44,7 @@ Author: Michael Tautschnig
 #include "perf_function_pointers.h"
 #include "perf_library.h"
 #include "perf_library_ops.h"
+#include "perf_memory_facts.h"
 #include "perf_path.h"
 
 #include <map>
@@ -428,6 +429,11 @@ struct function_summaryt
   /// The expensive library operations (class X1) that a call may perform
   /// (perf_library_ops.h); computed only when summaries are written.
   std::vector<perf_x1_opt> library_ops;
+  /// The memory facts (perf_memory_facts.h): what the function does with
+  /// its pointer parameters' objects, the containers it inserts into and
+  /// removes from, and whether it returns fresh allocations; computed only
+  /// when summaries are written.
+  perf_memory_summaryt memory_ops;
   /// Identifies the code the summary was computed from: file, line, and
   /// size of the body.
   std::string fingerprint;

@@ -84,7 +84,8 @@ class optionst;
   "(perf-critical-sections)(perf-critical-sections-only)" \
   "(perf-critical-sections-no-bounds)" \
   "(perf-loop-callees):(perf-client-loops):" \
-  "(perf-memory-probe):"
+  "(perf-memory-probe):" \
+  "(perf-memory-facts):(perf-installed-headers):(perf-memory-facts-no-bounds)"
 
 #define HELP_PERF_FINDINGS \
   " {y--perf-findings} \t report loops whose result could be computed with" \
@@ -195,7 +196,19 @@ class optionst;
   " memory-inefficiency probe (perf_memory_probe.h: string" \
   " representations, struct padding, small allocations, retention," \
   " duplication) to {ufile} as JSON lines ({y-} for the standard" \
-  " output); no other detector runs\n"
+  " output); no other detector runs\n" \
+  " {y--perf-memory-facts} {ufile} \t only write the memory facts" \
+  " (perf_memory_facts.h: allocation sites with instance evidence, P-max" \
+  " sizes and retention, struct layouts, containers with insertions and" \
+  " removals) to {ufile} as JSON lines ({y-} for the standard output);" \
+  " no other detector runs; with {y--perf-summaries}, the facts of" \
+  " library functions come from their summaries\n" \
+  " {y--perf-installed-headers} {ufile} \t the headers that the package" \
+  " installs, for the ABI status of struct types in" \
+  " {y--perf-memory-facts}: a directory (such as a tree's" \
+  " {yusr/include}) or a file with one header path or name per line\n" \
+  " {y--perf-memory-facts-no-bounds} \t do not compute the trip counts of" \
+  " the loops of the instance evidence in {y--perf-memory-facts}\n"
 // clang-format on
 
 /// Set the options of perf_findings from \p cmdline (OPT_PERF_FINDINGS).
