@@ -37,6 +37,7 @@ in Memory1\.registerPrivately
 in Records\.tagged
 in Records\.exposed
 in Records\.copy
+in Codes\.
 ^low-confidence findings
 --
 J-M with all detectors (--perf-jm): a boxed Long key per record of a HashMap,
@@ -47,7 +48,8 @@ into a field (no loop: "function at"), and a HashMap per object filled by
 the constructor of a class allocated in a loop. Not reported: primitive
 arrays, keys boxed by the caller, a key class with two fields, List.of of two
 items, a LinkedList used as a queue or whose iterator removes, enumeration
-names and literals, a private method without a loop, a list filled by a
+names and literals, a private method without a loop, a loop of a static
+initialiser (it runs once), a list filled by a
 method other than the constructor, a map exposed by a getter, and (default
 mode) a LinkedList that is returned. The F6 and J1 findings are reported as
 without the option.

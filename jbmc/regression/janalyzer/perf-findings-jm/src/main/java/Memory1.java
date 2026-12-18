@@ -186,7 +186,7 @@ public class Memory1
   public static Object[] classes()
   {
     return new Object[] {new Records(), new Item("a"), new Tagged("b"),
-                         new Exposed("c")};
+                         new Exposed("c"), Codes.NAMES};
   }
 }
 
@@ -314,5 +314,17 @@ class Records
         ++found;
     }
     return found;
+  }
+}
+
+// Negative: a static initialiser runs once (a constant table)
+class Codes
+{
+  static final Map<Integer, String> NAMES = new HashMap<>();
+
+  static
+  {
+    for(Thread.State s : Thread.State.values())
+      NAMES.put(s.ordinal() + 1000, s.name());
   }
 }

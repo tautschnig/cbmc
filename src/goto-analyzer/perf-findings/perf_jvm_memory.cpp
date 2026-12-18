@@ -809,10 +809,8 @@ std::optional<std::string> jm_analysist::escape(
       {
         break;
       }
-      return "passed to " +
-             (method.has_value() ? method->class_name + "." + method->name
-                                 : id2string(record.name)) +
-             " (" + location_text(record.at) + ")";
+      return "passed to " + pretty(record.name) + " (" +
+             location_text(record.at) + ")";
     }
     }
   }
@@ -1040,6 +1038,15 @@ perf_jm_candidatet jm_analysist::make_candidate(
 
 void jm_analysist::add(functiont &f, perf_jm_candidatet candidate)
 {
+  // a static initialiser runs once: its loops fill constant tables (the
+  // values of an enumeration), not items of the input
+  const auto method = split_method(id2string(f.id));
+  if(
+    method.has_value() &&
+    (method->name == "<clinit>" || method->name == "<clinit_wrapper>"))
+  {
+    return;
+  }
   result[f.id].push_back(std::move(candidate));
 }
 
