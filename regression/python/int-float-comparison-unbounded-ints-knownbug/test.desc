@@ -1,0 +1,15 @@
+KNOWNBUG
+main.py
+--python-unbounded-ints --z3
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 6.10.1: an int and a float compare by their exact values. Under
+--python-unbounded-ints the constant comparison converts the int to a
+double (2**53 + 1 becomes 2**53): the first assertion fails and its
+negation is proven (false proof); the symbolic forms (gt, eq) are right.
+Correct at 43e67a737c5; wrong at 9afacef7722 (2026-12-02) and since.
+Float value correctness: logged, not fixed here (2026-12-18).

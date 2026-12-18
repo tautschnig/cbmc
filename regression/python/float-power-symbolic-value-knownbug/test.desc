@@ -1,0 +1,14 @@
+KNOWNBUG
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+`x ** y` of symbolic floats is not computed: 4.0 ** 0.5 == 2.0 and
+3.0 ** 2.0 == 9.0 are not proven. At 43e67a737c5 the second was proven
+but so was the negation of the first (false proof); the change that
+closed the false proofs (plan: `**` with a symbolic or float exponent)
+lost the second. Float value correctness: logged, not fixed here (2026-12-18).

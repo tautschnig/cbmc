@@ -1,0 +1,15 @@
+KNOWNBUG
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+The math functions of a symbolic argument are some float with the
+function's range, sign, limits and errors (emit_math_intrinsic_nondet,
+math_two_arguments), not its value: none of these is proven (each fails
+alone too). Also at 43e67a737c5. A value model (the C library models,
+or bounds between known points) would close it. See also
+math-symbolic-arg. Float value correctness: logged, not fixed here (2026-12-18).

@@ -1,0 +1,12 @@
+KNOWNBUG
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+round(x, ndigits) of a symbolic float is unconstrained (CPython
+rounds the exact binary value: 2.675 is below 2.675 and gives 2.67). At
+43e67a737c5 both these and their negations were proven (vacuous). Float value correctness: logged, not fixed here (2026-12-18).
