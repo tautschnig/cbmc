@@ -2037,6 +2037,12 @@ private:
     const exprt &expr,
     std::size_t depth,
     std::string &text);
+  /// \return true if \p function saves the member \p key (`tag.member`) in
+  ///   a local and assigns that local back to it (NDR's
+  ///   `_mem_save = ndr->current_mem_ctx; ...; ndr->current_mem_ctx =
+  ///   _mem_save`): the member's value in between is set for one call
+  bool saves_and_restores(const irep_idt &function, const std::string &key);
+  std::map<std::pair<irep_idt, std::string>, bool> save_restore_cache;
   /// \return true if a jump before \p at in \p function tests a member or
   ///   global with key \p key (location_of) for null
   bool null_tested(
@@ -4758,6 +4764,68 @@ static int pool_rank(perf_pool_classt c)
   UNREACHABLE;
 }
 
+/// \return true if a pool or memory context can have the type \p type: a
+///   pointer to void (talloc's TALLOC_CTX) or to a struct or union (APR's
+///   and nginx's pools, talloc objects that are parents of others), not a
+///   pointer to characters or numbers (a string or byte buffer)
+static bool is_context_type(const typet &type)
+{
+  if(type.id() != ID_pointer)
+    return false;
+  const irep_idt &base = to_pointer_type(type).base_type().id();
+  return base == ID_empty || base == ID_struct_tag || base == ID_union_tag ||
+         base == ID_struct || base == ID_union;
+}
+
+bool perf_memory_analysist::saves_and_restores(
+  const irep_idt &function,
+  const std::string &key)
+{
+  const auto known = save_restore_cache.find({function, key});
+  if(known != save_restore_cache.end())
+    return known->second;
+  const auto key_of = [this](const exprt &x)
+  {
+    const exprt &e = skip_typecast(x);
+    if(
+      e.id() != ID_member ||
+      to_member_expr(e).compound().type().id() != ID_struct_tag)
+    {
+      return std::string{};
+    }
+    return tag_name(to_struct_tag_type(to_member_expr(e).compound().type())
+                      .get_identifier()) +
+           "." + id2string(to_member_expr(e).get_component_name());
+  };
+  bool result = false;
+  if(const goto_functiont *body = body_of(function))
+  {
+    // the locals that save the member, then an assignment of one of them
+    // back to the member
+    std::set<irep_idt> saved;
+    for(const auto &t : body->body.instructions)
+    {
+      if(
+        t.is_assign() && is_local_symbol(skip_typecast(t.assign_lhs())) &&
+        key_of(t.assign_rhs()) == key)
+      {
+        saved.insert(
+          to_symbol_expr(skip_typecast(t.assign_lhs())).get_identifier());
+      }
+    }
+    for(const auto &t : body->body.instructions)
+    {
+      if(!t.is_assign() || key_of(t.assign_lhs()) != key)
+        continue;
+      const exprt &rhs = skip_typecast(t.assign_rhs());
+      result |= rhs.id() == ID_symbol &&
+                saved.count(to_symbol_expr(rhs).get_identifier()) != 0;
+    }
+  }
+  save_restore_cache[{function, key}] = result;
+  return result;
+}
+
 perf_pool_classt perf_memory_analysist::pool_class(
   const irep_idt &function,
   const exprt &expr,
@@ -4791,21 +4859,53 @@ perf_pool_classt perf_memory_analysist::pool_class(
     const std::string member = id2string(m.get_component_name());
     text_out = text(function, e) +
                (tag.empty() ? std::string{} : " (" + tag + "." + member + ")");
+    // a data member (a string or byte buffer, `r->pszServerName`) used as
+    // a talloc parent says nothing about a lifetime by its struct's name
+    if(!is_context_type(e.type()))
+      return perf_pool_classt::UNKNOWN;
     const perf_pool_classt c = pool_class_of_names(tag, member);
     if(c != perf_pool_classt::UNKNOWN)
       return c;
-    // what the member is assigned
+    const std::string key = tag + "." + member;
+    // a member that the function sets for the call and restores (NDR's
+    // NDR_PULL_SET_MEM_CTX with a _mem_save_* local): per call
+    if(saves_and_restores(function, key))
+    {
+      text_out += ", set and restored in " + perf_aspace_display_name(function);
+      return perf_pool_classt::TRANSIENT;
+    }
+    // what the member is assigned: in the function itself for a member of a
+    // local struct that it assigns, else wherever members of the type are
     perf_pool_classt best = perf_pool_classt::UNKNOWN;
     std::string best_text;
-    const auto a = assignments.find(tag + "." + member);
-    if(a != assignments.end())
+    std::vector<std::pair<irep_idt, exprt>> own;
+    if(
+      is_local_symbol(skip_typecast(m.compound())) &&
+      !parameter_index(
+        function, to_symbol_expr(skip_typecast(m.compound())).get_identifier()))
     {
-      const auto list = a->second;
+      if(const goto_functiont *body = body_of(function))
+      {
+        for(const auto &t : body->body.instructions)
+        {
+          if(t.is_assign() && skip_typecast(t.assign_lhs()) == e)
+            own.emplace_back(function, t.assign_rhs());
+        }
+      }
+    }
+    const auto a = assignments.find(key);
+    if(!own.empty() || a != assignments.end())
+    {
+      const auto list = own.empty() ? a->second : own;
       for(const auto &entry : list)
       {
         std::string t;
         const perf_pool_classt k =
-          pool_class(entry.first, entry.second, depth + 1, t);
+          own.empty() && saves_and_restores(entry.first, key)
+            ? perf_pool_classt::TRANSIENT
+            : pool_class(entry.first, entry.second, depth + 1, t);
+        if(k == perf_pool_classt::TRANSIENT && t.empty())
+          t = "set and restored in " + perf_aspace_display_name(entry.first);
         shorter(best, best_text, k, t);
       }
     }
@@ -4823,6 +4923,8 @@ perf_pool_classt perf_memory_analysist::pool_class(
   if(s->is_static_lifetime)
   {
     text_out = "global " + base;
+    if(!is_context_type(s->type))
+      return perf_pool_classt::UNKNOWN;
     const perf_pool_classt c = pool_class_of_names({}, base);
     return c == perf_pool_classt::UNKNOWN ? perf_pool_classt::PROCESS : c;
   }

@@ -1,0 +1,23 @@
+CORE
+pool-names.c
+--perf-findings --perf-rt-only --perf-show-dropped
+^EXIT=0$
+^SIGNAL=0$
+^perf-findings: retention: 1 RT findings \(0 RT-ins, 0 RT-cache, 1 RT-pool, 0 RT-cap\), 0 dropped$
+^pool-names.c:158: RT \[assumed\] in on_request: talloc_strdup\(the_server->mem_ctx \(server_state.mem_ctx\), .*\)$
+^  note: pool: server: the_server->mem_ctx \(server_state.mem_ctx\)$
+--
+^pool-names.c:(65|94|129|155): 
+^warning
+--
+talloc contexts whose class the names of data members and type-based
+member assignments gave in the first RT pilot (samba's NDR marshalling):
+ndr->current_mem_ctx in a string pull, which the pull functions set to
+the object they fill and restore afterwards (a string member of a struct
+named for a server, an array member of a struct named for servers); a
+hex dump into a byte buffer of a local blob, which elsewhere points to a
+server's name; a context member of a local struct that the function
+creates itself, which elsewhere gets the server's context; and a child of
+a global string. None of them is a server or process pool. A per-request
+allocation from the server's context is reported. The parent commit
+reported all five allocations.
