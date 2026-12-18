@@ -1,0 +1,18 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 3.1, 6.10.3: type(x) is x's exact class, read at run time (a
+tagged value's tag, an instance's __class_tag), and a class name denotes
+its class: one class id for both (runtime_class_id, type_object_id), so
+`type(x) is C`, `== int`, `in (C, D)`, `type(a) is type(b)`, a variable
+holding type(x), `__name__` and str() of a type compare and print as
+CPython does. type() was a static tag of 0 for a tagged value, a set,
+an instance or complex, and a class name in a comparison with it was
+0: at 43e67a737c5 the negations of lines 12, 14, 15, 16, 19, 21, 22, 23
+and 25 were proven (false proofs).

@@ -4373,6 +4373,11 @@ exprt python_convertert::convert_attribute(const jsont &expr)
 exprt python_convertert::convert_attribute_impl(const jsont &expr)
 {
   std::string attr = json_string(json_member(expr, "attr"));
+  // the name of a type object (`type(x).__name__`, `C.__name__`)
+  if(attr == "__name__")
+    if(type_object_id(json_member(expr, "value"), false))
+      return type_object_name(
+        *type_object_id(json_member(expr, "value")), false, get_location(expr));
 
   // PLR §8.13: enum member `.value` / `.name`.
   // `EnumClass.MEMBER.value` → the member's value (which is what the

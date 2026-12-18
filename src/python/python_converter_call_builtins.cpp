@@ -4994,6 +4994,12 @@ std::optional<exprt> python_convertert::try_builtin_call_impl(
   // str() — return nondet string
   else if(func_name == "str")
   {
+    // str() of a type object: `<class 'int'>`
+    if(
+      args.is_array() && as_array(args).size() == 1 &&
+      type_object_id(*as_array(args).begin(), false))
+      return type_object_name(
+        *type_object_id(*as_array(args).begin()), true, get_location(expr));
     if(args.is_array() && !as_array(args).empty())
     {
       exprt arg = convert_expression(*as_array(args).begin());
@@ -6177,26 +6183,10 @@ std::optional<exprt> python_convertert::try_builtin_call_impl(
     if(args.is_array() && !as_array(args).empty())
     {
       exprt arg = convert_expression(*as_array(args).begin());
+      // PLR 3.1: the object's type, its exact class at run time (a class
+      // id; an unknown kind is some id, not one that equals nothing)
       if(!arg.is_nil())
-      {
-        // Return a type-tag constant based on static type
-        int tag = 0; // unknown
-        if(arg.type().id() == ID_signedbv || arg.type().id() == ID_integer)
-          tag = 1;
-        else if(arg.type().id() == ID_floatbv)
-          tag = 2;
-        else if(arg.type().id() == ID_bool)
-          tag = 3;
-        else if(is_python_string_type(arg.type()))
-          tag = 4;
-        else if(is_python_list_type(arg.type()))
-          tag = 5;
-        else if(is_python_tuple_type(arg.type()))
-          tag = 6;
-        else if(is_python_dict_type(arg.type()))
-          tag = 7;
-        return from_integer(tag, python_int_type());
-      }
+        return runtime_class_id(arg);
     }
     return side_effect_expr_nondett{python_int_type(), get_location(expr)};
   }

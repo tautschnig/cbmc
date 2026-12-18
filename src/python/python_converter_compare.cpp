@@ -600,6 +600,68 @@ exprt python_convertert::convert_compare(const jsont &expr)
                  : exprt{not_exprt{eq}};
       }
   }
+  // PLR 3.1, 6.10.3: type objects (`type(x)`, a class name) compare by
+  // identity: `type(x) is C`, `type(x) == int`, `type(a) is type(b)`,
+  // `type(x) in (int, float)` compare class ids
+  if(
+    ops.is_array() && as_array(ops).size() == 1 && comparators.is_array() &&
+    as_array(comparators).size() == 1)
+  {
+    const std::string op =
+      json_string(json_member(*as_array(ops).begin(), "_type"));
+    const jsont &l = json_member(expr, "left");
+    const jsont &r = *as_array(comparators).begin();
+    const bool identity =
+      op == "Is" || op == "IsNot" || op == "Eq" || op == "NotEq";
+    const bool member = op == "In" || op == "NotIn";
+    const bool r_seq = is_node_type(r, "Tuple") || is_node_type(r, "List");
+    // a variable that holds a type object is an int (its class id); a
+    // Name converts without effects
+    const bool lt = type_object_id(l, false).has_value();
+    const bool rt = identity && type_object_id(r, false).has_value();
+    if(identity && lt != rt && is_node_type(lt ? r : l, "Name"))
+    {
+      const exprt other = convert_expression(lt ? r : l);
+      if(other.type().id() == ID_signedbv || other.type().id() == ID_integer)
+      {
+        const exprt a = *type_object_id(lt ? l : r);
+        const exprt eq =
+          equal_exprt{a, typecast_exprt::conditional_cast(other, a.type())};
+        return op == "IsNot" || op == "NotEq" ? exprt{not_exprt{eq}} : eq;
+      }
+    }
+    bool all_types = lt;
+    if(all_types && identity)
+      all_types = rt;
+    else if(all_types && member && r_seq)
+    {
+      for(const auto &e : as_array(json_member(r, "elts")))
+        all_types = all_types && type_object_id(e, false).has_value();
+    }
+    else
+      all_types = false;
+    if(all_types)
+    {
+      const exprt lid = evaluate_once(*type_object_id(l));
+      exprt result;
+      if(identity)
+      {
+        result = equal_exprt{lid, *type_object_id(r)};
+        if(op == "IsNot" || op == "NotEq")
+          result = not_exprt{result};
+      }
+      else
+      {
+        exprt::operandst any;
+        for(const auto &e : as_array(json_member(r, "elts")))
+          any.push_back(equal_exprt{lid, *type_object_id(e)});
+        result = disjunction(any);
+        if(op == "NotIn")
+          result = not_exprt{result};
+      }
+      return result;
+    }
+  }
   exprt left = convert_expression(json_member(expr, "left"));
 
   if(

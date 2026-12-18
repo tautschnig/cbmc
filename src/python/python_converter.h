@@ -3216,6 +3216,36 @@ private:
     const exprt &x,
     const source_locationt &loc);
 
+  /// The class ids of type objects (python_converter_type_objects.cpp), ints
+  /// far from the ones programs compute (type objects are held as ints):
+  /// the built-in type numbered n (builtin_type_id) is class_id_of(n); a
+  /// class with tag t is class_id_of(type_id_user_base + t).
+  static constexpr int type_id_none = 36;
+  static constexpr int type_id_complex = 37;
+  static constexpr int type_id_function = 38;
+  static constexpr int type_id_module = 39;
+  static constexpr int type_id_not_implemented = 40;
+  static constexpr int type_id_user_base = 1 << 20;
+  static mp_integer class_id_of(const mp_integer &n)
+  {
+    return power(2, 62) + n;
+  }
+  /// The number of the built-in type \p name (int, str, ValueError, ...).
+  static std::optional<int> builtin_type_id(const std::string &name);
+  /// The name (`__name__`, or with \p repr `<class '...'>`) of the type
+  /// object with class id \p id.
+  exprt
+  type_object_name(const exprt &id, bool repr, const source_locationt &loc);
+  /// The class id of the exact class of \p x at run time: its static type,
+  /// its tag (a runtime-typed value) or its __class_tag (an instance); some
+  /// id when unknown.
+  exprt runtime_class_id(const exprt &x);
+  /// The class id \p node denotes as a type object: `type(e)` (the class
+  /// of e) or the name of a class or of a built-in type. Empty for another
+  /// expression. With \p convert false only whether it is one (nothing is
+  /// converted; the result is nil).
+  std::optional<exprt> type_object_id(const jsont &node, bool convert = true);
+
   /// The names of the math module of CPython 3.12 (dir(math)).
   static const std::set<std::string> &math_module_names();
 

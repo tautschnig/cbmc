@@ -3872,6 +3872,7 @@ and the re-check of 01-08: on 2026-12-14 (HEAD `97a9867fbe7`, CPython
 | **Builtins of runtime-typed values**: `sum` of tagged elements read each int payload (a float counted 0); `min`/`max` converted ints to double (`max(1, 0.5)` was 1.0, `max(2**53 + 1, 0.5)` 2**53) and compared tagged values and strs by an ignored struct relation (`max("a", "b")` a verification error); `round` of a tagged value was some int | builtins | **false proofs** (sum present at 43e67a737c5; min/max at HEAD `e6b3650a4c5`) | CLOSED (2026-12-03, `f5f42fc169f`): `tagged_builtin_dispatch` lowers round, repr, hex, oct, bin, chr and format once per runtime type of a tagged argument (through `preconverted_values`) and selects by the tag; min/max order by `python_order_compare`; sum adds by `tagged_arithmetic`; `builtins-of-tagged-values` |
 | `chr(True)` and `chr` of a tagged value aborted the converter (`from_integer` of a bool) | builtins | crash (at HEAD `e6b3650a4c5`) | CLOSED (2026-12-03): a bool is the int 0 or 1 for chr, hex, oct, bin and round; `builtins-int-argument-chr` |
 | `hex`, `oct`, `bin`, `repr` of a symbolic value (typed too), an f-string of a tagged float, `float.is_integer` of a tagged value, `round(x, ndigits)` of a symbolic float are unconstrained | builtins | false alarms | OPEN; float.hex, is_integer, as_integer_ratio are modelled since 2026-12-18 (lower_float_method; a symbolic hex is some string); round(x, ndigits) and f-string precision of a symbolic float LOGGED as KNOWNBUG (`round-float-ndigits-symbolic-knownbug`, `fstring-float-precision-symbolic-knownbug`) |
+| **Type objects are held as ints** (class ids near 2^62: `type(x)`, a class name, a variable holding either): they compare by identity correctly, but a type object is not a value kind of its own: `isinstance(type(c), type)`, `type(c)()` (instantiation through a type object), `type(d).__mro__`, a type object stored in a container next to ints, hash/str of a type in a tagged slot, are unknown or treated as ints | 3.1, 3.2 (type objects) | imprecision; an int equal to a class id would compare equal to the class (only ints near 2^62) | OPEN: a TYPE tag of python_value with the class id as payload (16.2 note (h)) |
 | **The conversion depended on the order in which strings were interned**: two passes over all converted bodies (`finalise_slot_types`, the exception sequencing) iterated the symbol table, an `unordered_map` hashed by interning number, and create numbered temporaries; the sibling-alias havocs iterated an `irep_idt`-keyed map | – | nondeterminism across unrelated changes: interning 5000 unrelated strings changed mut_false's program (2 lines, which conversion's temporaries a library method kept), formula 4.94 M vs 5.18 M variables, MiniSat 129 s vs 63 s | CLOSED (2026-12-03): the three iterations go in name order (`sort_by_name`); with 5000 extra strings no harness program and no regression/python program changes. A survey of the other loops over `irep_idt`-keyed containers found none that emit code in that order |
 | Lists whose elements have no single known category (an element of unknown category, mixed categories without a store into an existing object) keep one representation per slot: copies remain at the boundaries between their slots | 3.1 | the false proofs above, for such lists | PLANNED: hold every list of a class with a field, name and parameter by pointer regardless of element type, giving the class `list[python_value]` elements when the category is not known (cost to measure) |
 | `str(xs)` of a list (`str([0]) == "[0]"`) is not modelled precisely | 6.9 (`repr` of a list) | false alarm (pre-existing) | OPEN |
@@ -4344,6 +4345,19 @@ Order: (a) for container elements first (it unblocks 16.1 rows 1-2 and 03),
 when a walker is next touched, (b) before the next new fact map.
 
 ---
+
+(h) **One identity for type objects.** `type()` returned a static tag
+(0 for a tagged value, a set, an instance, complex) and a class name in
+a comparison with it became 0, so `type(d) is C` was true for a subclass
+instance and `type(xs[0]) is int` false for a tagged int (false proofs).
+runtime_class_id (the exact class at run time) and type_object_id (a
+`type(e)` call or a class or built-in type name) now give one class id
+for both, used by comparisons, `__name__` and str(). The remaining gap
+is the representation: type objects are ints, not a kind of value, so
+the operations of a type object itself (isinstance with `type`, calling
+it, `__mro__`) are unknown. A TYPE tag carrying the class id would make
+type objects first-class values (the same step as the frozenset and
+BYTES tags of task 7).
 
 ### 16.3 A type analysis before conversion (proposal, 2026-12-07)
 

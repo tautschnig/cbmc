@@ -439,46 +439,10 @@ exprt python_convertert::convert_name(const jsont &expr)
   }
   if(sym == nullptr)
   {
-    // Built-in type names used as values (e.g., type(x) == int)
-    static const std::map<std::string, int> type_tags = {
-      {"int", 1},
-      {"float", 2},
-      {"bool", 3},
-      {"str", 4},
-      {"list", 5},
-      {"tuple", 6},
-      {"dict", 7},
-      {"set", 8},
-      {"frozenset", 9},
-      {"bytes", 10},
-      {"bytearray", 11},
-      {"object", 12},
-      {"type", 13},
-      {"Exception", 14},
-      {"BaseException", 15},
-      {"ValueError", 16},
-      {"TypeError", 17},
-      {"KeyError", 18},
-      {"IndexError", 19},
-      {"StopIteration", 20},
-      {"AttributeError", 21},
-      {"ArithmeticError", 22},
-      {"ZeroDivisionError", 23},
-      {"NotImplementedError", 24},
-      {"RuntimeError", 25},
-      {"OSError", 26},
-      {"FileNotFoundError", 27},
-      {"GeneratorExit", 28},
-      {"LookupError", 29},
-      {"ImportError", 30},
-      {"NameError", 31},
-      {"UnicodeError", 32},
-      {"MemoryError", 33},
-      {"IOError", 34},
-      {"EOFError", 35}};
-    auto tt = type_tags.find(id);
-    if(tt != type_tags.end())
-      return from_integer(tt->second, python_int_type());
+    // Built-in type names used as values (e.g., type(x) == int): their
+    // class ids (builtin_type_id, as type() gives them)
+    if(const auto tt = builtin_type_id(id2string(id)))
+      return from_integer(class_id_of(*tt), python_int_type());
 
     // PLR §4.2.1: a reference to a name that is bound NOWHERE in the
     // module (the authoritative, over-inclusive all_bound_names set from
