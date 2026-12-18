@@ -46,6 +46,9 @@ struct member_writest
   /// Copies of strings that are not literals (strcpy, strlcpy, memcpy,
   /// snprintf with `%s` or a format that is not a literal).
   std::size_t string_copies = 0;
+  /// Copies of bytes (memcpy, memmove) from a pointer that is not a
+  /// string literal.
+  std::size_t byte_copies = 0;
   /// Copies of string literals and formats without conversions.
   std::size_t literals = 0;
   /// Formatters of fixed-width values (inet_ntop, strftime, printf with
@@ -62,7 +65,9 @@ struct member_writest
 
   bool any() const
   {
-    return string_copies + formatted + input + passed + element_stores != 0;
+    return string_copies + byte_copies + formatted + input + passed +
+             element_stores !=
+           0;
   }
 
   /// \return a description of the writers
@@ -75,6 +80,7 @@ struct member_writest
         parts.push_back(std::to_string(n) + " " + what);
     };
     add(string_copies, "string copies");
+    add(byte_copies, "byte copies");
     add(formatted, "formatted stores");
     add(input, "reads of input");
     add(passed, "calls that may write it");
@@ -103,6 +109,8 @@ struct copyt
   std::size_t source;
   /// The source is a printf format.
   bool format;
+  /// A copy of bytes (memcpy and relatives), not of a string.
+  bool bytes = false;
 };
 
 const std::map<std::string, copyt> &copy_functions()
@@ -116,9 +124,9 @@ const std::map<std::string, copyt> &copy_functions()
     {"strcat", {0, 1, false}},
     {"strncat", {0, 1, false}},
     {"strlcat", {0, 1, false}},
-    {"memcpy", {0, 1, false}},
-    {"memmove", {0, 1, false}},
-    {"mempcpy", {0, 1, false}},
+    {"memcpy", {0, 1, false, true}},
+    {"memmove", {0, 1, false, true}},
+    {"mempcpy", {0, 1, false, true}},
     {"g_strlcpy", {0, 1, false}},
     {"g_strlcat", {0, 1, false}},
     {"apr_cpystrn", {0, 1, false}},
@@ -129,9 +137,9 @@ const std::map<std::string, copyt> &copy_functions()
     {"__builtin___stpncpy_chk", {0, 1, false}},
     {"__builtin___strcat_chk", {0, 1, false}},
     {"__builtin___strncat_chk", {0, 1, false}},
-    {"__builtin___memcpy_chk", {0, 1, false}},
-    {"__builtin___memmove_chk", {0, 1, false}},
-    {"__builtin___mempcpy_chk", {0, 1, false}},
+    {"__builtin___memcpy_chk", {0, 1, false, true}},
+    {"__builtin___memmove_chk", {0, 1, false, true}},
+    {"__builtin___mempcpy_chk", {0, 1, false, true}},
     {"__strcpy_chk", {0, 1, false}},
     {"__strncpy_chk", {0, 1, false}},
     {"__stpcpy_chk", {0, 1, false}},
@@ -139,9 +147,9 @@ const std::map<std::string, copyt> &copy_functions()
     {"__strncat_chk", {0, 1, false}},
     {"__strlcpy_chk", {0, 1, false}},
     {"__strlcat_chk", {0, 1, false}},
-    {"__memcpy_chk", {0, 1, false}},
-    {"__memmove_chk", {0, 1, false}},
-    {"__mempcpy_chk", {0, 1, false}},
+    {"__memcpy_chk", {0, 1, false, true}},
+    {"__memmove_chk", {0, 1, false, true}},
+    {"__mempcpy_chk", {0, 1, false, true}},
     {"sprintf", {0, 1, true}},
     {"snprintf", {0, 2, true}},
     {"vsprintf", {0, 1, true}},
@@ -493,6 +501,15 @@ private:
   std::map<std::string, std::pair<mp_integer, std::string>> defaults;
   /// the trip counts computed, by site
   std::set<std::size_t> computed;
+  /// functions that call pthread_getspecific, and the direct callers
+  std::set<irep_idt> per_thread;
+  std::map<irep_idt, std::set<irep_idt>> callers;
+
+  /// \return true if \p member is a pointer to characters
+  bool char_pointer_member(const member_keyt &member) const;
+  /// \return why the site has one live instance (per program or thread),
+  ///   or empty
+  std::string singleton(const perf_allocation_sitet &site) const;
 
   void scan();
   void scan_call(const irep_idt &function, const goto_programt::instructiont &);
@@ -581,12 +598,15 @@ void layout_detectort::scan_call(
       {
         const auto literal =
           perf_string_literal(arguments[copy->second.source]);
-        const std::string kind = !literal.has_value()  ? std::string{"string"}
-                                 : copy->second.format ? format_kind(*literal)
+        const std::string kind = !literal.has_value() && copy->second.bytes
+                                   ? std::string{"bytes"}
+                                 : !literal.has_value() ? std::string{"string"}
+                                 : copy->second.format  ? format_kind(*literal)
                                                        : std::string{"literal"};
         note_write(
           *member,
           kind == "string"      ? &member_writest::string_copies
+          : kind == "bytes"     ? &member_writest::byte_copies
           : kind == "formatted" ? &member_writest::formatted
                                 : &member_writest::literals,
           name,
@@ -635,6 +655,12 @@ void layout_detectort::scan()
 {
   for(const auto &entry : facts.layouts())
     tags_by_name.emplace(entry.second.name, entry.first);
+  // the defaults of maxima, by perf_pmaxt::key: a global's initial value,
+  // else the largest constant assigned to the global or member; not
+  // sentinels such as INT_MAX
+  const auto plausible = [](const std::optional<mp_integer> &v)
+  { return v.has_value() && *v > 0 && *v < 0x7fffffff; };
+  std::set<std::string> initialised;
   for(const auto &entry : goto_model.symbol_table.symbols)
   {
     const symbolt &s = entry.second;
@@ -646,11 +672,11 @@ void layout_detectort::scan()
       continue;
     }
     const auto v = numeric_cast<mp_integer>(s.value);
-    if(v.has_value() && *v > 0)
+    if(plausible(v))
     {
-      auto &d = defaults[id2string(s.base_name)];
-      if(*v > d.first)
-        d = {*v, "the initial value of " + id2string(s.base_name)};
+      const std::string key = "global:" + perf_aspace_display_name(s.name);
+      defaults[key] = {*v, "the initial value of " + id2string(s.base_name)};
+      initialised.insert(key);
     }
   }
   for(const auto &f : goto_model.goto_functions.function_map)
@@ -664,6 +690,10 @@ void layout_detectort::scan()
       if(t.is_function_call())
       {
         scan_call(f.first, t);
+        const std::string callee =
+          perf_aspace_display_name(perf_callee_name(t.call_function()));
+        if(callee == "pthread_getspecific" || callee == "tss_get")
+          per_thread.insert(f.first);
         continue;
       }
       if(!t.is_assign())
@@ -683,19 +713,30 @@ void layout_detectort::scan()
       if(rhs.id() != ID_constant)
         continue;
       std::string name;
-      if(lhs.id() == ID_member)
-        name = id2string(to_member_expr(lhs).get_component_name());
+      if(
+        lhs.id() == ID_member &&
+        to_member_expr(lhs).compound().type().id() == ID_struct_tag)
+      {
+        const irep_idt &tag =
+          to_struct_tag_type(to_member_expr(lhs).compound().type())
+            .get_identifier();
+        if(const perf_type_layoutt *l = facts.layout(tag))
+        {
+          name =
+            l->name + "." + id2string(to_member_expr(lhs).get_component_name());
+        }
+      }
       else if(lhs.id() == ID_symbol)
       {
         const symbolt *s =
           goto_model.symbol_table.lookup(to_symbol_expr(lhs).get_identifier());
         if(s != nullptr && s->is_static_lifetime)
-          name = id2string(s->base_name);
+          name = "global:" + perf_aspace_display_name(s->name);
       }
-      if(name.empty())
+      if(name.empty() || initialised.count(name) != 0)
         continue;
       const auto v = numeric_cast<mp_integer>(to_constant_expr(rhs));
-      if(v.has_value() && *v > 0)
+      if(plausible(v))
       {
         auto &d = defaults[name];
         if(*v > d.first)
@@ -708,6 +749,75 @@ void layout_detectort::scan()
       }
     }
   }
+  // the callers of each function, for the per-thread singletons
+  for(const auto &f : goto_model.goto_functions.function_map)
+  {
+    if(!f.second.body_available())
+      continue;
+    for(const auto &t : f.second.body.instructions)
+    {
+      if(t.is_function_call() && t.call_function().id() == ID_symbol)
+      {
+        callers[to_symbol_expr(t.call_function()).get_identifier()].insert(
+          f.first);
+      }
+    }
+  }
+}
+
+bool layout_detectort::char_pointer_member(const member_keyt &member) const
+{
+  const symbolt *s = goto_model.symbol_table.lookup(member.first);
+  if(s == nullptr || s->type.id() != ID_struct)
+    return false;
+  const struct_typet &st = to_struct_type(s->type);
+  if(!st.has_component(member.second))
+    return false;
+  const typet &t = st.get_component(member.second).type();
+  if(t.id() != ID_pointer)
+    return false;
+  const typet &b = to_pointer_type(t).base_type();
+  return (b.id() == ID_signedbv || b.id() == ID_unsignedbv) &&
+         to_bitvector_type(b).get_width() == 8;
+}
+
+std::string layout_detectort::singleton(const perf_allocation_sitet &s) const
+{
+  // a per-thread object found through pthread_getspecific in the
+  // allocating function or a direct caller
+  if(per_thread.count(s.function) != 0)
+    return "one per thread (pthread_getspecific in " +
+           perf_aspace_display_name(s.function) + ")";
+  const auto c = callers.find(s.function);
+  if(
+    c != callers.end() && (s.lifetime == perf_lifetimet::RETURNED ||
+                           s.lifetime == perf_lifetimet::UNKNOWN))
+  {
+    for(const auto &caller : c->second)
+    {
+      if(per_thread.count(caller) != 0)
+        return "one per thread (pthread_getspecific in " +
+               perf_aspace_display_name(caller) + ")";
+    }
+  }
+  // a pointer kept only in globals, not inserted anywhere: one live
+  // object at a time
+  if(s.per_element || s.stores.empty())
+    return {};
+  std::string global;
+  for(const auto &store : s.stores)
+  {
+    if(store.kind == perf_memory_fatet::kindt::INSERT)
+      return {};
+    if(store.kind != perf_memory_fatet::kindt::STORE)
+      continue;
+    if(store.key.rfind("global:", 0) != 0)
+      return {};
+    global = store.key.substr(7);
+  }
+  if(global.empty() || s.lifetime != perf_lifetimet::GLOBAL)
+    return {};
+  return "stored into the global " + global + " (one live at a time)";
 }
 
 const perf_allocation_sitet &layout_detectort::site(std::size_t id)
@@ -800,7 +910,7 @@ layout_detectort::choose_pmax(const perf_allocation_sitet &s)
     // the value of the maximum
     std::string where;
     const auto d = descriptor_limit(p.source) ? std::optional<mp_integer>{}
-                                              : default_of(c.leaf, where);
+                                              : default_of(p.key, where);
     c.known = d.has_value();
     if(d.has_value())
     {
@@ -832,7 +942,7 @@ layout_detectort::choose_pmax(const perf_allocation_sitet &s)
           if(q.in != "size")
             continue;
           std::string w;
-          if(const auto v = default_of(leaf_name(q.via), w))
+          if(const auto v = default_of(q.key, w))
           {
             c.slot_bytes = perf_allocated_bytes(s.family, *v);
             break;
@@ -955,7 +1065,15 @@ instancest layout_detectort::instances(
     r.grows = true;
     r.text += "; an element of a container filled there";
   }
-  if(s.lifetime == perf_lifetimet::TRANSIENT)
+  const std::string one = singleton(s);
+  if(!one.empty() && !s.array)
+  {
+    r.count = one.rfind("one per thread", 0) == 0 ? 10 : 1;
+    r.grows = false;
+    r.few = true;
+    r.text += "; " + one;
+  }
+  else if(s.lifetime == perf_lifetimet::TRANSIENT)
   {
     r.count = std::max(1.0, r.count / 100);
     r.grows = false;
@@ -1634,7 +1752,7 @@ void layout_detectort::reserve_findings(std::vector<perf_findingt> &findings)
         if(p.in != "size" || p.source != "configured-max")
           continue;
         std::string w;
-        const auto v = default_of(leaf_name(p.via), w);
+        const auto v = default_of(p.key, w);
         if(v.has_value() && *v >= perf_layout_reserve_bytes)
         {
           request = *v;
@@ -1657,6 +1775,8 @@ void layout_detectort::reserve_findings(std::vector<perf_findingt> &findings)
       if(tag == tags_by_name.end())
         continue;
       const member_keyt key{tag->second, store.key.substr(dot + 1)};
+      if(!char_pointer_member(key))
+        continue;
       const auto w = writes.find(key);
       if(
         w == writes.end() ||

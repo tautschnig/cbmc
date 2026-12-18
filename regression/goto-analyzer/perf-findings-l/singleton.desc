@@ -1,0 +1,18 @@
+CORE
+singleton.c
+--perf-findings --perf-l-only --perf-show-small
+^EXIT=0$
+^SIGNAL=0$
+^small findings \(not reported by default\):$
+^singleton.c:32: L \[proven\] in globals_alloc: struct thread_globals: 48 -> 32 bytes
+^  size reason: few instances: .*; one per thread \(pthread_getspecific in get_globals\)$
+^singleton.c:52: L \[proven\] in read_states: struct state: 48 -> 32 bytes
+^  size reason: few instances: per iteration of a loop whose trip count grows with the input .*; stored into the global current \(one live at a time\)$
+--
+^large-saving candidates:
+^warning
+--
+Singletons: an object allocated per input line but kept only in a global
+pointer, which the next one replaces (one live at a time), and an object
+per thread created when pthread_getspecific finds none (CUPS's
+_cups_globals_s shape): both small despite the loops that reach them.

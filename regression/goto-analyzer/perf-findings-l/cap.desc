@@ -19,7 +19,7 @@ cap.c
 ^  note: the buffers only get string literals: probably fixed texts \(ranked down\)$
 ^small findings \(not reported by default\):$
 ^cap.c:103: L \[proven\] in main: struct identity: 256 of 260 bytes
-^  size reason: few instances: one-off \(only set-up paths reach it\)$
+^  size reason: few instances: one-off \(only set-up paths reach it\); stored into the global identity \(one live at a time\)$
 --
 ^cap.c:\d+: L .*name\.value
 ^cap.c:7\d: L .*struct name

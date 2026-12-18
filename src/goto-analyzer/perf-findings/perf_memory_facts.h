@@ -418,6 +418,10 @@ struct perf_pmaxt
   std::string in;
   /// The variable or call, as text.
   std::string via;
+  /// For `configured-max` and `configured`: the variable whose value is the
+  /// maximum, as `global:name` or `tag.member` (not written to the facts'
+  /// JSON lines).
+  std::string key;
 };
 
 /// The lifetime class of an allocated object.

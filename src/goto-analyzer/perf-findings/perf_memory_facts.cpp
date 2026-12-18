@@ -4268,6 +4268,7 @@ std::vector<perf_pmaxt> perf_memory_analysist::variable_pmax(
   {
     perf_pmaxt p;
     p.via = name;
+    p.key = key;
     const auto dot = key.find('.');
     const std::string tag =
       key.rfind("global:", 0) == 0 || dot == std::string::npos

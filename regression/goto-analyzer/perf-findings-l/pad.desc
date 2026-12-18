@@ -27,7 +27,7 @@ pad.c
 ^pad.c:135: L \[proven\] in read_records: struct scratch: 32 -> 24 bytes
 ^  size reason: few instances: .*freed in the allocating function \(few live at once\)$
 ^pad.c:175: L \[proven\] in main: struct settings: 32 -> 24 bytes
-^  size reason: few instances: one-off \(only set-up paths reach it\)$
+^  size reason: few instances: one-off \(only set-up paths reach it\); stored into the global settings \(one live at a time\)$
 ^pad.c:126: dropped L candidate in read_records: struct bound: 32 -> 24 bytes$
 ^  reason: the allocator's size class absorbs the saving: pad.c:126 \(palloc: 40 bytes either way\)$
 ^pad.c:129: dropped L candidate in read_records: struct span: 40 -> 32 bytes$
