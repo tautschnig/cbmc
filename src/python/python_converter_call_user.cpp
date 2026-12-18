@@ -2006,6 +2006,15 @@ exprt python_convertert::convert_user_call(
     // nondet+constraints case too.
     auto fold_it = c_intrinsic_fold_map.find(sym->name);
     auto domain_it = c_intrinsic_domain_map.find(sym->name);
+    // a math function of two arguments (`log(x, base)`, `fmod(x, y)`, ...)
+    // as `math.f(x, y)` is
+    if(fold_it != c_intrinsic_fold_map.end() && arguments.size() == 2)
+    {
+      if(
+        auto r = math_two_arguments(
+          fold_it->second, arguments[0], arguments[1], get_location(expr)))
+        return *r;
+    }
     if(fold_it != c_intrinsic_fold_map.end() && arguments.size() == 1)
     {
       auto cv = try_eval_double(arguments[0]);
@@ -2033,7 +2042,8 @@ exprt python_convertert::convert_user_call(
             in_domain = x > -1 && x < 1;
           else if(dom == "ge_1")
             in_domain = x >= 1;
-          if(!in_domain)
+          // (a nan argument is never outside the domain: math_1)
+          if(!in_domain && !std::isnan(x))
           {
             emit_value_error(false_exprt{});
             return side_effect_expr_nondett{double_type(), get_location(expr)};
@@ -2125,7 +2135,12 @@ exprt python_convertert::convert_user_call(
           r = x * M_PI / 180.0;
         else
           computed = false;
-        if(computed && std::isfinite(r))
+        // math_1: a finite result, a nan of a nan argument, a non-nan
+        // result of an infinite argument raise nothing; the others go to
+        // the policy below (emit_math_intrinsic_nondet)
+        if(
+          computed && (std::isfinite(r) || std::isnan(x) ||
+                       (std::isinf(x) && !std::isnan(r))))
           return double_to_floatbv(r);
       }
     }
@@ -2203,7 +2218,7 @@ exprt python_convertert::convert_user_call(
                           ? range_it->second
                           : std::string{};
       return emit_math_intrinsic_nondet(
-        dom, rng, arguments[0], get_location(expr));
+        dom, rng, arguments[0], get_location(expr), fold_it->second);
     }
 
     const pointer_typet c_char_ptr{char_type(), config.ansi_c.pointer_width};

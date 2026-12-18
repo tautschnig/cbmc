@@ -1,0 +1,12 @@
+CORE
+main.py
+
+^EXIT=10$
+^SIGNAL=0$
+^\[assertion\.\d+\] .* line 41 Python assertion: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+Twin of math-error-policy: copysign(1.0, -0.0) is -1.0 (the sign bit of
+the second argument, not its comparison with 0).

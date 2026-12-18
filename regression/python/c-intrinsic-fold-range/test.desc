@@ -6,3 +6,8 @@ main.py
 ^VERIFICATION SUCCESSFUL$
 --
 ^warning: ignoring
+--
+The arguments are guarded since the 2026-12-17 math error policy: for
+an unconstrained float, sin may raise ValueError (an infinity) or give
+nan, and exp may raise OverflowError or give 0.0 (underflow), as in
+CPython.

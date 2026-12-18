@@ -2381,7 +2381,9 @@ std::optional<exprt> python_convertert::try_method_call(
                 else if(func_name == "acosh")
                   in_domain = val >= 1;
               }
-              if(!in_domain)
+              // (a nan argument is never outside the domain: f(nan) is
+              // nan, math_1)
+              if(!in_domain && !std::isnan(val))
               {
                 emit_value_error(false_exprt{});
                 return side_effect_expr_nondett{
@@ -2390,16 +2392,13 @@ std::optional<exprt> python_convertert::try_method_call(
               // In-domain constant — fall through to the constant
               // folding block below.
             }
-            else if(domain_opt.has_value())
-            {
-              // Non-constant argument: emit a guarded ValueError
-              // and fall through to the nondet-with-constraints
-              // path below.
-              emit_value_error(domain_opt.value());
-            }
+            // (a non-constant argument: the domain is checked with the
+            // other errors by emit_math_intrinsic_nondet and math_sqrt)
           }
 
-          // Constant evaluation (handle typecast from int→float)
+          // Constant evaluation (handle typecast from int→float), of a
+          // call with one argument (`log(x, base)` is not `log(x)`)
+          if(as_array(args).size() == 1)
           {
             auto eval_result = try_eval_double(math_arg);
             if(eval_result.has_value())
@@ -2486,7 +2485,13 @@ std::optional<exprt> python_convertert::try_method_call(
               }
               else
                 computed = false;
-              if(computed)
+              // math_1: a finite result, a nan from a nan argument, a
+              // non-nan result of an infinite argument raise nothing;
+              // another (an overflow, a nan of a non-nan argument) is the
+              // policy's (emit_math_intrinsic_nondet)
+              if(
+                computed && (std::isfinite(res) || std::isnan(val) ||
+                             (std::isinf(val) && !std::isnan(res))))
                 return double_to_floatbv(res);
             }
           }
@@ -2499,65 +2504,13 @@ std::optional<exprt> python_convertert::try_method_call(
           // in the decorator's fold map (the bare-name log
           // routes through its own single-arg fold): keep its
           // inline handling below.
-          if(as_array(args).size() >= 2)
+          if(as_array(args).size() == 2)
           {
             exprt arg2 = convert_expression(*std::next(as_array(args).begin()));
-            if(arg2.type().id() != ID_floatbv)
-              arg2 = safe_typecast(arg2, double_type());
-            auto ev1 = try_eval_double(math_arg);
-            auto ev2 = try_eval_double(arg2);
-            if(ev1.has_value() && ev2.has_value())
-            {
-              double v1 = ev1.value(), v2 = ev2.value();
-              if(func_name == "log" && v2 > 0 && v1 > 0)
-                return double_to_floatbv(std::log(v1) / std::log(v2));
-              irep_idt math_id{"python::" + func_name};
-              auto fi = c_intrinsic_fold_map.find(math_id);
-              if(fi != c_intrinsic_fold_map.end())
-              {
-                const std::string &op = fi->second;
-                double r = 0;
-                bool ok = true;
-                if(op == "pow")
-                  r = std::pow(v1, v2);
-                else if(op == "atan2")
-                  r = std::atan2(v1, v2);
-                else if(op == "fmod")
-                  r = std::fmod(v1, v2);
-                else if(op == "hypot")
-                  r = std::hypot(v1, v2);
-                else if(op == "copysign")
-                  r = std::copysign(v1, v2);
-                else if(op == "remainder")
-                  r = std::remainder(v1, v2);
-                else if(op == "ldexp")
-                  r = std::ldexp(v1, static_cast<int>(v2));
-                else if(op == "nextafter")
-                  r = std::nextafter(v1, v2);
-                else
-                  ok = false;
-                if(ok && std::isfinite(r))
-                  return double_to_floatbv(r);
-              }
-            }
-            // PLR §math: fmod / remainder / copysign symbolic
-            // fallback — emit the closed-form expression so
-            // properties like `|fmod(x, y)| < |y|` propagate.
-            if(func_name == "fmod")
-              return floatbv_mod_exprt{math_arg, arg2};
-            if(func_name == "copysign")
-            {
-              // copysign(x, y) = |x| if y >= 0, else -|x|.
-              exprt abs_x = if_exprt{
-                binary_relation_exprt{
-                  math_arg, ID_lt, safe_zero(double_type())},
-                unary_minus_exprt{math_arg},
-                math_arg};
-              return if_exprt{
-                binary_relation_exprt{arg2, ID_lt, safe_zero(double_type())},
-                unary_minus_exprt{abs_x},
-                abs_x};
-            }
+            if(
+              auto r = math_two_arguments(
+                func_name, math_arg, arg2, get_location(expr)))
+              return *r;
           }
           // Nondet with constraints. Look up domain= / range=
           // from the decorator map (populated by the library's
@@ -2575,8 +2528,13 @@ std::optional<exprt> python_convertert::try_method_call(
               ri != c_intrinsic_range_map.end() ? ri->second : std::string{};
             if(func_name == "sqrt")
               return math_sqrt(math_arg, get_location(expr));
+            const bool one_arg = as_array(args).size() == 1;
             return emit_math_intrinsic_nondet(
-              dom, rng, math_arg, get_location(expr));
+              dom,
+              rng,
+              math_arg,
+              get_location(expr),
+              one_arg ? func_name : std::string{});
           }
         }
         // PLR §8.5: collections module — defaultdict / Counter

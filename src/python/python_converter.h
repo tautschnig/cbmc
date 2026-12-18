@@ -3146,10 +3146,31 @@ private:
   /// return symbol constrained by the named range predicate.
   /// Shared by the decorator-driven path and the attribute-
   /// style ``math.X(...)`` handler. Returns the nondet symbol.
+  /// The value of the math function \p fn of the symbolic float \p arg,
+  /// by CPython's math_1 policy (mathmodule.c): a nan argument gives nan
+  /// and no error; a nan result of another argument (outside the domain
+  /// \p domain_kind, an infinite argument of sin, cos, tan) is ValueError;
+  /// an infinite result of a finite argument is OverflowError (exp,
+  /// exp2, expm1, cosh, sinh). The result is some float, in the range of
+  /// \p fn (or \p range_kind) for a finite argument and known for an
+  /// infinite one.
   exprt emit_math_intrinsic_nondet(
     const std::string &domain_kind,
     const std::string &range_kind,
     const exprt &arg,
+    const source_locationt &loc,
+    const std::string &fn = std::string{});
+
+  /// The value of the math function \p fn of two floats \p x and \p y
+  /// (log with a base, pow, fmod, remainder, atan2, hypot, copysign,
+  /// ldexp, nextafter) with CPython's errors (mathmodule.c math_2,
+  /// math_pow_impl, math_fmod_impl, math_log_impl, math_ldexp_impl):
+  /// folded for constants, else some float with the function's known
+  /// facts. Empty for another function.
+  std::optional<exprt> math_two_arguments(
+    const std::string &fn,
+    const exprt &x,
+    const exprt &y,
     const source_locationt &loc);
 
   /// Return the CBMC type used for Python int.

@@ -58,6 +58,7 @@
 #include <cstring>
 #include <functional>
 #include <iomanip>
+#include <set>
 #include <sstream>
 #include <variant>
 
@@ -1033,83 +1034,432 @@ exprt python_convertert::emit_math_intrinsic_nondet(
   const std::string &domain_kind,
   const std::string &range_kind,
   const exprt &arg,
-  const source_locationt &loc)
+  const source_locationt &loc,
+  const std::string &fn)
 {
-  ieee_floatt zf{
-    ieee_float_spect::double_precision(),
-    ieee_floatt::rounding_modet::ROUND_TO_EVEN};
-  zf.from_double(0.0);
-  ieee_floatt onef = zf;
-  onef.from_double(1.0);
-  ieee_floatt neg_onef = zf;
-  neg_onef.from_double(-1.0);
-
-  // Domain check: emit guarded ValueError so any caller's
-  // try/except ValueError correctly intercepts.
-  if(!domain_kind.empty())
+  const ieee_float_spect spec = ieee_float_spect::double_precision();
+  auto fconst = [&](double d)
   {
-    exprt farg = arg;
-    if(farg.type().id() != ID_floatbv)
-      farg = safe_typecast(farg, double_type());
-    exprt in_domain;
-    if(domain_kind == "nonneg")
-      in_domain = binary_relation_exprt{farg, ID_ge, zf.to_expr()};
-    else if(domain_kind == "positive")
-      in_domain = binary_relation_exprt{farg, ID_gt, zf.to_expr()};
-    else if(domain_kind == "gt_neg_one")
-      in_domain = binary_relation_exprt{farg, ID_gt, neg_onef.to_expr()};
-    else if(domain_kind == "abs_le_1")
-      in_domain = and_exprt{
-        binary_relation_exprt{farg, ID_ge, neg_onef.to_expr()},
-        binary_relation_exprt{farg, ID_le, onef.to_expr()}};
-    else if(domain_kind == "abs_lt_1")
-      in_domain = and_exprt{
-        binary_relation_exprt{farg, ID_gt, neg_onef.to_expr()},
-        binary_relation_exprt{farg, ID_lt, onef.to_expr()}};
-    else if(domain_kind == "ge_1")
-      in_domain = binary_relation_exprt{farg, ID_ge, onef.to_expr()};
-    else
-      in_domain = true_exprt{};
-    emit_value_error(in_domain);
-  }
+    ieee_floatt f{spec, ieee_floatt::rounding_modet::ROUND_TO_EVEN};
+    f.from_double(d);
+    return f.to_expr();
+  };
+  const exprt pinf = ieee_floatt::plus_infinity(spec).to_expr();
+  const exprt ninf = ieee_floatt::minus_infinity(spec).to_expr();
+  exprt farg = arg;
+  if(farg.type().id() != ID_floatbv)
+    farg = safe_typecast(farg, double_type());
+  farg = evaluate_once(farg);
+  const exprt x_nan = isnan_exprt{farg};
+  const exprt x_inf = isinf_exprt{farg};
+  const exprt x_finite = and_exprt{not_exprt{x_nan}, not_exprt{x_inf}};
+  const exprt x_pos = binary_relation_exprt{farg, ID_gt, fconst(0.0)};
+  auto ge = [&](double d)
+  { return binary_relation_exprt{farg, ID_ge, fconst(d)}; };
+  auto gt = [&](double d)
+  { return binary_relation_exprt{farg, ID_gt, fconst(d)}; };
+  auto le = [&](double d)
+  { return binary_relation_exprt{farg, ID_le, fconst(d)}; };
+  auto lt = [&](double d)
+  { return binary_relation_exprt{farg, ID_lt, fconst(d)}; };
 
-  // Fresh nondet return.
-  side_effect_expr_nondett nondet_ret{double_type(), loc};
+  // the domain (ValueError outside it; a nan argument is never outside)
+  exprt in_domain = true_exprt{};
+  if(domain_kind == "nonneg")
+    in_domain = ge(0.0);
+  else if(domain_kind == "positive")
+    in_domain = gt(0.0);
+  else if(domain_kind == "gt_neg_one")
+    in_domain = gt(-1.0);
+  else if(domain_kind == "abs_le_1")
+    in_domain = and_exprt{ge(-1.0), le(1.0)};
+  else if(domain_kind == "abs_lt_1")
+    in_domain = and_exprt{gt(-1.0), lt(1.0)};
+  else if(domain_kind == "ge_1")
+    in_domain = ge(1.0);
+  // sin, cos and tan of an infinity are nan: a domain error
+  if(fn == "sin" || fn == "cos" || fn == "tan")
+    in_domain = and_exprt{in_domain, not_exprt{x_inf}};
+  if(!in_domain.is_true())
+    emit_conditional_exception(
+      and_exprt{not_exprt{x_nan}, not_exprt{in_domain}}, "ValueError");
+
+  // an infinite result of a finite argument: OverflowError; the boundary
+  // is known to within the given band (a call in it may raise)
+  auto overflow = [&](const exprt &certain, const exprt &possible)
+  {
+    emit_conditional_exception(and_exprt{x_finite, certain}, "OverflowError");
+    emit_conditional_exception(
+      and_exprt{
+        x_finite,
+        possible,
+        evaluate_once(side_effect_expr_nondett{bool_typet{}, loc})},
+      "OverflowError");
+  };
+  if(fn == "exp" || fn == "expm1")
+    overflow(gt(709.79), and_exprt{gt(709.78), le(709.79)});
+  else if(fn == "exp2")
+    overflow(ge(1024.0), and_exprt{gt(1023.999), lt(1024.0)});
+  else if(fn == "cosh" || fn == "sinh")
+    overflow(
+      or_exprt{gt(710.48), lt(-710.48)},
+      or_exprt{
+        and_exprt{gt(710.47), le(710.48)},
+        and_exprt{lt(-710.47), ge(-710.48)}});
+
+  // the result
   static unsigned math_nondet_ctr = 0;
-  std::string tmp_name = "__math_nondet_" + std::to_string(math_nondet_ctr++);
-  std::string tmp_qname = qualify_name(tmp_name);
-  irep_idt tmp_id{tmp_qname};
+  const std::string tmp_name =
+    "__math_nondet_" + std::to_string(math_nondet_ctr++);
+  const irep_idt tmp_id{qualify_name(tmp_name)};
   if(symbol_table.lookup(tmp_id) == nullptr)
   {
     symbolt tmp_sym{tmp_id, double_type(), "python"};
     tmp_sym.base_name = tmp_name;
     tmp_sym.is_lvalue = true;
     tmp_sym.is_state_var = true;
+    tmp_sym.is_static_lifetime = current_function.empty();
     symbol_table.add(tmp_sym);
   }
-  symbol_exprt tmp_var = symbol_table.lookup_ref(tmp_id).symbol_expr();
-  pending_checks.push_back(code_frontend_assignt{tmp_var, nondet_ret});
+  const symbol_exprt r = symbol_table.lookup_ref(tmp_id).symbol_expr();
+  pending_checks.push_back(
+    code_frontend_assignt{r, side_effect_expr_nondett{double_type(), loc}});
+  auto assume_when = [&](const exprt &cond, const exprt &fact)
+  { pending_checks.push_back(code_assumet{or_exprt{not_exprt{cond}, fact}}); };
+  auto r_in = [&](double lo, double hi)
+  {
+    return and_exprt{
+      binary_relation_exprt{r, ID_ge, fconst(lo)},
+      binary_relation_exprt{r, ID_le, fconst(hi)}};
+  };
+  // a nan argument: a nan result (of a function of one argument:
+  // pow(nan, 0) is 1)
+  if(!fn.empty())
+    assume_when(x_nan, isnan_exprt{r});
+  // a finite argument: the function's range (a finite or infinite float)
+  std::optional<exprt> finite_range;
+  if(fn == "sin" || fn == "cos" || fn == "tanh")
+    finite_range = r_in(-1.0, 1.0);
+  else if(fn == "exp" || fn == "exp2")
+    finite_range = binary_relation_exprt{r, ID_ge, fconst(0.0)};
+  else if(fn == "expm1")
+    finite_range = binary_relation_exprt{r, ID_ge, fconst(-1.0)};
+  else if(fn == "cosh")
+    finite_range = binary_relation_exprt{r, ID_ge, fconst(1.0)};
+  else if(fn == "atan")
+    finite_range = r_in(-1.5707963267948966, 1.5707963267948966);
+  else if(fn.empty() && range_kind == "bound_pm_1")
+    finite_range = r_in(-1.0, 1.0);
+  else if(fn.empty() && range_kind == "nonneg")
+    finite_range = binary_relation_exprt{r, ID_ge, fconst(0.0)};
+  if(finite_range.has_value())
+    assume_when(x_finite, *finite_range);
+  // math_1 raises for a nan or infinite result of a finite argument: a
+  // result of a finite argument that is used is finite
+  if(!fn.empty())
+    assume_when(
+      x_finite,
+      and_exprt{not_exprt{isnan_exprt{r}}, not_exprt{isinf_exprt{r}}});
+  // the sign of the result of a finite argument: f(x) has the sign of x
+  // (of x - 1 for log, log2, log10 and acosh), as f is increasing and
+  // f(0) = 0 (f(1) = 0) and no rounding takes a result of a non-zero
+  // argument to zero
+  const exprt rz = fconst(0.0);
+  auto same_sign = [&](const exprt &a, const exprt &zero)
+  {
+    return and_exprt{
+      or_exprt{
+        not_exprt{binary_relation_exprt{a, ID_gt, zero}},
+        binary_relation_exprt{r, ID_gt, rz}},
+      or_exprt{
+        not_exprt{binary_relation_exprt{a, ID_lt, zero}},
+        binary_relation_exprt{r, ID_lt, rz}},
+      or_exprt{
+        not_exprt{ieee_float_equal_exprt{a, zero}},
+        ieee_float_equal_exprt{r, rz}}};
+  };
+  if(
+    fn == "sinh" || fn == "tanh" || fn == "atan" || fn == "asinh" ||
+    fn == "cbrt" || fn == "expm1" || fn == "asin" || fn == "atanh" ||
+    fn == "log1p")
+    assume_when(x_finite, same_sign(farg, rz));
+  else if(fn == "log" || fn == "log2" || fn == "log10" || fn == "acosh")
+    assume_when(x_finite, same_sign(farg, fconst(1.0)));
+  else if(fn == "exp" || fn == "exp2")
+  {
+    // (exp of a tiny argument rounds to 1; exp(-745.0) and
+    // exp2(-1074.0) are the smallest subnormal, below them the result
+    // may round to 0)
+    assume_when(
+      and_exprt{x_finite, ge(0.0)},
+      binary_relation_exprt{r, ID_ge, fconst(1.0)});
+    assume_when(
+      and_exprt{x_finite, le(0.0)},
+      binary_relation_exprt{r, ID_le, fconst(1.0)});
+    assume_when(
+      and_exprt{x_finite, ge(fn == "exp" ? -745.0 : -1074.0)},
+      binary_relation_exprt{r, ID_gt, fconst(0.0)});
+  }
+  else if(fn == "expm1")
+  {
+    // (expm1(-36.0) is above -1; below about -37.5 it rounds to -1)
+    assume_when(
+      and_exprt{x_finite, ge(-36.0)},
+      binary_relation_exprt{r, ID_gt, fconst(-1.0)});
+  }
+  // an infinite argument: the limit
+  std::optional<exprt> at_inf;
+  if(fn == "exp" || fn == "exp2")
+    at_inf = if_exprt{x_pos, pinf, fconst(0.0)};
+  else if(fn == "expm1")
+    at_inf = if_exprt{x_pos, pinf, fconst(-1.0)};
+  else if(fn == "cosh")
+    at_inf = pinf;
+  else if(fn == "sinh" || fn == "asinh" || fn == "cbrt")
+    at_inf = if_exprt{x_pos, pinf, ninf};
+  else if(fn == "tanh")
+    at_inf = if_exprt{x_pos, fconst(1.0), fconst(-1.0)};
+  else if(fn == "atan")
+    at_inf =
+      if_exprt{x_pos, fconst(1.5707963267948966), fconst(-1.5707963267948966)};
+  else if(
+    fn == "log" || fn == "log2" || fn == "log10" || fn == "log1p" ||
+    fn == "acosh")
+    at_inf = pinf; // (for +inf; -inf is outside the domain)
+  if(at_inf.has_value())
+    assume_when(x_inf, ieee_float_equal_exprt{r, *at_inf});
+  return std::move(r);
+}
 
-  // Range constraint.
-  if(range_kind == "bound_pm_1")
+/// The exception CPython raises for the math function \p op of \p x and
+/// \p y whose C result is \p r, or nullptr.
+static const char *
+math_two_argument_error(const std::string &op, double x, double y, double r)
+{
+  const bool finite = std::isfinite(x) && std::isfinite(y);
+  const bool any_nan = std::isnan(x) || std::isnan(y);
+  if(op == "pow")
   {
-    pending_checks.push_back(
-      code_assumet{binary_relation_exprt{tmp_var, ID_ge, neg_onef.to_expr()}});
-    pending_checks.push_back(
-      code_assumet{binary_relation_exprt{tmp_var, ID_le, onef.to_expr()}});
+    // (a non-finite argument is a special case without an error)
+    if(!finite)
+      return nullptr;
+    if(std::isnan(r))
+      return "ValueError";
+    if(std::isinf(r))
+      return x == 0 ? "ValueError" : "OverflowError";
+    return nullptr;
   }
-  else if(range_kind == "nonneg")
+  if(op == "fmod")
+    return std::isnan(r) && !any_nan ? "ValueError" : nullptr;
+  if(op == "remainder" || op == "atan2" || op == "copysign")
   {
-    pending_checks.push_back(
-      code_assumet{binary_relation_exprt{tmp_var, ID_ge, zf.to_expr()}});
+    // math_2
+    if(std::isnan(r))
+      return any_nan ? nullptr : "ValueError";
+    return std::isinf(r) && finite ? "OverflowError" : nullptr;
   }
-  else if(range_kind == "positive")
+  if(op == "ldexp")
+    return std::isinf(r) && std::isfinite(x) ? "OverflowError" : nullptr;
+  if(op == "log")
   {
-    pending_checks.push_back(
-      code_assumet{binary_relation_exprt{tmp_var, ID_gt, zf.to_expr()}});
+    // log(x) / log(base), each by math_1 (a non-positive argument is a
+    // domain error), and ZeroDivisionError for a base of 1
+    if(!std::isnan(x) && x <= 0)
+      return "ValueError";
+    if(!std::isnan(y) && y <= 0)
+      return "ValueError";
+    return y == 1 ? "ZeroDivisionError" : nullptr;
+  }
+  return nullptr; // hypot, nextafter
+}
+
+std::optional<exprt> python_convertert::math_two_arguments(
+  const std::string &fn,
+  const exprt &x_in,
+  const exprt &y_in,
+  const source_locationt &loc)
+{
+  static const std::set<std::string> known{
+    "log",
+    "pow",
+    "fmod",
+    "remainder",
+    "atan2",
+    "hypot",
+    "copysign",
+    "ldexp",
+    "nextafter"};
+  if(known.count(fn) == 0)
+    return {};
+  auto as_double = [&](exprt e)
+  {
+    if(e.type().id() != ID_floatbv)
+      e = safe_typecast(e, double_type());
+    return e;
+  };
+  const exprt x = evaluate_once(as_double(x_in));
+  const exprt y = evaluate_once(as_double(y_in));
+
+  // constant arguments: the C function and CPython's error
+  const auto cx = try_eval_double(x), cy = try_eval_double(y);
+  if(cx.has_value() && cy.has_value())
+  {
+    const double v1 = *cx, v2 = *cy;
+    double r = 0;
+    if(fn == "log")
+      r = std::log(v1) / std::log(v2);
+    else if(fn == "pow")
+      r = std::pow(v1, v2);
+    else if(fn == "fmod")
+      r = std::fmod(v1, v2);
+    else if(fn == "remainder")
+      r = std::remainder(v1, v2);
+    else if(fn == "atan2")
+      r = std::atan2(v1, v2);
+    else if(fn == "hypot")
+      r = std::hypot(v1, v2);
+    else if(fn == "copysign")
+      r = std::copysign(v1, v2);
+    else if(fn == "ldexp")
+      r = std::ldexp(v1, static_cast<int>(v2));
+    else
+      r = std::nextafter(v1, v2);
+    if(const char *e = math_two_argument_error(fn, v1, v2, r))
+    {
+      emit_conditional_exception(true_exprt{}, e);
+      return side_effect_expr_nondett{double_type(), loc};
+    }
+    return double_to_floatbv(r);
   }
 
-  return std::move(tmp_var);
+  const ieee_float_spect spec = ieee_float_spect::double_precision();
+  auto fconst = [&](double d)
+  {
+    ieee_floatt f{spec, ieee_floatt::rounding_modet::ROUND_TO_EVEN};
+    f.from_double(d);
+    return f.to_expr();
+  };
+  const exprt zero = fconst(0.0);
+  auto feq = [](const exprt &a, const exprt &b)
+  { return ieee_float_equal_exprt{a, b}; };
+  auto rel = [](const exprt &a, const irep_idt &op, const exprt &b)
+  { return binary_relation_exprt{a, op, b}; };
+  auto finite = [](const exprt &a)
+  { return and_exprt{not_exprt{isnan_exprt{a}}, not_exprt{isinf_exprt{a}}}; };
+  auto fabs_of = [&](const exprt &a)
+  { return if_exprt{sign_exprt{a}, unary_minus_exprt{a}, a}; };
+
+  if(fn == "copysign")
+    return if_exprt{sign_exprt{y}, unary_minus_exprt{fabs_of(x)}, fabs_of(x)};
+  if(fn == "log")
+  {
+    // log(x) / log(base) (math_log_impl): the logarithm of x is taken
+    // first; log(base) is 0 for a base of 1
+    const exprt num = emit_math_intrinsic_nondet("positive", "", x, loc, "log");
+    const exprt den = emit_math_intrinsic_nondet("positive", "", y, loc, "log");
+    emit_conditional_exception(feq(den, zero), "ZeroDivisionError");
+    return div_exprt{num, den};
+  }
+  if(fn == "ldexp" || fn == "nextafter")
+    return {};
+
+  static unsigned math2_ctr = 0;
+  const std::string nm = "__math2_nondet_" + std::to_string(math2_ctr++);
+  const irep_idt id{qualify_name(nm)};
+  symbolt ts{id, double_type(), "python"};
+  ts.base_name = nm;
+  ts.is_lvalue = true;
+  ts.is_state_var = true;
+  ts.is_static_lifetime = current_function.empty();
+  symbol_table.add(ts);
+  const symbol_exprt r = symbol_table.lookup_ref(id).symbol_expr();
+  pending_checks.push_back(
+    code_frontend_assignt{r, side_effect_expr_nondett{double_type(), loc}});
+  auto assume_when = [&](const exprt &cond, const exprt &fact)
+  { pending_checks.push_back(code_assumet{or_exprt{not_exprt{cond}, fact}}); };
+  const exprt any_nan = or_exprt{isnan_exprt{x}, isnan_exprt{y}};
+  const exprt both_finite = and_exprt{finite(x), finite(y)};
+
+  if(fn == "fmod" || fn == "remainder")
+  {
+    // nan for a nan argument; a domain error for an infinite x or a zero
+    // y; x for a finite x and an infinite y; else |r| < |y| (remainder:
+    // <= |y| / 2), r with the sign of x for fmod, r = x for fmod of an x
+    // smaller than y
+    assume_when(any_nan, isnan_exprt{r});
+    emit_conditional_exception(
+      and_exprt{not_exprt{any_nan}, or_exprt{isinf_exprt{x}, feq(y, zero)}},
+      "ValueError");
+    assume_when(and_exprt{finite(x), isinf_exprt{y}}, feq(r, x));
+    const exprt regular = and_exprt{both_finite, not_exprt{feq(y, zero)}};
+    if(fn == "fmod")
+    {
+      assume_when(regular, rel(fabs_of(r), ID_lt, fabs_of(y)));
+      assume_when(and_exprt{regular, rel(x, ID_ge, zero)}, rel(r, ID_ge, zero));
+      assume_when(and_exprt{regular, rel(x, ID_le, zero)}, rel(r, ID_le, zero));
+      assume_when(
+        and_exprt{regular, rel(fabs_of(x), ID_lt, fabs_of(y))}, feq(r, x));
+    }
+    else
+      assume_when(
+        regular, rel(fabs_of(r), ID_le, mult_exprt{fabs_of(y), fconst(0.5)}));
+    return std::move(r);
+  }
+  if(fn == "atan2")
+  {
+    assume_when(any_nan, isnan_exprt{r});
+    assume_when(
+      not_exprt{any_nan},
+      and_exprt{
+        rel(r, ID_ge, fconst(-3.141592653589793)),
+        rel(r, ID_le, fconst(3.141592653589793))});
+    return std::move(r);
+  }
+  if(fn == "hypot")
+  {
+    // an infinity wins over a nan; the result is at least either |x|
+    // or |y| (and may overflow to inf without an error)
+    const exprt any_inf = or_exprt{isinf_exprt{x}, isinf_exprt{y}};
+    assume_when(any_inf, isinf_exprt{r});
+    assume_when(and_exprt{not_exprt{any_inf}, any_nan}, isnan_exprt{r});
+    assume_when(
+      both_finite,
+      and_exprt{
+        not_exprt{isnan_exprt{r}},
+        rel(r, ID_ge, fabs_of(x)),
+        rel(r, ID_ge, fabs_of(y))});
+    return std::move(r);
+  }
+  // pow (math_pow_impl): x ** 0 and 1 ** y are 1 (also for a nan); for
+  // finite arguments a nan result is a domain error, an infinite one an
+  // overflow (a domain error for x = 0)
+  const exprt one = fconst(1.0);
+  assume_when(or_exprt{feq(y, zero), feq(x, one)}, feq(r, one));
+  assume_when(
+    and_exprt{both_finite, rel(x, ID_gt, zero)},
+    and_exprt{not_exprt{isnan_exprt{r}}, rel(r, ID_ge, zero)});
+  assume_when(
+    and_exprt{both_finite, feq(x, zero), rel(y, ID_gt, zero)}, feq(r, zero));
+  assume_when(
+    and_exprt{both_finite, feq(x, zero), rel(y, ID_lt, zero)}, isinf_exprt{r});
+  const exprt y_integral = feq(
+    floatbv_round_to_integral_exprt{
+      y,
+      from_integer(
+        ieee_floatt::rounding_modet::ROUND_TO_ZERO, signed_int_type())},
+    y);
+  assume_when(
+    and_exprt{both_finite, rel(x, ID_lt, zero), not_exprt{y_integral}},
+    isnan_exprt{r});
+  emit_conditional_exception(
+    and_exprt{
+      both_finite,
+      or_exprt{isnan_exprt{r}, and_exprt{isinf_exprt{r}, feq(x, zero)}}},
+    "ValueError");
+  emit_conditional_exception(
+    and_exprt{both_finite, isinf_exprt{r}, not_exprt{feq(x, zero)}},
+    "OverflowError");
+  return std::move(r);
 }
 
 /// make_nondet_string is defined in python_converter_helpers.h.

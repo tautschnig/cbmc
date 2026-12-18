@@ -1,0 +1,19 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+CPython's error policy for the math functions (mathmodule.c math_1,
+math_2, math_pow_impl, math_fmod_impl, math_log_impl): a nan argument
+gives nan without an error; a nan result of a non-nan argument is
+ValueError (sin of an infinity); an infinite result of a finite argument
+is OverflowError (exp, cosh, pow); log(x, base) divides by log(base),
+ZeroDivisionError for a base of 1. Symbolic arguments get the range,
+the limits at the infinities and the sign of the result; fmod is
+modelled by its facts (the solver's floatbv_mod is neither fmod nor
+IEEE remainder). Fails at 43e67a737c5 (line 20: exp(1000) did not raise;
+the negations of the other assertions verified there).
