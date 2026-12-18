@@ -2487,6 +2487,11 @@ void perf_memory_analysist::compute_init_only()
     }
   }
   configuration_only = init_only;
+  // a call counts as set-up if its caller is a configuration function
+  // (also in its loops, which walk the configuration), or if the caller
+  // runs once by the main rule (main outside its loops, or a function
+  // that only such calls reach) and the call is not in one of the
+  // caller's loops: a main loop's callees run per iteration
   const auto fixpoint = [&](std::set<irep_idt> &set, bool main_rule)
   {
     for(bool changed = true; changed;)
@@ -2499,10 +2504,11 @@ void perf_memory_analysist::compute_init_only()
         bool all = true;
         for(const auto &site : callers.at(f))
         {
-          if(set.count(site.caller) != 0)
+          if(configuration_only.count(site.caller) != 0)
             continue;
           if(
-            main_rule && site.caller == "main" &&
+            main_rule &&
+            (site.caller == "main" || set.count(site.caller) != 0) &&
             loops_of(site.caller, site.call).empty())
           {
             continue;
@@ -2518,8 +2524,9 @@ void perf_memory_analysist::compute_init_only()
       }
     }
   };
-  fixpoint(init_only, true);
   fixpoint(configuration_only, false);
+  init_only.insert(configuration_only.begin(), configuration_only.end());
+  fixpoint(init_only, true);
 }
 
 std::optional<allocatort>

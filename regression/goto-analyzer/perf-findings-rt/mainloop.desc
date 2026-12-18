@@ -1,0 +1,24 @@
+CORE
+mainloop.c
+--perf-findings --perf-rt-only --perf-show-dropped
+^EXIT=0$
+^SIGNAL=0$
+^perf-findings: retention: 1 RT findings \(1 RT-ins, 0 RT-cache, 0 RT-pool, 0 RT-cap\), 1 dropped$
+^mainloop.c:87: RT \[proven\] in handle_client: insertion into global:clients \(linked-list\) by linked-list$
+^  note: frequency: event-loop: in the event loop of serve at mainloop.c:95$
+^mainloop.c:32: dropped RT candidate in internal_add_msg: insertion into global:internal_msgs
+^  reason: removed at event-loop frequency: unlink in internal_remove_msg mainloop.c:40 \(in the event loop of mainloop at mainloop.c:56\)$
+--
+^mainloop.c:\d+: RT .*global:internal_msgs
+^mainloop.c:\d+: .*global:options
+^warning
+--
+The callees of the loops of functions that run once: rsyslog's mainloop is
+called once by main, and processImInternal, which it calls in its loop,
+drains the queue of internal messages on every wake-up; the queue is
+dropped as balanced. A server loop of a function that main calls once
+(serve) calls handle_client per accepted client, whose list is reported.
+The callees of a configuration function's loop (add_option in
+read_config) are still set-up and not candidates. The parent commit
+reported the internal queue with its pop as end-of-life and treated
+handle_client as set-up.
