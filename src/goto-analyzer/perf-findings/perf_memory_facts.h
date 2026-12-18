@@ -604,6 +604,18 @@ struct perf_allocation_sitet
   /// alloc(...)`): a lazy initialisation, made once per object.
   bool lazy = false;
 
+  /// For talloc allocations (talloc objects are freed one by one, with
+  /// their children): where the site's function frees the object
+  /// (`talloc_free(tmp)`), if it does, and whether a free follows the
+  /// allocation on every path to the function's end (a null test of the
+  /// object skips its failure branch); and where objects of the site's
+  /// struct type are freed through a parameter in a function that runs
+  /// repeatedly (`TALLOC_FREE(subreq)` in a tevent callback), with that
+  /// function's frequency.
+  std::string own_free;
+  bool own_free_every_path = false;
+  std::string type_free;
+
   /// For pool allocators (APR, nginx, talloc): the class of the pool or
   /// context argument (perf_pool_classt), with the expression it was found
   /// from; for a pool passed as a parameter, the shortest-lived class that

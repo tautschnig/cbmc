@@ -2080,6 +2080,17 @@ private:
     const std::string &name,
     std::size_t depth);
   void make_containers();
+  /// Set the frees of the talloc allocation \p site (fresh value \p index
+  /// of the facts \p l of its function): perf_allocation_sitet::own_free,
+  /// own_free_every_path and type_free.
+  void individual_frees(
+    perf_allocation_sitet &site,
+    const local_factst &l,
+    std::size_t index);
+  /// The functions that free a parameter that points to a struct, by the
+  /// struct's tag, with their frequency (computed on first use).
+  std::map<irep_idt, std::string> type_frees;
+  bool type_frees_done = false;
   void make_layouts();
   void compute_forks();
   void make_allocators();
@@ -6326,8 +6337,173 @@ void perf_memory_analysist::make_sites()
         }
       }
       compute_pmax(site, size_expr, count, entries);
+      if(site.family == perf_allocatort::TALLOC && site.in_wrapper.empty())
+        individual_frees(site, l, i);
       sites.push_back(std::move(site));
     }
+  }
+}
+
+void perf_memory_analysist::individual_frees(
+  perf_allocation_sitet &site,
+  const local_factst &l,
+  std::size_t index)
+{
+  const goto_functiont *body = body_of(site.function);
+  if(body == nullptr || index >= l.fresh_fates.size())
+    return;
+  // the frees of the object in its function (also through callees)
+  std::set<unsigned> frees;
+  for(const auto &f : l.fresh_fates[index])
+  {
+    if(f.kind != perf_memory_fatet::kindt::FREE)
+      continue;
+    frees.insert(f.at->location_number);
+    if(site.own_free.empty())
+      site.own_free = where(site.function, f.at);
+  }
+  if(!frees.empty())
+  {
+    // the locals that hold the object, for its null tests
+    std::set<irep_idt> holders;
+    const valuet fresh{valuet::kindt::FRESH, index, {}};
+    for(const auto &s : l.sources)
+    {
+      if(s.second.count(fresh) != 0)
+        holders.insert(s.first);
+    }
+    const auto holder = [&holders](const exprt &x)
+    {
+      const exprt &e = skip_typecast(x);
+      return e.id() == ID_symbol &&
+             holders.count(to_symbol_expr(e).get_identifier()) != 0;
+    };
+    // a null test of the object: whether its jump is taken when the object
+    // is null
+    const auto null_test = [&holder](const exprt &guard, bool &null_on_jump)
+    {
+      exprt c = guard;
+      bool negated = false;
+      while(c.id() == ID_not)
+      {
+        negated = !negated;
+        c = to_not_expr(c).op();
+      }
+      if(
+        (c.id() == ID_equal || c.id() == ID_notequal) &&
+        c.operands().size() == 2 &&
+        ((holder(c.operands()[0]) && is_null_pointer(c.operands()[1])) ||
+         (holder(c.operands()[1]) && is_null_pointer(c.operands()[0]))))
+      {
+        null_on_jump = (c.id() == ID_equal) != negated;
+        return true;
+      }
+      if(c.id() == ID_typecast && holder(c))
+      {
+        null_on_jump = negated;
+        return true;
+      }
+      return false;
+    };
+    // a path from the allocation to the end of the function that passes
+    // no free, on which the object is not null
+    std::vector<targett> work{site.at};
+    std::set<unsigned> seen{site.at->location_number};
+    bool missed = false;
+    while(!work.empty() && !missed)
+    {
+      const targett t = work.back();
+      work.pop_back();
+      if(t->is_end_function())
+      {
+        missed = true;
+        break;
+      }
+      if(t != site.at && frees.count(t->location_number) != 0)
+        continue;
+      auto successors = body->body.get_successors(t);
+      bool null_on_jump = false;
+      if(
+        t->is_goto() && !t->condition().is_true() &&
+        null_test(t->condition(), null_on_jump) &&
+        t->get_target() != std::next(t))
+      {
+        successors.remove(null_on_jump ? t->get_target() : std::next(t));
+      }
+      for(const auto &s : successors)
+      {
+        if(seen.insert(s->location_number).second)
+          work.push_back(s);
+      }
+    }
+    site.own_free_every_path = !missed;
+  }
+  // the functions that free objects of a struct type through a parameter
+  if(!type_frees_done)
+  {
+    type_frees_done = true;
+    for(const auto &entry : facts)
+    {
+      const symbolt *symbol = lookup(entry.first);
+      if(symbol == nullptr || symbol->type.id() != ID_code)
+        continue;
+      const auto &parameters = to_code_type(symbol->type).parameters();
+      for(const auto &p : entry.second.parameter_fates)
+      {
+        if(p.first >= parameters.size())
+          continue;
+        const auto tag = pointee_tag(parameters[p.first].type());
+        if(!tag.has_value() || type_frees.count(*tag) != 0)
+          continue;
+        const auto free = std::find_if(
+          p.second.begin(),
+          p.second.end(),
+          [](const fatet &f)
+          { return f.kind == perf_memory_fatet::kindt::FREE; });
+        if(free == p.second.end())
+          continue;
+        // how often it runs: its own evidence, else its callers' (a
+        // function named for terminating or destroying is set-up by its
+        // name, but its callers may run per request)
+        bool one_off = false;
+        std::optional<perf_instance_evidencet> repeated;
+        for(const auto &x : function_evidence(entry.first, one_off))
+        {
+          if(!x.evidence.setup)
+          {
+            repeated = x.evidence;
+            break;
+          }
+        }
+        const auto c = callers.find(entry.first);
+        for(std::size_t i = 0; !repeated.has_value() && c != callers.end() &&
+                               i < c->second.size() && i < 8;
+            ++i)
+        {
+          const call_sitet site = c->second[i];
+          for(const auto &x : evidence_of(site.caller, site.call, one_off))
+          {
+            if(!x.evidence.setup)
+            {
+              repeated = x.evidence;
+              break;
+            }
+          }
+        }
+        if(!repeated.has_value())
+          continue;
+        type_frees[*tag] =
+          where(entry.first, free->at) +
+          (free->via.empty() ? std::string{} : " via " + free->via) + " (" +
+          as_string(repeated->kind) + ": " + repeated->text + ")";
+      }
+    }
+  }
+  if(site.tag.has_value())
+  {
+    const auto t = type_frees.find(*site.tag);
+    if(t != type_frees.end())
+      site.type_free = t->second;
   }
 }
 

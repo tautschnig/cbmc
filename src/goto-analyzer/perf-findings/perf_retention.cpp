@@ -878,6 +878,57 @@ void retention_detectort::pools()
         "tested for null before");
       continue;
     }
+    // talloc objects are freed one by one (with their children)
+    if(site.family == perf_allocatort::TALLOC)
+    {
+      if(site.own_free_every_path)
+      {
+        drop(
+          f,
+          "freed on every path of its function (" + site.own_free +
+            "): talloc objects are freed one by one");
+        continue;
+      }
+      if(!site.type_free.empty())
+      {
+        drop(
+          f, "objects of its type are freed one by one at " + site.type_free);
+        continue;
+      }
+      const perf_container_opt *freed = nullptr;
+      for(const auto &s : site.stores)
+      {
+        if(s.kind != perf_memory_fatet::kindt::STORE || s.key.empty())
+          continue;
+        const perf_containert *c = facts.container(s.key);
+        if(c == nullptr)
+          continue;
+        for(const auto &r : c->removals)
+        {
+          if(
+            r.how == "free" && repeated(r.entry) &&
+            !(r.paired && r.entry == perf_instance_kindt::EXPORTED))
+          {
+            freed = &r;
+          }
+        }
+      }
+      if(freed != nullptr)
+      {
+        drop(
+          f,
+          "the member it is stored into is freed at " +
+            as_string(freed->entry) + " frequency in " + freed->where);
+        continue;
+      }
+      if(!site.own_free.empty())
+      {
+        f.notes.push_back(
+          "freed in " + site.own_free +
+          ", but not on every path to the end of its function (an error "
+          "path)");
+      }
+    }
     if(site.pool_class == perf_pool_classt::CONNECTION)
     {
       // per request within the connection: a loop, or a request hook or

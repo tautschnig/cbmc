@@ -1,0 +1,31 @@
+CORE
+talloc.c
+--perf-findings --perf-rt-only --perf-show-dropped
+^EXIT=0$
+^SIGNAL=0$
+^perf-findings: retention: 2 RT findings \(0 RT-ins, 0 RT-cache, 2 RT-pool, 0 RT-cap\), 4 dropped$
+^talloc.c:31: RT \[assumed\] in reference_is_ours: talloc_named_const\(global ev_ctx, .*\)$
+^  note: freed in reference_is_ours talloc.c:39, but not on every path to the end of its function \(an error path\)$
+^talloc.c:153: RT \[assumed\] in on_request: _talloc_zero\(global ev_ctx, .*\)$
+^talloc.c:47: dropped RT candidate in call_hook: talloc_named_const
+^  reason: freed on every path of its function \(call_hook talloc.c:54\): talloc objects are freed one by one$
+^talloc.c:78: dropped RT candidate in stream_new_connection: _talloc_zero
+^  reason: objects of its type are freed one by one at stream_terminate_connection talloc.c:69 \(per-request: .*\)$
+^talloc.c:103: dropped RT candidate in tevent_req_create: _talloc_zero
+^  reason: objects of its type are freed one by one at read_done talloc.c:113 \(per-request: .*\)$
+^talloc.c:133: dropped RT candidate in session_reply: _talloc_array
+^  reason: the member it is stored into is freed at per-request frequency in session_reply talloc.c:135$
+--
+^talloc.c:(47|78|103|133): RT
+^warning
+--
+talloc objects that are freed one by one (talloc contexts are not
+arenas): a temporary context freed on both paths of its function (samba's
+wins_hook), a connection object freed through a parameter of its type by
+a function that its callers run per request (stream_terminate_connection,
+which is set-up by its name), a tevent request freed in its callback, and
+a buffer whose member is freed per request are dropped. A temporary
+context that an error return does not free (samba's
+samdb_reference_dn_is_our_ntdsa) is reported with a note, and so is a
+record per request in the process's context that nothing frees. The
+parent commit reported all six.
