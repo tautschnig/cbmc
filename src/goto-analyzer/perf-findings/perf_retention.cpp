@@ -199,13 +199,16 @@ removal_classt classify(const perf_container_opt &op)
   }
   if(frequency == perf_instance_kindt::CALLBACK)
   {
-    // a timer that expires or clears entries bounds the container; other
-    // callbacks (dispatch tables of an API, iteration callbacks) run when
-    // the program or its clients ask
-    if(timer_callback(op.entry_evidence))
+    // a timer that expires or clears entries bounds the container, and so
+    // does an element's destructor (a callback named for freeing or closing
+    // that removes the element, as the value destroy function of a hash
+    // table: it runs as often as elements end, as a close or destroy
+    // function whose callers are not known); other callbacks (dispatch
+    // tables of an API, iteration callbacks) run when the program or its
+    // clients ask
+    if(timer_callback(op.entry_evidence) || (op.paired && element))
       return removal_classt::BALANCING;
-    return op.paired && !element ? removal_classt::END_OF_LIFE
-                                 : removal_classt::API;
+    return op.paired ? removal_classt::END_OF_LIFE : removal_classt::API;
   }
   return removal_classt::BALANCING;
 }

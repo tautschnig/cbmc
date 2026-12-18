@@ -1,0 +1,30 @@
+CORE
+intrusive.c
+--perf-findings --perf-rt-only --perf-show-dropped
+^EXIT=0$
+^SIGNAL=0$
+^perf-findings: retention: 1 RT findings \(1 RT-ins, 0 RT-cache, 0 RT-pool, 0 RT-cap\), 4 dropped$
+^intrusive.c:177: RT \[proven\] in on_request: insertion into global:audit_log \(linked-list-tail\) by iv_list_add
+^  note: removals: none in the model or its summaries$
+^intrusive.c:81: dropped RT candidate in dns_cache_store: insertion into dns_cache.cache_list
+^  reason: removed at callback frequency: remove in dns_entry_free intrusive.c:71 via the element member dns_entry.list, iv_list_del \(callback dns_entry_free \(passed to g_hash_table_new_full\)\)$
+^intrusive.c:106: dropped RT candidate in main_loop_call: insertion into global:task_queue
+^  reason: removed at per-request frequency: remove in main_loop_call_handler intrusive.c:114 via the element member call_site.list, iv_list_del_init
+^intrusive.c:144: dropped RT candidate in timer_wheel_add: insertion into tw_level.slots
+^  reason: removed at loop frequency: remove in tw_entry_unlink intrusive.c:139 via the element member tw_entry.list, iv_list_del_init
+--
+^intrusive.c:\d+: RT .*(cache_list|task_queue|tw_level)
+unlink-middle in on_request
+^warning
+--
+Lists of ivykis' embedded list type (struct iv_list_head) whose elements
+are linked through a member (`iv_list_add(&entry->list, &cache->list)`)
+and unlinked through that member alone (`iv_list_del(&e->list)`): a DNS
+cache whose entries unlink themselves in the hash table's value destroy
+function, a queue of calls to the main thread drained by an event
+handler, and a timer wheel whose entries are added and unlinked through
+functions that get the slot and the entry. They are dropped as balanced.
+A log of the same list type whose element member nothing unlinks is
+reported, and the links that iv_list_add writes into the new element
+(`lh->next = head->next`) are not read as an unlinking. The parent commit
+reported all four lists.

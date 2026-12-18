@@ -339,6 +339,11 @@ struct perf_container_effectt
   /// tests (perf_removal_guardt as text: `expiry`, `count`, `other`, or
   /// empty if nothing but null tests guards it).
   std::string guard;
+  /// For insertions into a container of a generic list type (an embedded
+  /// list head, `iv_list_add(&e->list, &cache->list)`): the member of the
+  /// element that is linked (`dns_entry.list`), whose removals
+  /// (`iv_list_del(&e->list)`) are removals from this container.
+  std::string element;
 
   bool operator<(const perf_container_effectt &other) const;
 };

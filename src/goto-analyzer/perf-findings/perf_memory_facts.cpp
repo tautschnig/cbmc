@@ -1374,13 +1374,15 @@ bool perf_memory_fatet::operator==(const perf_memory_fatet &other) const
 bool perf_container_effectt::operator<(
   const perf_container_effectt &other) const
 {
-  return std::tie(key, root, how, capped, evicts, guard) < std::tie(
-                                                             other.key,
-                                                             other.root,
-                                                             other.how,
-                                                             other.capped,
-                                                             other.evicts,
-                                                             other.guard);
+  return std::tie(key, root, how, capped, evicts, guard, element) <
+         std::tie(
+           other.key,
+           other.root,
+           other.how,
+           other.capped,
+           other.evicts,
+           other.guard,
+           other.element);
 }
 
 std::string as_string(perf_removal_guardt guard)
@@ -1646,6 +1648,9 @@ struct container_eventt
   /// For insertions into keyed tables: the key, and whether it is constant.
   std::string key_text;
   bool constant_key = false;
+  /// For insertions into a container of a generic list type: the member of
+  /// the element that is linked (perf_container_effectt::element).
+  std::string element;
 };
 
 /// The facts of one function's body.
@@ -1939,6 +1944,11 @@ private:
     const irep_idt &callee,
     const perf_memory_summaryt &summary) const;
   void find_caps(const irep_idt &function, local_factst &l) const;
+  /// Remove from \p l, the facts of \p function, the writes of the own
+  /// links of a parameter's node that the function links into a container
+  /// (`lh->next = head->next` in a function that inserts `lh`): they are
+  /// part of the insertion, not an unlinking of the node.
+  void drop_own_links(const irep_idt &function, local_factst &l) const;
   perf_memory_summaryt
   summarise(const irep_idt &function, const local_factst &l) const;
   void compute_summaries();
@@ -2946,6 +2956,48 @@ static locationt summary_location(
   return l;
 }
 
+/// \return the member of the element that the insertion \p e of a callee's
+///   \p summary links into its container, as the call's argument values
+///   \p arguments give it: the callee's own record of it, else the address
+///   of a member (`&entry->list`) passed for a parameter that the callee
+///   links into the container (an INSERT fate reached from the container's
+///   parameter); empty if there is none
+static std::string linked_element(
+  const perf_memory_summaryt &summary,
+  const perf_container_effectt &e,
+  const std::vector<std::set<valuet>> &arguments)
+{
+  if(!e.element.empty())
+    return e.element;
+  if(!e.root.has_value())
+    return {};
+  for(const auto &entry : summary.parameter_fates)
+  {
+    if(entry.first == *e.root || entry.first >= arguments.size())
+      continue;
+    const bool linked = std::any_of(
+      entry.second.begin(),
+      entry.second.end(),
+      [&e](const perf_memory_fatet &f) {
+        return f.kind == perf_memory_fatet::kindt::INSERT && f.root == e.root;
+      });
+    if(!linked)
+      continue;
+    for(const auto &v : arguments[entry.first])
+    {
+      if(
+        v.kind == valuet::kindt::ADDRESS &&
+        v.location.key.find('.') != std::string::npos &&
+        v.location.key.rfind("local:", 0) != 0 &&
+        v.location.key.rfind("global:", 0) != 0)
+      {
+        return v.location.key;
+      }
+    }
+  }
+  return {};
+}
+
 void perf_memory_analysist::lift_call(
   const irep_idt &function,
   local_factst &l,
@@ -3009,6 +3061,7 @@ void perf_memory_analysist::lift_call(
     c.origin = e.where;
     c.capped = e.capped;
     c.evicts = e.evicts;
+    c.element = linked_element(summary, e, values);
     if(l.lifted_inserts++ < 64)
       l.inserts.push_back(std::move(c));
   }
@@ -3305,8 +3358,54 @@ local_factst perf_memory_analysist::analyse(const irep_idt &function)
     if(static_cast<int>(own) > static_cast<int>(r.guard))
       r.guard = own;
   }
+  drop_own_links(function, l);
   find_caps(function, l);
   return l;
+}
+
+void perf_memory_analysist::drop_own_links(
+  const irep_idt &function,
+  local_factst &l) const
+{
+  const symbolt *symbol = lookup(function);
+  if(symbol == nullptr || symbol->type.id() != ID_code)
+    return;
+  const auto &parameters = to_code_type(symbol->type).parameters();
+  l.removes.erase(
+    std::remove_if(
+      l.removes.begin(),
+      l.removes.end(),
+      [&](const container_eventt &r)
+      {
+        if(
+          (r.how != "unlink" && r.how != "unlink-middle") || !r.via.empty() ||
+          !r.location.root.has_value() || r.location.global ||
+          !r.location.base.empty() || *r.location.root >= parameters.size())
+        {
+          return false;
+        }
+        // a link member of the parameter's own node
+        const auto node = pointee_tag(parameters[*r.location.root].type());
+        const std::string prefix =
+          node.has_value() ? tag_name(*node) + "." : std::string{};
+        if(
+          prefix.empty() || r.location.key.rfind(prefix, 0) != 0 ||
+          !is_self_member(
+            *node,
+            r.location.key.substr(prefix.size()),
+            goto_model.symbol_table))
+        {
+          return false;
+        }
+        const auto fates = l.parameter_fates.find(*r.location.root);
+        return fates != l.parameter_fates.end() &&
+               std::any_of(
+                 fates->second.begin(),
+                 fates->second.end(),
+                 [](const fatet &f)
+                 { return f.kind == perf_memory_fatet::kindt::INSERT; });
+      }),
+    l.removes.end());
 }
 
 void perf_memory_analysist::analyse_assignment(
@@ -3928,6 +4027,7 @@ perf_memory_summaryt perf_memory_analysist::summarise(
     r.capped = e.capped;
     r.evicts = e.evicts;
     r.guard = as_string(e.guard);
+    r.element = e.element;
     return r;
   };
   for(const auto &e : l.inserts)
@@ -5967,6 +6067,9 @@ void perf_memory_analysist::make_containers()
   // callers see them: the caller and the cap that guards the call, if any
   std::map<std::string, std::vector<std::pair<std::string, std::string>>>
     lifted;
+  // the element members that insertions link into each container of a
+  // generic list type (`iv_list_add(&e->list, &c->list)`)
+  std::map<std::string, std::set<std::string>> linked_elements;
   for(const auto &entry : facts)
   {
     const irep_idt &function = entry.first;
@@ -5999,6 +6102,8 @@ void perf_memory_analysist::make_containers()
       c.key = key;
       if(!e.location.instance.empty() && c.generic.empty())
         c.generic = e.location.key;
+      if(kind == 0 && !e.element.empty() && e.element != key)
+        linked_elements[key].insert(e.element);
       std::string root = e.location.global              ? "global"
                          : e.location.root.has_value()  ? "parameter"
                          : e.location.owner.has_value() ? "owned"
@@ -6267,6 +6372,41 @@ void perf_memory_analysist::make_containers()
     {
       if(c.second.removals.size() < 32)
         c.second.removals.push_back(r);
+    }
+  }
+  // embedded list heads: a removal of an element through its member alone
+  // (`iv_list_del(&e->list)`, keyed by the member) removes the element
+  // from whichever container it was linked into; a removal that also gets
+  // the container (`rb_erase(&e->node, &m->events)`) is that container's
+  std::map<std::pair<std::string, std::string>, std::set<std::string>>
+    removal_containers;
+  for(const auto &c : containers)
+  {
+    for(const auto &r : c.second.removals)
+      removal_containers[{r.where, r.via}].insert(c.first);
+  }
+  for(const auto &entry : linked_elements)
+  {
+    auto &list = containers[entry.first].removals;
+    for(const auto &element : entry.second)
+    {
+      const auto h = containers.find(element);
+      if(h == containers.end())
+        continue;
+      for(auto r : h->second.removals)
+      {
+        if(removal_containers[{r.where, r.via}].size() > 1)
+          continue;
+        r.via = "the element member " + element +
+                (r.via.empty() ? std::string{} : ", " + r.via);
+        const bool known = std::any_of(
+          list.begin(),
+          list.end(),
+          [&r](const perf_container_opt &x)
+          { return x.where == r.where && x.how == r.how && x.via == r.via; });
+        if(!known && list.size() < 32)
+          list.push_back(r);
+      }
     }
   }
 }

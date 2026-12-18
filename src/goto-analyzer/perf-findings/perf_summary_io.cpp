@@ -224,7 +224,8 @@ static json_objectt json_address_space_op(const perf_aspace_opt &op)
 /// \return the X1 operation \p op as JSON
 /// \return the memory facts \p ops as JSON: compact arrays of strings,
 ///   `[parameter, kind, key, root, where]` per fate, `[key, root, how,
-///   where, flags]` per container effect (flags `capped`, `evicts` and
+///   where, flags]` per container effect (flags `capped`, `evicts`,
+///   `element-<member>` for insertions of embedded list elements and
 ///   `guard-<guard>` for removals) and `[key, root]` per returned load
 ///   (`loads`)
 static json_objectt json_memory_ops(const perf_memory_summaryt &ops)
@@ -260,6 +261,8 @@ static json_objectt json_memory_ops(const perf_memory_summaryt &ops)
         flags += flags.empty() ? "evicts" : ",evicts";
       if(!e.guard.empty())
         flags += (flags.empty() ? "guard-" : ",guard-") + e.guard;
+      if(!e.element.empty())
+        flags += (flags.empty() ? "element-" : ",element-") + e.element;
       json_arrayt x;
       x.push_back(json_stringt{e.key});
       x.push_back(json_stringt{index(e.root)});
@@ -910,6 +913,13 @@ static perf_memory_summaryt memory_ops_of(const jsont &json)
         const auto end = v[4].find(',', guard);
         e.guard = v[4].substr(
           guard + 6, end == std::string::npos ? end : end - guard - 6);
+      }
+      const auto element = v[4].find("element-");
+      if(element != std::string::npos)
+      {
+        const auto end = v[4].find(',', element);
+        e.element = v[4].substr(
+          element + 8, end == std::string::npos ? end : end - element - 8);
       }
       set.insert(e);
     }
