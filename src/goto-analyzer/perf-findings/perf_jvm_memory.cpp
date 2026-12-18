@@ -218,13 +218,23 @@ std::string short_name(const std::string &c)
 }
 
 /// The bytes of a collection of class \p c (short name) holding \p k items
-/// (k at most 10), payload not counted: the per-object cost of `new C()`.
+/// (k at most 10), payload not counted: the per-object cost of `new C()`
+/// (measured with JOL 0.17 on OpenJDK 21.0.13 and 25.0.5, the same for both,
+/// with 0, 1, 3 and 4 items).
 std::size_t collection_bytes(const std::string &c, std::size_t k)
 {
   // HashMap: 48 bytes, the table of 16 slots (80 bytes) at the first put,
   // 32 per entry (measured: 48, 160 with 1 entry, 224 with 3)
-  if(c == "HashMap" || c == "IdentityHashMap" || c == "Hashtable")
+  if(c == "HashMap")
     return k == 0 ? 48 : 48 + 80 + 32 * k;
+  // Hashtable: a table of 11 slots from the start (measured: 112, 144 with 1
+  // entry, 208 with 3)
+  if(c == "Hashtable")
+    return 112 + 32 * k;
+  // IdentityHashMap: a table of 64 slots from the start, no entry objects
+  // (measured: 312 with up to 4 entries)
+  if(c == "IdentityHashMap")
+    return 312;
   if(c == "ConcurrentHashMap")
     return k == 0 ? 64 : 64 + 80 + 32 * k;
   // LinkedHashMap: 64 bytes, entries of 40
@@ -242,8 +252,12 @@ std::size_t collection_bytes(const std::string &c, std::size_t k)
     return 64 + 40 * k;
   // ArrayList: 24 bytes, an array of 10 slots (56 bytes) at the first add
   // (measured: 24 without the shared empty array, 80 with 1 to 3 items)
-  if(c == "ArrayList" || c == "CopyOnWriteArrayList")
+  if(c == "ArrayList")
     return k == 0 ? 24 : 24 + array_bytes(10);
+  // CopyOnWriteArrayList: 24 bytes, its lock (16) and an exact array
+  // (measured: 56, 64 with 1 item, 72 with 3)
+  if(c == "CopyOnWriteArrayList")
+    return 40 + array_bytes(k);
   // Vector: 32 bytes and an array of 10 slots from the start
   if(c == "Vector")
     return 32 + array_bytes(10);
