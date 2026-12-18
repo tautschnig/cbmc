@@ -1,0 +1,16 @@
+CORE
+union.c
+--perf-findings --perf-show-dropped --perf-show-small --perf-m1q-only --perf-s1-only --perf-f9c-only
+^EXIT=0$
+^SIGNAL=0$
+^perf-findings: 3 findings, 0 dropped candidates
+^union.c:14: M1q \[proven\] in prefixes: strndup\(name, i \+ .*1\)$
+^union.c:22: S1 \[proven\] in reply: write\(client,
+^union.c:39: F9 \[proven\] in consume: memmove\(
+^  pattern: F9c$
+--
+^union.c:\d+: F[0-8]
+^warning
+--
+--perf-m1q-only combines with the other detector-only options: the M1q, S1
+and F9c findings, not the F2 finding, whose detector does not run.

@@ -1,0 +1,13 @@
+CORE
+union.c
+--perf-findings --perf-show-dropped --perf-show-small --perf-s1-only --perf-m1q
+^EXIT=0$
+^SIGNAL=0$
+^perf-findings: 2 findings, 0 dropped candidates
+^union.c:14: M1q \[proven\] in prefixes: strndup\(name, i \+ .*1\)$
+^union.c:22: S1 \[proven\] in reply: write\(client,
+--
+^union.c:\d+: F\d
+^warning
+--
+With a detector-only option, --perf-m1q selects the M1q findings as well.

@@ -1,0 +1,9 @@
+CORE
+main.c
+--perf-findings --perf-show-dropped --perf-show-small
+^EXIT=0$
+^SIGNAL=0$
+--
+M1q
+--
+Without --perf-m1q or --perf-m1q-only, M1q does not run.

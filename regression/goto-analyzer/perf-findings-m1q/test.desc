@@ -1,0 +1,88 @@
+CORE
+main.c
+--perf-findings --perf-m1q-only --perf-show-dropped --perf-show-small
+^EXIT=0$
+^SIGNAL=0$
+^perf-findings: 9 findings, 7 dropped candidates
+^main.c:12: M1q \[proven\] in all_prefixes: strndup\(s, i \+ .*1\)$
+^  note: the copy's size grows with `i`: the loop increases `i` by a constant \(line 11\)$
+^  note: the copy is stored into `prefixes\[.*i\]` \(line 12\)$
+^main.c:37: M1q \[proven\] in path_entries: strdup\(buf\)$
+^  note: the copy's size grows with `buf`: `memcpy` writes at its end, at `.*len`; the loop increases `len` by a variable amount \(line 34\)$
+^  note: the copy is stored into `e->path` of a new object \(line 37\), which is linked into the chain `head` \(line 39\)$
+^main.c:69: M1q \[proven\] in snapshots: malloc\(b->len \+ .*1\)$
+^  note: the copy's size grows with `b->len`: `buffer_add` grows it by 1 per call \(from its summary\) \(line 68\)$
+^  note: the copy is stored into `out\[.*i\]` \(line 71\)$
+^main.c:109: M1q \[proven\] in pointer_for_path: join_path\(c->name, .*tail->full.*\)$
+^  note: the copy's size grows with `tail`: the loop sets `tail` to the copy, or to an object that keeps the copy \(line 112\): each copy contains the previous one$
+^  note: the copy is stored into `n->full` of a new object \(line 109\), which is linked into the chain `tail` \(line 112\)$
+^main.c:125: M1q \[proven\] in cumulative: asprintf\(&s, "%s/%s", prev, parts\[.*i\]\)$
+^  note: the copy's size grows with `prev`: the loop sets `prev` to the copy, or to an object that keeps the copy \(line 127\): each copy contains the previous one$
+^main.c:138: M1q \[proven\] in prefix_bytes: strndup\(s, i \+ .*1\)$
+^  note: the copies are freed only after the loop: `free\(.*p\[.*i\]\)` \(line 142\) \(peak memory is still quadratic\)$
+^  size: unknown, saving peak memory O\(n\^2\) -> O\(n\)$
+^  work per iteration \(m\): a kept copy whose size grows with the iterations$
+^main.c:173: dropped M1q candidate in print_prefixes: strndup\(s, i \+ .*1\)$
+^  reason: the copy is freed in the same iteration: `free` frees it \(line 175\)$
+^main.c:190: dropped M1q candidate in last_prefix: strndup\(s, i \+ .*1\)$
+^  reason: the copy is stored into `st->last`, the same location in every iteration \(line 190\): the previous one is overwritten$
+^main.c:214: dropped M1q candidate in labels: strdup\(buf\)$
+^  reason: no evidence that the copy grows: `strcpy` overwrites `buf` \(line 212\)$
+^main.c:226: M1q \[proven\] in directory_prefixes: strndup\(path, .*\(p - path\)\)$
+^  note: the copy's size grows with `p`: the loop advances `p` by a constant \(line 223\)$
+^main.c:270: dropped M1q candidate in append_all: malloc\(.*cap \* sizeof\(char \*\).*\)$
+^  reason: the copy is not kept: `realloc` reallocates it \(line 272\)$
+^main.c:319: dropped M1q candidate in split_in_place: strdup\(field\)$
+^  reason: no evidence that the copy grows: the loop ends each item with a zero byte \(line 318\): the copies of `p` are items, not suffixes$
+^main.c:392: dropped M1q candidate in layer_lists: cat2\(list, names\[.*\]\[.*\]\)$
+^  reason: the copy is neither kept nor freed in the loop$
+^main.c:407: M1q \[proven\] in capabilities: apr_psprintf\(pool, "%s%s", caps, layers\[.*i\]\)$
+^  note: the copy is allocated from the pool `pool`, which keeps every copy until it is cleared$
+^main.c:417: dropped M1q candidate in print_paths: apr_psprintf\(scratch, "%s/%s", path, names\[.*i\]\)$
+^  reason: the copy is not kept: `apr_pool_clear` clears the pool \(line 419\)$
+^main.c:455: M1q \[proven\] in wide_suffixes: ustrdup\(text \+ .*i\)$
+^  note: the copy's size grows with `i`: the loop increases `i` by a constant \(line 454\)$
+^  note: the copy is stored into `out\[.*i\]` \(line 455\)$
+--
+^main.c:393: M1q
+^main.c:\d+: M1q .*in split_in_place
+^main.c:\d+: (dropped )?M1q .*in (shared_prefix|split_all|copy_all|fields|copy_list|copy_arguments|wrapped_fields|numbered|copy_attributes)
+^main.c:\d+: F\d
+^warning
+--
+M1q (quadratic retained copies): each iteration keeps a copy whose size
+grows with the iterations. Positive cases: each prefix of a string in an
+array (all_prefixes), a copy of a growing path buffer per list node
+(path_entries), a snapshot of a buffer that a callee grows (snapshots), list
+nodes that each keep the full path of their suffix, built by a wrapper from
+the previous node's path (pointer_for_path, the shape of jackson-core's
+JsonPointer before 2.14), strings that each extend the previous one
+(cumulative), prefixes freed only after the loop (prefix_bytes, ranked
+last), each directory prefix of a path (directory_prefixes), and a
+document extended per layer in an APR pool, which keeps every
+intermediate string (capabilities, the shape of mapcache's demo page),
+and each suffix of a wide-character string, copied by a function named
+after strdup whose string has 32-bit characters (wide_suffixes,
+halibut's `ustrdup`). Negative cases: nodes that share the prefix through a pointer to
+their parent and copy only their own name (shared_prefix), a copy freed in
+the same iteration (print_prefixes), a copy that replaces the previous one
+in the same location (last_prefix), copies of the disjoint items of a buffer
+of strings, selected by a cursor moved by a variable amount (split_all),
+a buffer overwritten in every iteration (labels), a copy of each item of
+an array (copy_all: an element's size has nothing to do with the index),
+the fields of a line (fields: the copy's length `p - start` does not grow,
+as `start` moves to each field), and one array that grows by
+reallocation (append_all: one block, not a copy per item), and a copy
+of each string of a list through a cursor (copy_list: `*l` is another
+element in each iteration), and a copy of each string argument
+(copy_arguments: `va_arg` reads another argument in each iteration),
+the fields of a line ended with zero bytes in place (split_in_place), the
+fields of a line through a wrapper named after strndup, whose body hides
+the bound (wrapped_fields), a name with a number per item (numbered), and
+a list that an inner loop extends and the outer loop resets to a new copy
+without the old list (layer_lists: no finding in the outer loop; the
+inner loop's copies are neither kept nor freed), and the same extension
+in a pool that the loop clears in every iteration (print_paths,
+dropped), and a copy of each element of an array through a wrapper named
+after strdup whose first parameter is an arena that grows per call, not
+the string (copy_attributes: binutils' `_bfd_elf_attr_strdup(abfd, s)`).

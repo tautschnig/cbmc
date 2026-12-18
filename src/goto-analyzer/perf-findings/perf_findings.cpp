@@ -463,6 +463,8 @@ void perf_findings_options(const cmdlinet &cmdline, optionst &options)
     options.set_option("perf-l-only", cmdline.isset("perf-l-only"));
     options.set_option("perf-rt", cmdline.isset("perf-rt"));
     options.set_option("perf-rt-only", cmdline.isset("perf-rt-only"));
+    options.set_option("perf-m1q", cmdline.isset("perf-m1q"));
+    options.set_option("perf-m1q-only", cmdline.isset("perf-m1q-only"));
     if(cmdline.isset("perf-threaded-clients"))
     {
       options.set_option(
@@ -568,7 +570,9 @@ void perf_findings_options(const cmdlinet &cmdline, optionst &options)
          "perf-j1-only",
          "perf-l",
          "perf-l-only",
-         "perf-rt-only"})
+         "perf-rt-only",
+         "perf-m1q",
+         "perf-m1q-only"})
     {
       if(cmdline.isset(option))
       {
@@ -596,6 +600,7 @@ void perf_exceptions_to_exits(goto_functionst &goto_functions)
         instruction = goto_programt::make_goto(
           end, true_exprt{}, instruction.source_location());
         instruction.labels = std::move(labels);
+        instruction.labels.push_back(perf_throw_label);
       }
       else if(instruction.is_catch())
         instruction.turn_into_skip();
@@ -621,9 +626,8 @@ int perf_findings(
     options.get_bool_option("perf-critical-sections");
   // The detector-only options select their classes; several select the
   // findings of each, together with the classes that --perf-address-space,
-  // --perf-critical-sections, --perf-x1, --perf-s1, --perf-l and --perf-rt
-  // add.
-  // Without one, the loop detectors run (and J1).
+  // --perf-critical-sections, --perf-x1, --perf-s1, --perf-l, --perf-rt and
+  // --perf-m1q add. Without one, the loop detectors run (and J1).
   const bool address_space_only =
     options.get_bool_option("perf-address-space-only");
   const bool critical_sections_only =
@@ -634,9 +638,11 @@ int perf_findings(
   const bool j1_only = options.get_bool_option("perf-j1-only");
   const bool l_only = options.get_bool_option("perf-l-only");
   const bool rt_only = options.get_bool_option("perf-rt-only");
+  const bool m1q_only = options.get_bool_option("perf-m1q-only");
   const bool loop_detectors = !address_space_only && !critical_sections_only &&
                               !x1_only && !s1_only && !f9c_only && !j1_only &&
-                              !l_only && !rt_only;
+                              !l_only && !rt_only && !m1q_only;
+  const bool m1q = m1q_only || options.get_bool_option("perf-m1q");
   const bool address_space =
     address_space_only || options.get_bool_option("perf-address-space");
   const bool x1 = x1_only || options.get_bool_option("perf-x1");
@@ -654,7 +660,7 @@ int perf_findings(
       goto_model, census_options, message_handler, findings);
     if(
       critical_sections_only && !address_space && !x1 && !s1 && !f9c_only &&
-      !j1_only && !layout && !rt)
+      !j1_only && !layout && !rt && !m1q)
     {
       const auto end = std::chrono::steady_clock::now();
       statistics.seconds = std::chrono::duration<double>(end - start).count();
@@ -865,7 +871,7 @@ int perf_findings(
   // J1, which read their facts from them (P1, X1 and S1 do not read them)
   const bool summaries_out = options.is_set("perf-summaries-out");
   const bool interface_out = options.is_set("perf-interface-out");
-  const bool compute_summaries = loop_detectors || f9c_only || j1_only ||
+  const bool compute_summaries = loop_detectors || f9c_only || j1_only || m1q ||
                                  summaries_out || interface_out ||
                                  options.is_set("perf-callee-report");
   const auto summaries_start = std::chrono::steady_clock::now();
@@ -970,6 +976,9 @@ int perf_findings(
   // do not use up the time budget of the loop bound analysis that the
   // other classes' findings need)
   std::unique_ptr<perf_gatingt> s1_gating;
+  // (and so has M1q, whose findings would otherwise change the size
+  // categories of the other classes' findings in the same model)
+  std::unique_ptr<perf_gatingt> m1q_gating;
   std::optional<std::set<irep_idt>> exported;
   if(address_space || x1 || layout || rt)
   {
@@ -1036,7 +1045,7 @@ int perf_findings(
       dropped,
       log);
   }
-  if(!loop_detectors && !s1 && !f9c_only && !j1_only)
+  if(!loop_detectors && !s1 && !f9c_only && !j1_only && !m1q)
   {
     if(layout)
       perf_layout_rank(findings);
@@ -1055,7 +1064,7 @@ int perf_findings(
   }
   if(
     !options.get_bool_option("perf-no-gating") &&
-    (loop_detectors || s1 || f9c_only))
+    (loop_detectors || s1 || f9c_only || m1q))
   {
     perf_gating_optionst gating_options;
     if(options.is_set("perf-bound-time-budget"))
@@ -1085,6 +1094,11 @@ int perf_findings(
       s1_gating = std::make_unique<perf_gatingt>(
         goto_model, ns, gating_options, message_handler);
     }
+    if(m1q && (loop_detectors || f9c_only || s1))
+    {
+      m1q_gating = std::make_unique<perf_gatingt>(
+        goto_model, ns, gating_options, message_handler);
+    }
   }
   std::unique_ptr<perf_small_iot> small_io;
   if(s1)
@@ -1111,7 +1125,7 @@ int perf_findings(
       (loop_detectors || small_io->has_candidates(entry.first));
     const bool f9c_function =
       !loop_detectors && f9c_only && f9c_candidates(entry.second, removing);
-    if(!loop_detectors && !s1_function && !f9c_function)
+    if(!loop_detectors && !s1_function && !f9c_function && !m1q)
       continue;
     if(!perf_analysed(entry.second))
     {
@@ -1153,12 +1167,14 @@ int perf_findings(
       goto_model, context, options, message_handler, findings, dropped};
     detector.gating = gating.get();
     detector.s1_gating = s1_gating.get();
+    detector.m1q_gating = m1q_gating.get();
     detector.cached_appends = &cached_appends;
     if(s1_function)
       detector.small_io = small_io.get();
     detector.detectors_only = !loop_detectors;
     if(f9c_function)
       detector.f9c_only = &removing;
+    detector.m1q = m1q;
     detector();
     statistics.loops += detector.loops;
     statistics.bmc_checks += detector.bmc_checks;
@@ -1214,6 +1230,11 @@ int perf_findings(
     statistics.bound_functions += s1_gating->bound_functions;
     statistics.bound_seconds += s1_gating->bound_seconds;
   }
+  if(m1q_gating)
+  {
+    statistics.bound_functions += m1q_gating->bound_functions;
+    statistics.bound_seconds += m1q_gating->bound_seconds;
+  }
 
   if(rust_model)
   {
@@ -1267,6 +1288,8 @@ int perf_findings(
     perf_layout_rank(findings);
   if(rt)
     perf_retention_rank(findings);
+  if(m1q)
+    perf_m1q_rank(findings);
   if(small_io)
   {
     perf_small_io_rank(findings);

@@ -1081,6 +1081,11 @@ void perf_gatingt::gate(
     gate.work = "one system call";
     small_or_unknown(trips);
     break;
+  case perf_workt::kindt::RETAINED_COPIES:
+    gate.saving = "peak memory O(n^2) -> O(n)";
+    gate.work = "a kept copy whose size grows with the iterations";
+    small_or_unknown(trips);
+    break;
   case perf_workt::kindt::TRAVERSAL:
   {
     const perf_quantityt work = work_size(context, loop, finding);

@@ -48,6 +48,10 @@ Author: Michael Tautschnig
 ///   allocations per request from long-lived pools and per-connection
 ///   allocators that keep a request's peak (RT-pool), and buffers that grow
 ///   and never shrink (RT-cap) (perf_retention.h).
+/// - M1q quadratic retained copies (with --perf-m1q): each iteration of a
+///   loop keeps a copy whose size grows with the iterations (a prefix, a
+///   snapshot of a growing buffer, the full path of a list node), so that
+///   peak memory is O(n^2) where O(n) suffices (perf_detect_m1q.cpp).
 ///
 /// Each finding records the side conditions that make it valid and how they
 /// were established: by a sound static footprint analysis (`proven`), by a
@@ -92,6 +96,7 @@ class optionst;
   "(perf-f9c-only)(perf-j1-only)" \
   "(perf-l)(perf-l-only)" \
   "(perf-rt)(perf-rt-only)" \
+  "(perf-m1q)(perf-m1q-only)" \
   "(perf-threaded-clients):" \
   "(perf-summaries-meta):(perf-interface-out):(perf-callee-report):" \
   "(perf-critical-sections)(perf-critical-sections-only)" \
@@ -178,15 +183,20 @@ class optionst;
   " front consumption of a buffer by memmove), the same ones as without" \
   " the option; only the loops with a candidate call are analysed\n" \
   " {y--perf-j1-only} \t report only the F6 findings of pattern J1 (JDK" \
-  " bulk operations that search a list once per item); the detector-only" \
+  " bulk operations that search a list once per item)\n" \
+  " {y--perf-m1q} \t also report M1q findings: a loop that keeps, per" \
+  " iteration, a copy whose size grows with the iterations (each prefix of" \
+  " a path, a snapshot of a growing buffer per item), so that the copies" \
+  " take quadratic memory\n" \
+  " {y--perf-m1q-only} \t report only the M1q findings; the detector-only" \
   " options {y--perf-address-space-only}," \
   " {y--perf-critical-sections-only}, {y--perf-x1-only}, {y--perf-s1-only}," \
-  " {y--perf-f9c-only}, {y--perf-j1-only}, {y--perf-l-only} and" \
-  " {y--perf-rt-only} can be combined: the findings of each selected class" \
-  " are reported, and with one of them {y--perf-address-space}," \
-  " {y--perf-critical-sections}, {y--perf-x1}, {y--perf-s1}, {y--perf-l}" \
-  " and {y--perf-rt} select their classes as" \
-  " well\n" \
+  " {y--perf-f9c-only}, {y--perf-j1-only}, {y--perf-l-only}," \
+  " {y--perf-rt-only} and {y--perf-m1q-only} can be combined: the findings" \
+  " of each selected class are reported, and with one of them" \
+  " {y--perf-address-space}, {y--perf-critical-sections}, {y--perf-x1}," \
+  " {y--perf-s1}, {y--perf-l}, {y--perf-rt} and {y--perf-m1q} select their" \
+  " classes as well\n" \
   " {y--perf-threaded-clients} {ufile} \t read, per function, the client" \
   " packages that start threads and call it (lines: function, count," \
   " packages separated by commas); a library's P1 finding needs that the" \
@@ -301,7 +311,10 @@ struct perf_workt
     /// A system call that moves a few bytes, syncs or flushes per
     /// iteration (S1): n system calls -> n/B with a buffer of B bytes,
     /// categorised by the trip count.
-    SYSTEM_CALLS
+    SYSTEM_CALLS,
+    /// A copy kept per iteration whose size grows with the iterations
+    /// (M1q): peak memory O(n^2) -> O(n), categorised by the trip count.
+    RETAINED_COPIES
   };
   kindt kind = kindt::QUADRATIC;
   /// TRAVERSAL: the call that traverses, the pointer to the traversed
@@ -340,7 +353,7 @@ struct perf_finding_capt
 /// One finding or one dropped candidate.
 struct perf_findingt
 {
-  /// F1, F2, F4, F7, C1, RT, ...
+  /// F1, F2, F4, F7, C1, S1, RT, M1q, ...
   std::string finding_class;
   /// The form of the class, if the finding is of a form that is reported
   /// under an existing class: "F9c" (an F9 removal or insertion through a
@@ -393,10 +406,11 @@ struct perf_findingt
   /// with the library of each (perf_summary_databaset): the summaries of
   /// other models that the finding may rest on.
   std::map<irep_idt, irep_idt> external_summaries;
-  /// For C1 (critical sections): the ranking score, higher is more
-  /// promising (see perf_critical_sections.h).
+  /// For C1 (critical sections), S1 and M1q: the ranking score, higher is
+  /// more promising (see perf_critical_sections.h, perf_m1q_rank).
   double score = 0;
-  /// For C1: the features of the critical section (an object), else null.
+  /// For C1, S1 and M1q: the features of the finding (an object), else
+  /// null.
   jsont details;
 };
 
@@ -406,8 +420,14 @@ struct perf_findingt
 /// need (their analyses, such as local_may_aliast, do not take THROW and
 /// CATCH). The C++ and the JVM front ends produce these instructions. Call
 /// goto_functionst::update afterwards.
+/// The jumps that replace a THROW get the label perf_throw_label, so that
+/// M1q can tell the functions whose every path throws.
 /// \param [in,out] goto_functions: the functions of the model
 void perf_exceptions_to_exits(goto_functionst &goto_functions);
+
+/// The label of the jumps that perf_exceptions_to_exits puts in place of a
+/// THROW instruction.
+const char *const perf_throw_label = "perf$throw";
 
 /// Run the detectors on all functions of \p goto_model and write findings
 /// in the format selected by \p options: `json` (with `outfile`), `sarif`

@@ -1,0 +1,25 @@
+CORE
+main.c
+--perf-findings --perf-m1q-only --json -
+^EXIT=0$
+^SIGNAL=0$
+"class": "M1q"
+"function": "all_prefixes"
+"score": 2222.00
+"retention": "kept"
+"growth": "counter"
+"growth": "self"
+"growth": "member"
+"growth": "buffer"
+"function": "path_entries"
+"score": 2221.00
+"retention": "freed after the loop"
+"score": 2122.00
+"rank: 2122"
+"saving": "peak memory O\(n\^2\) -> O\(n\)"
+--
+"class": "F\d"
+--
+The JSON report of the M1q findings: the rank (score) from the size
+category, the retention (kept past the loop before freed after it), the
+evidence and whether the size grows by a constant, and the details.

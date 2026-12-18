@@ -1,0 +1,12 @@
+CORE
+main.c
+--perf-findings --perf-m1q-only --sarif -
+^EXIT=0$
+^SIGNAL=0$
+"id": "M1q"
+"text": "Quadratic retained copies: each iteration keeps a copy whose size grows with the iterations, so that peak memory is quadratic where linear suffices"
+"ruleId": "M1q"
+--
+"ruleId": "F\d"
+--
+The SARIF report has a rule M1q and its results.

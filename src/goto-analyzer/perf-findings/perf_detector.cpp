@@ -1193,7 +1193,7 @@ void perf_detectort::operator()()
                     perf_f9c_candidate(t, *f9c_only);
       }
     }
-    if(!f9c_loop && small_io == nullptr)
+    if(!f9c_loop && small_io == nullptr && !m1q)
       continue;
     ++loops;
     const loop_contextt loop =
@@ -1241,6 +1241,8 @@ void perf_detectort::operator()()
     }
     if(small_io != nullptr)
       detect_s1(loop);
+    if(m1q)
+      detect_m1q(loop);
 
     // A loop with a small constant number of iterations saves only a
     // constant amount of work.
@@ -1261,7 +1263,9 @@ void perf_detectort::operator()()
     for(auto it = findings.begin() + first_finding; it != findings.end(); ++it)
     {
       perf_gatingt *g =
-        it->finding_class == "S1" && s1_gating != nullptr ? s1_gating : gating;
+        it->finding_class == "S1" && s1_gating != nullptr     ? s1_gating
+        : it->finding_class == "M1q" && m1q_gating != nullptr ? m1q_gating
+                                                              : gating;
       if(g != nullptr)
         g->gate(context, loop, trip_count, *it);
     }

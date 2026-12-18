@@ -1,0 +1,27 @@
+CORE
+Pointers
+--no-lazy-methods --perf-findings --perf-m1q-only --perf-show-dropped --perf-show-small -cp target/classes
+^EXIT=0$
+^SIGNAL=0$
+^perf-findings: 3 findings, 1 dropped candidates
+^Pointers\.java:42: M1q \[proven\] in Pointers\.forPath\(Pointers\$Context\): fullPath\(tail, context->name\)$
+^  note: the copy's size grows with `tail`: the loop sets `tail` to the copy, or to an object that keeps the copy \(line 42\): each copy contains the previous one$
+^  note: the copy is passed on: `<init>\(.*\)` keeps it in a new object \(line 42\), which is linked into the chain `tail` \(line 42\)$
+^Pointers\.java:53: M1q \[proven\] in Pointers\.snapshots\(java\.lang\.String\[\]\): toString\(sb\)$
+^  note: the copy's size grows with `sb`: `perf_jvm::StringBuilder\.append:\(Ljava/lang/String;\)` grows it by n per call \(from its summary\) \(line 52\)$
+^Pointers\.java:62: M1q \[proven\] in Pointers\.prefixes\(java\.lang\.String\): substring\(s, 0, i \+ 1\)$
+^  note: the copy's size grows with `i`: the loop increases `i` by a constant \(line 61\)$
+^Pointers\.java:106: dropped M1q candidate in Pointers\.matchToken\(java\.lang\.String, java\.lang\.String\): substring\(expected, 0, i\)$
+^  reason: the copy is not kept: `fail\(.*\)` always throws: the copy is made for an error \(line 106\)$
+--
+^Pointers\.java:\d+: .*in Pointers\.(links|labels)
+^Pointers\.java:\d+: F\d
+--
+M1q on JVM bytecode: list nodes that each keep the full path of their
+suffix, built from the previous node's path (forPath, the shape of
+jackson-core's JsonPointer before 2.14), a snapshot of a growing
+StringBuilder per item (snapshots), and each prefix of a string
+(prefixes). Negative: nodes that link to their parent and keep only their
+own name (links), a new builder per item (labels), and a prefix copied
+only for the message of an exception that ends the loop (matchToken,
+dropped).

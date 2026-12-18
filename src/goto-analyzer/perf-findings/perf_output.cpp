@@ -230,6 +230,10 @@ static const char *class_description(const std::string &finding_class)
   if(finding_class == "RT-cap")
     return "Growth and retention: a buffer of a long-lived object that "
            "grows to the largest message and never shrinks";
+  if(finding_class == "M1q")
+    return "Quadratic retained copies: each iteration keeps a copy whose "
+           "size grows with the iterations, so that peak memory is "
+           "quadratic where linear suffices";
   return "Quadratic accumulation: each append costs time linear in the size "
          "accumulated so far";
 }
@@ -237,10 +241,10 @@ static const char *class_description(const std::string &finding_class)
 static jsont sarif_report(const std::vector<perf_findingt> &findings)
 {
   json_arrayt rules;
-  const char *const ids[]{"F1",    "F2",     "F4",       "F6",      "F7",
-                          "F8",    "P1",     "X1",       "X1p",     "X1b",
-                          "C1",    "S1",     "L-pad",    "L-chunk", "L-cap",
-                          "P-max", "RT-ins", "RT-cache", "RT-pool", "RT-cap"};
+  const char *const ids[]{
+    "F1",    "F2",    "F4",     "F6",       "F7",      "F8",     "P1",
+    "X1",    "X1p",   "X1b",    "C1",       "S1",      "L-pad",  "L-chunk",
+    "L-cap", "P-max", "RT-ins", "RT-cache", "RT-pool", "RT-cap", "M1q"};
   for(const char *id : ids)
   {
     json_objectt rule;

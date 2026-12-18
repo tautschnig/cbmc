@@ -151,6 +151,10 @@ public:
   /// If set, the S1 findings are gated by this gating instead of `gating`
   /// (with a time budget of the loop bound analysis of their own).
   perf_gatingt *s1_gating = nullptr;
+  /// If set, the M1q findings are gated by this gating instead of `gating`
+  /// (with a time budget of the loop bound analysis of their own, so that
+  /// they do not change the size categories of the other findings).
+  perf_gatingt *m1q_gating = nullptr;
 
   /// The appends with a cache of the model and of the summary files read
   /// (F8); none if not set.
@@ -169,6 +173,9 @@ public:
   /// the F9c findings are those of a run of all detectors. The S1 findings
   /// (with `small_io`) are kept as well.
   const std::set<irep_idt> *f9c_only = nullptr;
+  /// If set (`--perf-m1q` or `--perf-m1q-only`), the detector for M1q runs
+  /// in every loop (perf_detect_m1q.cpp), also with `detectors_only`.
+  bool m1q = false;
 
   std::size_t loops = 0;
   std::size_t bmc_checks = 0;
@@ -811,6 +818,162 @@ protected:
     const loop_contextt &loop,
     goto_programt::const_targett call,
     const perf_s1_opt &op);
+
+  /// M1q (perf_detect_m1q.cpp): a call in \p loop that makes a copy (or an
+  ///   allocation) in every iteration whose size grows with the
+  ///   iterations, and that the loop keeps per item (stores into an array
+  ///   element, a member of an object it allocates, or a container), so
+  ///   that the copies take O(n^2) bytes for n iterations.
+  void detect_m1q(const loop_contextt &loop);
+  /// M1q: how an argument of a copy grows with the iterations of a loop.
+  struct m1q_growtht
+  {
+    enum class kindt
+    {
+      /// A variable that the loop increases (a counter, a length).
+      COUNTER,
+      /// A pointer that the loop advances by a constant (a suffix).
+      CURSOR,
+      /// A member that a call in the loop, or the loop, increases.
+      MEMBER,
+      /// A buffer that a call in the loop appends to.
+      BUFFER,
+      /// A variable that the loop sets to the copy (or to an object that
+      /// keeps the copy): each copy extends the previous one.
+      SELF
+    };
+    kindt kind = kindt::COUNTER;
+    /// The growing variable, member or buffer, as source text.
+    std::string what;
+    /// How it grows, for the notes.
+    std::string how;
+    /// True if it grows by a constant per iteration (or by the previous
+    /// copy), false for a variable amount.
+    bool constant = false;
+    /// True if the growth rests on calls with unknown effects.
+    bool assumed = false;
+  };
+  /// M1q: \return how \p expr grows with the iterations of \p loop: an
+  ///   integer (a size, a length), or, if \p content, a pointer whose
+  ///   pointee is copied; \p copies are the variables that hold the
+  ///   results of the copies of the loop, \p growths the growths of the
+  ///   loop's calls (f7_sites); \p why gets the reason if a variable or
+  ///   member grows but is also reset in the loop
+  std::optional<m1q_growtht> m1q_growth(
+    const loop_contextt &loop,
+    const exprt &expr,
+    bool content,
+    const std::set<irep_idt> &copies,
+    const std::vector<f7_sitet> &growths,
+    std::size_t depth,
+    std::string &why) const;
+  /// M1q: \return how the loop grows the contents of the buffer that
+  ///   \p pointer (not assigned in the loop) points to, by appending to it
+  std::optional<m1q_growtht> m1q_buffer_growth(
+    const loop_contextt &loop,
+    const exprt &pointer,
+    const std::set<irep_idt> &copies,
+    const std::vector<f7_sitet> &growths,
+    std::size_t depth,
+    std::string &why) const;
+  /// M1q: \return the arguments (sources and sizes) of the copy that the
+  ///   function \p function, which has a body, returns, in terms of its
+  ///   parameters; none if it does not only return copies (or NULL)
+  std::optional<std::vector<exprt>>
+  m1q_wrapper(const irep_idt &function, std::size_t depth) const;
+  /// M1q: the results of m1q_wrapper at depth 0.
+  mutable std::map<irep_idt, std::optional<std::vector<exprt>>> m1q_wrappers;
+  /// M1q: where the copies of a candidate go.
+  struct m1q_retentiont
+  {
+    enum class kindt
+    {
+      /// Neither stored nor freed in the loop.
+      NONE,
+      /// Stored into the same location in every iteration.
+      FIXED,
+      /// Passed to a call that may keep it.
+      MAYBE,
+      /// Kept per item: an array element at a varying index, a member of an
+      /// object the loop allocates (and keeps), a container.
+      PER_ITEM,
+      /// Not kept: freed in the same iteration, reallocated (one block that
+      /// grows), or passed to a function that always throws.
+      FREED
+    };
+    kindt kind = kindt::NONE;
+    /// How, as source text with the line.
+    std::string how;
+    /// The variable that holds the items (the array, the list, the
+    /// container), for the search of its release after the loop.
+    std::optional<irep_idt> container;
+    /// True if the retention rests on a call with unknown effects.
+    bool assumed = false;
+
+    /// \return the stronger of \p a and \p b (FREED over PER_ITEM over
+    ///   MAYBE over FIXED over NONE)
+    static const m1q_retentiont &
+    stronger(const m1q_retentiont &a, const m1q_retentiont &b)
+    {
+      return static_cast<int>(b.kind) > static_cast<int>(a.kind) ? b : a;
+    }
+  };
+  /// M1q: \return the retention of a value stored at \p lhs by \p at in
+  ///   \p loop (whose copy is made by \p site): per item if the
+  ///   destination changes with the iterations (an index that grows, a
+  ///   pointer that the loop assigns), or the retention of the object that
+  ///   the loop allocates and the value is stored into; else the same
+  ///   location in every iteration
+  m1q_retentiont m1q_store(
+    const loop_contextt &loop,
+    goto_programt::const_targett site,
+    const exprt &lhs,
+    goto_programt::const_targett at,
+    const std::set<irep_idt> &copies,
+    const std::vector<f7_sitet> &growths,
+    std::size_t depth) const;
+  /// M1q: \return where the values held by the variables \p values go in
+  ///   \p loop (other than at \p site): freed, passed to a function that
+  ///   always throws, stored (m1q_store), inserted into a container, kept
+  ///   in a new object (a JVM constructor), linked into a chain, or passed
+  ///   to a call that may keep them; the strongest of these
+  m1q_retentiont m1q_retention(
+    const loop_contextt &loop,
+    goto_programt::const_targett site,
+    const std::set<irep_idt> &values,
+    const std::set<irep_idt> &copies,
+    const std::vector<f7_sitet> &growths,
+    std::size_t depth) const;
+  /// M1q: \return false if \p definition (an assignment of \p variable
+  ///   in a loop, or of a local it copies) is a copy whose arguments do
+  ///   not mention \p variable: the loop then sets \p variable to
+  ///   something that does not contain its old value (a reset), not to an
+  ///   extension
+  bool m1q_extends(
+    goto_programt::const_targett definition,
+    const irep_idt &variable,
+    std::size_t depth) const;
+  /// M1q: \return true if every path of \p function (a function with a
+  ///   body) throws an exception: reaches a jump that replaced a THROW
+  ///   (perf_throw_label) or a call of such a function (cached in
+  ///   m1q_throwing)
+  bool m1q_throws(const irep_idt &function, std::size_t depth) const;
+  mutable std::map<irep_idt, bool> m1q_throwing;
+  /// M1q: \return true if \p identifier is assigned, in \p loop, an object
+  ///   that the loop allocates
+  bool m1q_fresh(const loop_contextt &loop, const irep_idt &identifier) const;
+  /// M1q: \return the arguments of the copy that \p call (in the loop's
+  ///   function) makes and the lvalue that receives it (a variable, or a
+  ///   location the call stores it to), if it is a copy
+  std::optional<std::pair<std::vector<exprt>, exprt>>
+  m1q_copy(goto_programt::const_targett call) const;
 };
+
+/// M1q: rank the M1q findings of \p findings (perf_detect_m1q.cpp) by their
+/// size category, then whether the copies are kept past the loop or freed
+/// after it, then the evidence, then whether the size grows by a constant;
+/// they are moved after the other findings, highest rank first, and get a
+/// note with the rank.
+void perf_m1q_rank(std::vector<perf_findingt> &findings);
 
 #endif // CPROVER_GOTO_ANALYZER_PERF_FINDINGS_PERF_DETECTOR_H

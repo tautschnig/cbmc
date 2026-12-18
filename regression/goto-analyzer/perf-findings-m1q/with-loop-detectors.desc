@@ -1,0 +1,14 @@
+CORE
+union.c
+--perf-findings --perf-show-dropped --perf-show-small --perf-m1q
+^EXIT=0$
+^SIGNAL=0$
+^perf-findings: 3 findings, 0 dropped candidates
+^union.c:14: M1q \[proven\] in prefixes: strndup\(name, i \+ .*1\)$
+^union.c:39: F9 \[proven\] in consume: memmove\(
+^union.c:50: F2 \[proven\] in count_spaces: strlen\(s\)$
+--
+^warning
+--
+--perf-m1q reports the M1q findings together with those of the loop
+detectors.
