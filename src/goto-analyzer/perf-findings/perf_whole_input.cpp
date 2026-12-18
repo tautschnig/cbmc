@@ -296,6 +296,10 @@ enum class usaget
   RETAIN,
   /// Releases the buffer.
   FREE,
+  /// Keeps the buffer it is given for later reads at any position (a
+  /// FreeType memory face, a poppler document from bytes, a memory
+  /// stream): the input is needed as a whole.
+  KEEP,
   /// Returns a pointer to the data of its argument (a view of the same
   /// buffer, not a read).
   VIEW,
@@ -391,6 +395,15 @@ std::optional<usaget> library_usage(const std::string &name)
     {"qsort", usaget::RANDOM}, {"qsort_r", usaget::RANDOM},
     {"bsearch", usaget::RANDOM}, {"lfind", usaget::RANDOM},
     {"lsearch", usaget::RANDOM}, {"g_qsort_with_data", usaget::RANDOM},
+    {"FT_New_Memory_Face", usaget::KEEP}, {"FT_Open_Face", usaget::KEEP},
+    {"poppler_document_new_from_bytes", usaget::KEEP},
+    {"poppler_document_new_from_data", usaget::KEEP},
+    {"g_memory_input_stream_new_from_data", usaget::KEEP},
+    {"g_memory_input_stream_new_from_bytes", usaget::KEEP},
+    {"camel_stream_mem_new_with_buffer", usaget::KEEP},
+    {"fmemopen", usaget::KEEP}, {"xmlReadMemory", usaget::KEEP},
+    {"g_utf8_validate", usaget::CONSUME},
+    {"g_utf8_validate_len", usaget::CONSUME},
     {"g_hash_table_insert", usaget::RETAIN},
     {"g_hash_table_replace", usaget::RETAIN},
     {"g_hash_table_add", usaget::RETAIN}, {"g_ptr_array_add", usaget::RETAIN},
@@ -3097,6 +3110,25 @@ usest m1r_analysist::uses(
         continue;
       }
       if(
+        !callee.empty() && (read_all_primitive(name).has_value() ||
+                            read_functions().count(name) != 0))
+      {
+        // the next read into the buffer (in a loop around the read-all):
+        // it writes the buffer
+        continue;
+      }
+      if(usage == usaget::KEEP)
+      {
+        if(result.retained.empty())
+        {
+          result.retained = name +
+                            " keeps the buffer for reads at any "
+                            "position (" +
+                            where(t) + ")";
+        }
+        continue;
+      }
+      if(
         usage == usaget::LENGTH || usage == usaget::VIEW ||
         is_reallocation(name))
         continue;
@@ -3484,6 +3516,15 @@ void m1r_analysist::findings(
           "the buffer is returned to the caller, and the model "
           "has no call of " +
           perf_aspace_display_name(f.first);
+        dropped.push_back(std::move(finding));
+        continue;
+      }
+      if(!is_local(r.buffer))
+      {
+        finding.reason =
+          "the buffer escapes, its uses are not followed: it "
+          "is the global `" +
+          variable(r.buffer) + "`";
         dropped.push_back(std::move(finding));
         continue;
       }

@@ -1,0 +1,18 @@
+CORE
+keepers.c
+--perf-findings --perf-m1r-only --perf-show-dropped
+activate-multi-line-match
+^EXIT=0$
+^SIGNAL=0$
+perf-findings: whole input: 4 read-all operations \(0 returned to callers\), 1 M1r findings \(0 small\)
+keepers.c:47: M1r \[proven\] in show_all: g_file_get_contents\(.*\n(  [^\n]*\n)*  note: pass: a call of g_print \(keepers.c:49\), forward only
+keepers.c:34: dropped M1r candidate in font: g_file_get_contents\(.*\n  reason: the input is kept: FT_New_Memory_Face keeps the buffer for reads at any position \(keepers.c:35\)
+keepers.c:63: dropped M1r candidate in load_table: fread\(.*\n  reason: the buffer escapes, its uses are not followed: it is the global `table`
+keepers.c:76: dropped M1r candidate in validated: g_file_get_contents\(.*\n  reason: more than one pass: the loop at keepers.c:81; a call of g_utf8_validate \(keepers.c:79\)\n
+--
+^warning
+--
+A consumer that keeps the buffer for later reads at any position
+(FreeType's memory face) needs the whole input; the read-all of the next
+iteration of a loop over files writes the buffer and is no pass over it; a
+buffer in a global is used elsewhere; g_utf8_validate is a pass.
