@@ -2113,12 +2113,17 @@ private:
   bool saves_and_restores(const irep_idt &function, const std::string &key);
   std::map<std::pair<irep_idt, std::string>, bool> save_restore_cache;
   /// \return true if a jump before \p at in \p function tests a member or
-  ///   global with key \p key (location_of) for null
+  ///   global with key \p key (location_of) for null, directly or through
+  ///   a local that holds it (its definitions are loads of the member or
+  ///   fresh values); for a store \p store into an array element
+  ///   (`o->m[i]`), a test of the same element or of the element with the
+  ///   same index of a sibling array of the same object (`o->n[i]`)
   bool null_tested(
     const irep_idt &function,
     const local_factst &l,
     targett at,
-    const std::string &key) const;
+    const std::string &key,
+    const exprt *store = nullptr);
   /// \return true if \p expr in \p function is a constant, a string
   ///   literal, or a local that only gets such values
   bool constant_value(
@@ -5199,11 +5204,82 @@ bool perf_memory_analysist::null_tested(
   const irep_idt &function,
   const local_factst &l,
   targett at,
-  const std::string &key) const
+  const std::string &key,
+  const exprt *store)
 {
   const goto_functiont *body = body_of(function);
   if(body == nullptr || key.empty())
     return false;
+  // the store into an array element `o->m[i]`: its index and array
+  const exprt *element =
+    store != nullptr && skip_typecast(*store).id() == ID_index
+      ? &skip_typecast(*store)
+      : nullptr;
+  // a test of x stands for the member or global tested
+  const auto tests = [&](const exprt &x)
+  {
+    if(element != nullptr)
+    {
+      // the same element, or the same element of a sibling array of the
+      // same object (`if(o->n[i] == NULL) o->m[i] = alloc(...)`): one
+      // allocation per index value
+      if(x.id() != ID_index)
+        return false;
+      const index_exprt &a = to_index_expr(*element);
+      const index_exprt &b = to_index_expr(x);
+      if(skip_typecast(a.index()) != skip_typecast(b.index()))
+        return false;
+      if(skip_typecast(a.array()) == skip_typecast(b.array()))
+        return true;
+      const exprt &aa = skip_typecast(a.array());
+      const exprt &ba = skip_typecast(b.array());
+      return aa.id() == ID_member && ba.id() == ID_member &&
+             skip_typecast(to_member_expr(aa).compound()) ==
+               skip_typecast(to_member_expr(ba).compound());
+    }
+    if(location_of(function, l, x).key == key)
+      return true;
+    // a local that holds the member (`ctx = f->ctx; ... if(!ctx) f->ctx =
+    // ctx = alloc(...)`): its definitions are loads of the member or
+    // fresh values
+    if(
+      !is_local_symbol(x) ||
+      parameter_index(function, to_symbol_expr(x).get_identifier()))
+      return false;
+    bool load = false;
+    for(const auto &d :
+        definitions_of(function, to_symbol_expr(x).get_identifier()))
+    {
+      if(d->is_function_call())
+      {
+        if(l.fresh_at.count(d->location_number) == 0)
+          return false;
+        continue;
+      }
+      if(!d->is_assign())
+        return false;
+      const exprt &rhs = skip_typecast(d->assign_rhs());
+      if(
+        (rhs.id() == ID_member || rhs.id() == ID_symbol ||
+         rhs.id() == ID_dereference) &&
+        location_of(function, l, rhs).key == key)
+      {
+        load = true;
+        continue;
+      }
+      const auto values = eval(function, l, rhs);
+      if(
+        values.empty() ||
+        std::any_of(
+          values.begin(),
+          values.end(),
+          [](const valuet &v) { return v.kind != valuet::kindt::FRESH; }))
+      {
+        return false;
+      }
+    }
+    return load;
+  };
   for(const auto &t : body->body.instructions)
   {
     if(t.location_number >= at->location_number)
@@ -5223,7 +5299,7 @@ bool perf_memory_analysist::null_tested(
       const exprt &x = skip_typecast(c.operands()[i]);
       if(
         x.type().id() == ID_pointer && is_null_pointer(c.operands()[1 - i]) &&
-        location_of(function, l, x).key == key)
+        tests(x))
       {
         return true;
       }
@@ -6328,10 +6404,21 @@ void perf_memory_analysist::make_sites()
       retention(site, v, i);
       for(const auto &fate : l.fresh_fates[i])
       {
+        // a store into a member or global, or into an element of an array
+        // member (one allocation per index value)
+        const bool element =
+          fate.kind == perf_memory_fatet::kindt::INSERT &&
+          fate.style == "array" && fate.at->is_assign() &&
+          skip_typecast(fate.at->assign_lhs()).id() == ID_index;
         if(
-          fate.kind == perf_memory_fatet::kindt::STORE &&
+          (fate.kind == perf_memory_fatet::kindt::STORE || element) &&
           !fate.location.local &&
-          null_tested(lf->first, l, v.at, fate.location.key))
+          null_tested(
+            lf->first,
+            l,
+            v.at,
+            fate.location.key,
+            fate.at->is_assign() ? &fate.at->assign_lhs() : nullptr))
         {
           site.lazy = true;
         }

@@ -1,0 +1,24 @@
+CORE
+lazy.c
+--perf-findings --perf-rt-only --perf-show-dropped
+^EXIT=0$
+^SIGNAL=0$
+^perf-findings: retention: 1 RT findings \(0 RT-ins, 0 RT-cache, 1 RT-pool, 0 RT-cap\), 3 dropped$
+^lazy.c:83: RT \[assumed\] in add_signal: _talloc_zero\(global sig_state, .*\)$
+^lazy.c:42: dropped RT candidate in ssl_io_filter_coalesce: apr_palloc
+^lazy.c:75: dropped RT candidate in add_signal: _talloc_zero
+^lazy.c:79: dropped RT candidate in add_signal: _talloc_zero
+^  reason: a lazy initialisation: the member or global it is stored into is tested for null before$
+--
+^lazy.c:(42|75|79): RT
+^warning
+--
+Lazy initialisations that the first RT pilot did not see: a store into a
+filter's context member under a null test of a local that holds the
+member (httpd's ssl_io_filter_coalesce), a store into an element of an
+array member under a null test of the same element (samba's tevent
+sig_info[signum]), and a store into an element under a null test of the
+element with the same index of a sibling array of the same object
+(oldact[signum] under sig_handlers[signum]). They are dropped as lazy.
+A store into an element under a test of another index is reported. The
+parent commit reported all four.
