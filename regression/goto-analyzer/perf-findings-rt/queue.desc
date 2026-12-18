@@ -1,0 +1,21 @@
+CORE
+queue.c
+--perf-findings --perf-rt-only --perf-show-dropped
+^EXIT=0$
+^SIGNAL=0$
+^perf-findings: retention: 1 RT findings \(1 RT-ins, 0 RT-cache, 0 RT-pool, 0 RT-cap\), 1 dropped$
+^queue.c:77: RT \[proven\] in log_append: insertion into log.\{first,last\} \(linked-list\) by linked-list$
+^queue.c:47: dropped RT candidate in queue_enqueue: insertion into queue_handle_.\{head,tail\}
+^  reason: removed at event-loop frequency: unlink in queue_dequeue queue.c:66
+--
+^queue.c:\d+: RT .*queue_handle_
+^queue.c:\d+: .*insertion into (queue_handle_|log)\.(head|tail|first|last) 
+^warning
+--
+A queue whose handle keeps the head and the tail of one list (FRR's
+pceplib queue_handle: enqueue appends at the tail and sets both when the
+queue is empty, `handle->head = handle->tail = new_node`; dequeue unlinks
+the head). The two members are one container, queue_handle_.{head,tail},
+whose dequeue balances the enqueue. A log with a first and a last member
+that nothing unlinks is one container and reported once. The parent
+commit reported the queue's tail as never emptied and the log twice.

@@ -10,8 +10,7 @@ main.c
 ^\{"fact":"container",.*"inserts":\[\{"evicts":true,"frequency":"per-request","how":"linked-list","where":"on_readable main.c:\d+"\}\],"key":"global:lru",.*"how":"unlink-middle"
 ^\{"fact":"container",.*"inserts":\[\{"frequency":"one-off","how":"linked-list","oneOff":true,"where":"load_config main.c:\d+"\}\],"key":"global:config_list",.*"removalCount":0,
 ^\{"fact":"container",.*"key":"global:connections",.*"removals":\[\{"frequency":"none","how":"unlink","paired":true,"where":"conn_close main.c:\d+"\}
-^\{"fact":"container","insertCount":1,"inserts":\[\{"frequency":"one-off","how":"linked-list","oneOff":true,"where":"channel_construct main.c:\d+"\}\],"key":"channels.root",
-^\{"fact":"container","insertCount":2,"inserts":\[\{"frequency":"one-off","how":"linked-list-tail","oneOff":true,"where":"channel_construct main.c:\d+"\},.*"key":"channels.last",
+^\{"fact":"container","insertCount":3,"inserts":\[\{"frequency":"one-off","how":"linked-list","oneOff":true,"where":"channel_construct main.c:\d+"\},.*"key":"channels.\{last,root\}",
 ^\{"fact":"container","insertCount":1,"inserts":\[\{"frequency":"per-request","how":"linked-list","where":"message_add main.c:\d+"\}\],"key":"global:msg_chain_end",.*"removals":\[\{"frequency":"loop","how":"free","paired":true,"via":"the list of global:msg_chain","where":"message_flush main.c:\d+"\}
 ^\{"containers":\d+,"fact":"model","forksPerConnection":false,"library":false,
 --
@@ -26,7 +25,8 @@ helper's summary); a list whose insertion is guarded by a count compared
 with a limit; an LRU list whose oldest node is unlinked where a node is
 added; a list filled at configuration time; a connection list whose node is
 unlinked in a close function; a list built at configuration time by
-appending at its tail (the head and the tail pointer get the insertions);
+appending at its tail (the head and the tail pointer, both assigned the
+new node, are one container that gets the insertions);
 a list whose tail is a pointer to the last link (`*tail = m; tail =
 &m->next`), whose removals are those of the list the tail pointer is set to
 point to (msg_chain, emptied by message_flush).

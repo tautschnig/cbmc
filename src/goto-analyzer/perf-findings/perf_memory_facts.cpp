@@ -2080,6 +2080,12 @@ private:
     const std::string &name,
     std::size_t depth);
   void make_containers();
+  /// \return the members of a struct type that hold the two ends of one
+  ///   list (`h->head = h->tail = n`: two members of the same object that
+  ///   point to the same node type, other than the node type's own links,
+  ///   assigned the same local in nearby assignments), each mapped to one
+  ///   key for both (`queue_handle_.{head,tail}`)
+  std::map<std::string, std::string> list_ends() const;
   /// Set the frees of the talloc allocation \p site (fresh value \p index
   /// of the facts \p l of its function): perf_allocation_sitet::own_free,
   /// own_free_every_path and type_free.
@@ -6601,8 +6607,118 @@ void perf_memory_analysist::individual_frees(
   }
 }
 
+std::map<std::string, std::string> perf_memory_analysist::list_ends() const
+{
+  // the member's key, if it points to a node type that is not its struct
+  const auto end_key = [this](const exprt &lhs, irep_idt &node)
+  {
+    const exprt &e = skip_typecast(lhs);
+    if(
+      e.id() != ID_member ||
+      to_member_expr(e).compound().type().id() != ID_struct_tag)
+    {
+      return std::string{};
+    }
+    const irep_idt &tag =
+      to_struct_tag_type(to_member_expr(e).compound().type()).get_identifier();
+    const auto n = pointee_tag(e.type());
+    if(
+      !n.has_value() || *n == tag ||
+      !self_member(*n, goto_model.symbol_table).has_value())
+    {
+      return std::string{};
+    }
+    node = *n;
+    return tag_name(tag) + "." +
+           id2string(to_member_expr(e).get_component_name());
+  };
+  std::map<std::string, std::set<std::string>> together;
+  for(const auto &f : goto_model.goto_functions.function_map)
+  {
+    if(!f.second.body_available())
+      continue;
+    const auto &instructions = f.second.body.instructions;
+    for(auto t = instructions.begin(); t != instructions.end(); ++t)
+    {
+      if(!t->is_assign())
+        continue;
+      irep_idt node;
+      const std::string first = end_key(t->assign_lhs(), node);
+      const exprt &value = skip_typecast(t->assign_rhs());
+      if(first.empty() || !is_local_symbol(value))
+        continue;
+      // the next assignments, up to one that writes the local
+      std::size_t steps = 0;
+      for(auto u = std::next(t); u != instructions.end() && steps < 8;
+          ++u, ++steps)
+      {
+        if(!u->is_assign())
+          continue;
+        if(skip_typecast(u->assign_lhs()) == value)
+          break;
+        irep_idt other_node;
+        const std::string second = end_key(u->assign_lhs(), other_node);
+        if(
+          second.empty() || second == first || other_node != node ||
+          skip_typecast(u->assign_rhs()) != value ||
+          skip_typecast(
+            to_member_expr(skip_typecast(u->assign_lhs())).compound()) !=
+            skip_typecast(
+              to_member_expr(skip_typecast(t->assign_lhs())).compound()))
+        {
+          continue;
+        }
+        together[first].insert(second);
+        together[second].insert(first);
+      }
+    }
+  }
+  // one key per group of members, `tag.{a,b}` in the order of the names
+  std::map<std::string, std::string> result;
+  std::set<std::string> done;
+  for(const auto &entry : together)
+  {
+    if(done.count(entry.first) != 0)
+      continue;
+    std::set<std::string> group{entry.first};
+    std::vector<std::string> work{entry.first};
+    while(!work.empty())
+    {
+      const std::string k = work.back();
+      work.pop_back();
+      const auto o = together.find(k);
+      if(o == together.end())
+        continue;
+      for(const auto &x : o->second)
+      {
+        if(group.insert(x).second)
+          work.push_back(x);
+      }
+    }
+    const std::string tag = entry.first.substr(0, entry.first.rfind('.'));
+    std::string key = tag + ".{";
+    for(const auto &g : group)
+    {
+      key += (key.back() == '{' ? "" : ",") + g.substr(g.rfind('.') + 1);
+      done.insert(g);
+    }
+    key += "}";
+    for(const auto &g : group)
+      result[g] = key;
+  }
+  return result;
+}
+
 void perf_memory_analysist::make_containers()
 {
+  // the head and tail members of one list (`h->head = h->tail = n`): one
+  // container
+  const std::map<std::string, std::string> alias = list_ends();
+  const auto alias_of = [&alias](const std::string &key)
+  {
+    const auto a = alias.find(key);
+    return a == alias.end() ? key : a->second;
+  };
   // removals from the middle of lists of a node type, when the list is not
   // known
   std::map<std::string, std::vector<perf_container_opt>> middle;
@@ -6625,7 +6741,7 @@ void perf_memory_analysist::make_containers()
     // kind: 0 insertion, 1 removal, 2 lookup
     const auto add = [&](const container_eventt &e, int kind)
     {
-      const std::string &key = e.location.container();
+      const std::string key = alias_of(e.location.container());
       if(
         e.from_model_callee && kind == 0 && !e.origin.empty() &&
         lifted[e.origin].size() < 32)
@@ -6815,7 +6931,7 @@ void perf_memory_analysist::make_containers()
     const irep_idt &function = entry.first;
     for(const auto &e : entry.second.lookups)
     {
-      const auto c = containers.find(e.location.container());
+      const auto c = containers.find(alias_of(e.location.container()));
       if(c == containers.end() || c->second.lookups.size() >= 16)
         continue;
       perf_container_opt op;
