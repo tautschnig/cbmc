@@ -2053,10 +2053,15 @@ private:
   /// \return how often \p function runs to remove from a container that it
   ///   reaches from its parameter \p root: the strongest evidence of its
   ///   callers' calls, without the calls of callers that free the object
-  ///   they pass (the end of the container's owner); ONE_OFF if every
-  ///   caller does; the evidence's text in \p text
-  perf_instance_kindt
-  removal_entry(const irep_idt &function, std::size_t root, std::string &text);
+  ///   they pass (the end of the container's owner) unless that object is
+  ///   a node of the container (\p node, the node type's display name: its
+  ///   free ends the element, not the owner); ONE_OFF if every caller frees
+  ///   the owner; the evidence's text in \p text
+  perf_instance_kindt removal_entry(
+    const irep_idt &function,
+    std::size_t root,
+    std::string &text,
+    const std::string &node = {});
   /// \return the frequency of the registrations of the cleanup function
   ///   \p function, with their text in \p text
   perf_instance_kindt
@@ -5007,11 +5012,29 @@ bool perf_memory_analysist::constant_value(
 perf_instance_kindt perf_memory_analysist::removal_entry(
   const irep_idt &function,
   std::size_t root,
-  std::string &text_out)
+  std::string &text_out,
+  const std::string &node)
 {
   const auto c = callers.find(function);
   if(c == callers.end())
     return perf_instance_kindt::NONE;
+  // the parameter points to a node of the container: a caller that frees
+  // it frees the element it unlinked (rsyslog's `unlinkSess(pSess)`, then
+  // `destructSess(pSess)`), which happens as often as that caller runs
+  bool element = false;
+  const symbolt *symbol = lookup(function);
+  if(!node.empty() && symbol != nullptr)
+  {
+    if(symbol->type.id() == ID_code)
+    {
+      const auto &parameters = to_code_type(symbol->type).parameters();
+      if(root < parameters.size())
+      {
+        const auto tag = pointee_tag(parameters[root].type());
+        element = tag.has_value() && tag_name(*tag) == node;
+      }
+    }
+  }
   perf_instance_kindt best = perf_instance_kindt::NONE;
   std::string freed_by;
   bool other = false;
@@ -5023,7 +5046,7 @@ perf_instance_kindt perf_memory_analysist::removal_entry(
       continue;
     const auto f = facts.find(site.caller);
     bool frees = false;
-    if(f != facts.end())
+    if(f != facts.end() && !element)
     {
       for(const auto &v : eval(site.caller, f->second, arguments[root]))
       {
@@ -6187,8 +6210,11 @@ void perf_memory_analysist::make_containers()
         if(kind == 1 && e.location.root.has_value())
         {
           std::string t;
-          const perf_instance_kindt k =
-            removal_entry(function, *e.location.root, t);
+          const perf_instance_kindt k = removal_entry(
+            function,
+            *e.location.root,
+            t,
+            e.node.has_value() ? tag_name(*e.node) : c.node);
           if(!t.empty())
           {
             op.entry = k;

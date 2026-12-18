@@ -1,0 +1,23 @@
+CORE
+sessions.c
+--perf-findings --perf-rt-only --perf-show-dropped
+^EXIT=0$
+^SIGNAL=0$
+^perf-findings: retention: 1 RT findings \(1 RT-ins, 0 RT-cache, 0 RT-pool, 0 RT-cap\), 1 dropped$
+^sessions.c:112: RT \[proven\] in main: insertion into server.history \(linked-list\) by linked-list$
+^  note: removal \(end-of-life\): unlink in drop_history sessions.c:89 \(one-off\)$
+^sessions.c:64: dropped RT candidate in add_sess: insertion into server.sessions
+^  reason: removed at event-loop frequency: unlink in unlink_sess sessions.c:49 \(in the event loop of main at sessions.c:106, called by add_sess\)$
+--
+^sessions.c:\d+: RT .*server.sessions
+^warning
+--
+A server's session list whose sessions are unlinked by a function that
+gets only the session (rsyslog's imptcp unlinkSess, which reaches the list
+through pSess->pLstn->pSrv): every caller frees the session afterwards
+(close_sess when asked to, the error path of add_sess), but the freed
+object is the list's node, so the unlinking runs as often as its callers
+and the list is dropped as balanced. A history list unlinked only by a
+function whose caller frees the list's owner (the server) is still
+reported, with that removal as end-of-life. The parent commit reported
+both lists.
