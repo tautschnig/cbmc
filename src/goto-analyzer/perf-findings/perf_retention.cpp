@@ -588,6 +588,22 @@ void retention_detectort::containers()
       drop(f, "the container is a member of a request object (" + owner + ")");
       continue;
     }
+    // reached from a parameter that points to a request object in every
+    // insertion per request (nginx's r->headers_out.headers)
+    const bool in_request = std::all_of(
+      inserts.begin(),
+      inserts.end(),
+      [](const perf_container_opt *op)
+      { return !op->request_parameter.empty(); });
+    if(in_request)
+    {
+      drop(
+        f,
+        "the container is reached from a request object (a parameter of "
+        "type " +
+          main.request_parameter + ")");
+      continue;
+    }
     if(c.root != "global" && c.root != "long-lived")
     {
       if(!(program == programt::LIBRARY && c.root == "parameter"))

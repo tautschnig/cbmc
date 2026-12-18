@@ -668,6 +668,11 @@ struct perf_container_opt
   /// is capped).
   std::vector<std::string> capped_callers;
   std::size_t uncapped_callers = 0;
+  /// The container is reached from a parameter of the function whose type
+  /// points to a request object (a struct named for a request, a stream or
+  /// a transaction: httpd's request_rec, nginx's ngx_http_request_t): its
+  /// name, else empty.
+  std::string request_parameter;
 };
 
 /// A container, by its type-based key.

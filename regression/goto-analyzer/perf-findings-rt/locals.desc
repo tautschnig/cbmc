@@ -1,0 +1,19 @@
+CORE
+locals.c
+--perf-findings --perf-rt-only --perf-show-dropped
+^EXIT=0$
+^SIGNAL=0$
+^perf-findings: retention: 0 RT findings \(0 RT-ins, 0 RT-cache, 0 RT-pool, 0 RT-cap\), 2 dropped$
+^locals.c:58: dropped RT candidate in add_server: insertion into daemon_state.local_domains
+^  reason: removed at per-request frequency: unlink in mark_servers locals.c:\d+
+^locals.c:65: dropped RT candidate in add_header: insertion into headers.first
+^  reason: the container is reached from a request object \(a parameter of type http_request\)$
+--
+^locals.c:\d+: RT
+^warning
+--
+A list emptied through a local that holds a node's link (`next =
+serv->next; ... *up = next;`, dnsmasq's mark_servers) before it is filled
+again, and a list in a struct member of a request object that a request
+handler gets as a parameter (nginx's r->headers_out.headers). The parent
+commit reported both.

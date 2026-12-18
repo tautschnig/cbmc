@@ -3451,6 +3451,34 @@ void perf_memory_analysist::analyse_assignment(
       }
     }
   }
+  // unlinking through a local that holds a node's link (`next =
+  // serv->next; ... *up = next;`)
+  else if(node_pointer && is_local(rhs))
+  {
+    const std::string prefix = tag_name(*node) + ".";
+    bool link = false;
+    for(const auto &v : values)
+    {
+      if(
+        v.kind == valuet::kindt::LOAD && v.location.key.rfind(prefix, 0) == 0 &&
+        is_self_member(
+          *node, v.location.key.substr(prefix.size()), goto_model.symbol_table))
+      {
+        link = true;
+      }
+    }
+    for(const auto &x : locations)
+    {
+      if(!link || l.removes.size() >= 256)
+        break;
+      container_eventt c;
+      c.location = x;
+      c.how = "unlink";
+      c.at = t;
+      c.node = node;
+      l.removes.push_back(c);
+    }
+  }
   // clearing the head of a list (not the initialisation of a fresh
   // object's member)
   if(rhs.is_zero() && node_pointer)
@@ -6001,6 +6029,24 @@ void perf_memory_analysist::make_containers()
                  ? e.via
                  : e.via + " (" + e.origin + ")";
       op.paired = paired;
+      if(e.location.root.has_value())
+      {
+        const symbolt *f = lookup(function);
+        if(f != nullptr && f->type.id() == ID_code)
+        {
+          const auto &parameters = to_code_type(f->type).parameters();
+          if(*e.location.root < parameters.size())
+          {
+            const auto tag = pointee_tag(parameters[*e.location.root].type());
+            if(
+              tag.has_value() && pool_class_of_names(tag_name(*tag), {}) ==
+                                   perf_pool_classt::REQUEST)
+            {
+              op.request_parameter = tag_name(*tag);
+            }
+          }
+        }
+      }
       bool one_off = false;
       const auto evidence = evidence_of(function, e.at, one_off);
       op.frequency = perf_instance_kindt::NONE;
