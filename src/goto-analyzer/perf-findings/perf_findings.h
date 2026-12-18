@@ -52,6 +52,10 @@ Author: Michael Tautschnig
 ///   loop keeps a copy whose size grows with the iterations (a prefix, a
 ///   snapshot of a growing buffer, the full path of a list node), so that
 ///   peak memory is O(n^2) where O(n) suffices (perf_detect_m1q.cpp).
+/// - M1r whole input held for one forward pass (with --perf-m1r): the
+///   whole input is read into one buffer and processed by one pass that
+///   only moves forward, so that peak memory is proportional to the input
+///   (perf_whole_input.h).
 ///
 /// Each finding records the side conditions that make it valid and how they
 /// were established: by a sound static footprint analysis (`proven`), by a
@@ -97,6 +101,7 @@ class optionst;
   "(perf-l)(perf-l-only)" \
   "(perf-rt)(perf-rt-only)" \
   "(perf-m1q)(perf-m1q-only)" \
+  "(perf-m1r)(perf-m1r-only)" \
   "(perf-threaded-clients):" \
   "(perf-summaries-meta):(perf-interface-out):(perf-callee-report):" \
   "(perf-critical-sections)(perf-critical-sections-only)" \
@@ -178,6 +183,11 @@ class optionst;
   " long-lived pools and per-connection allocators that keep a request's" \
   " peak (RT-pool), and buffers that grow and never shrink (RT-cap)\n" \
   " {y--perf-rt-only} \t report only the RT findings\n" \
+  " {y--perf-m1r} \t also report M1r findings: the whole input (a file," \
+  " standard input, a socket) is read into one buffer and then processed" \
+  " in one pass that only moves forward, so that peak memory grows with" \
+  " the input where a bounded buffer would do\n" \
+  " {y--perf-m1r-only} \t report only the M1r findings\n" \
   " {y--perf-f9c-only} \t report only the F9 findings of pattern F9c" \
   " (removals and insertions through callees, in GLib's collections, and" \
   " front consumption of a buffer by memmove), the same ones as without" \
@@ -192,11 +202,11 @@ class optionst;
   " options {y--perf-address-space-only}," \
   " {y--perf-critical-sections-only}, {y--perf-x1-only}, {y--perf-s1-only}," \
   " {y--perf-f9c-only}, {y--perf-j1-only}, {y--perf-l-only}," \
-  " {y--perf-rt-only} and {y--perf-m1q-only} can be combined: the findings" \
-  " of each selected class are reported, and with one of them" \
-  " {y--perf-address-space}, {y--perf-critical-sections}, {y--perf-x1}," \
-  " {y--perf-s1}, {y--perf-l}, {y--perf-rt} and {y--perf-m1q} select their" \
-  " classes as well\n" \
+  " {y--perf-rt-only}, {y--perf-m1q-only} and {y--perf-m1r-only} can be" \
+  " combined: the findings of each selected class are reported, and with" \
+  " one of them {y--perf-address-space}, {y--perf-critical-sections}," \
+  " {y--perf-x1}, {y--perf-s1}, {y--perf-l}, {y--perf-rt}, {y--perf-m1q}" \
+  " and {y--perf-m1r} select their classes as well\n" \
   " {y--perf-threaded-clients} {ufile} \t read, per function, the client" \
   " packages that start threads and call it (lines: function, count," \
   " packages separated by commas); a library's P1 finding needs that the" \

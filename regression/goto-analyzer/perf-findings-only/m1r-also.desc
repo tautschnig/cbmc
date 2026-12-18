@@ -1,0 +1,12 @@
+CORE
+m1r.c
+--perf-findings --perf-show-dropped --perf-show-small --perf-s1-only --perf-m1r
+^EXIT=0$
+^SIGNAL=0$
+^m1r.c:16: M1r \[proven\] in fields: read\(client,
+^m1r.c:33: S1 \[proven\] in reply: write\(client,
+--
+^m1r.c:\d+: F\d
+^warning
+--
+With a detector-only option, --perf-m1r selects the M1r class as well.

@@ -234,6 +234,11 @@ static const char *class_description(const std::string &finding_class)
     return "Quadratic retained copies: each iteration keeps a copy whose "
            "size grows with the iterations, so that peak memory is "
            "quadratic where linear suffices";
+  if(finding_class == "M1r")
+    return "Whole input held for one forward pass: the whole input is read "
+           "into one buffer and processed by one pass that only moves "
+           "forward, so that peak memory grows with the input where a "
+           "bounded buffer would do";
   return "Quadratic accumulation: each append costs time linear in the size "
          "accumulated so far";
 }
@@ -241,10 +246,11 @@ static const char *class_description(const std::string &finding_class)
 static jsont sarif_report(const std::vector<perf_findingt> &findings)
 {
   json_arrayt rules;
-  const char *const ids[]{
-    "F1",    "F2",    "F4",     "F6",       "F7",      "F8",     "P1",
-    "X1",    "X1p",   "X1b",    "C1",       "S1",      "L-pad",  "L-chunk",
-    "L-cap", "P-max", "RT-ins", "RT-cache", "RT-pool", "RT-cap", "M1q"};
+  const char *const ids[]{"F1",    "F2",     "F4",       "F6",      "F7",
+                          "F8",    "P1",     "X1",       "X1p",     "X1b",
+                          "C1",    "S1",     "L-pad",    "L-chunk", "L-cap",
+                          "P-max", "RT-ins", "RT-cache", "RT-pool", "RT-cap",
+                          "M1q",   "M1r"};
   for(const char *id : ids)
   {
     json_objectt rule;

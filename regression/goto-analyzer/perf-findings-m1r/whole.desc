@@ -1,0 +1,28 @@
+CORE
+whole.c
+--perf-findings --perf-m1r-only
+activate-multi-line-match
+^EXIT=0$
+^SIGNAL=0$
+perf-findings: whole input: 4 read-all operations \(1 returned to callers\), 3 M1r findings \(0 small\)
+large-saving candidates:\nwhole.c:72: M1r \[proven\] in count_records: getc\(stdin\)\n  loop at whole.c:80
+whole.c:53: M1r \[proven\] in count_lines: read\(fd, \(void \*\)b, \(size_t\)st.st_size\)\n  loop at whole.c:55
+whole.c:33: M1r \[proven\] in count_words: slurp\(f, &length\)\n  loop at whole.c:35
+note: read-all: a loop that reads with getc, stores into `data` and grows it until the end of the input \(whole.c:72\)\n  note: input: standard-input: standard input \(`stdin`\)\n  note: pass: the loop at whole.c:80, forward only\n  note: lifetime: freed at whole.c:88
+note: read-all: a read of the file's size into `b` with read \(whole.c:53\)\n  note: input: command-line: the command line \(`argv` of main\)
+note: read-all: a loop that reads into `buffer` with fread and grows it until the end of the input \(whole.c:15\)\n  note: through: slurp \(whole.c:33\)\n  note: input: command-line: the command line \(`argv` of main\)\n  note: pass: the loop at whole.c:35, forward only
+note: program: a program \(main\), without an event loop around the read: a one-shot tool
+fix: process the input as it arrives, with a bounded buffer: .* keep the reads buffered, or the patch makes the small reads that S1 reports
+size: large, saving peak O\(n\) -> O\(B\)
+--
+dropped M1r
+in slurp
+^warning
+--
+The three read-all shapes of a one-shot tool, each followed by one forward
+pass: a slurp helper that grows its buffer until fread returns 0 (its
+caller holds the buffer and splits it with strtok), a read of the size
+that fstat gives, and standard input read byte by byte with getc into a
+buffer that grows (scanned with memchr). Each input comes from the command
+line or standard input, so each finding is a large-saving candidate. The
+helper's own read is not a finding: it returns the buffer.

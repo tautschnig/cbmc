@@ -1,0 +1,18 @@
+CORE
+daemon.c
+--perf-findings --perf-m1r-only
+activate-multi-line-match
+^EXIT=0$
+^SIGNAL=0$
+large-saving candidates:\ndaemon.c:30: M1r \[proven\] in handle: read_request\(fd, &length\)\n  loop at daemon.c:32
+note: input: network: a socket \(`accept`\)\n  note: pass: the loop at daemon.c:32, forward only\n  note: lifetime: freed at daemon.c:37\n  note: program: per request: in the event loop of main at daemon.c:65
+note: rank: 3322\n(  [^\n]*\n)*daemon.c:47: M1r \[proven\] in load_state: fread\(
+note: input: standard-input: standard input \(`stdin`\)
+note: program: a program \(main\), without an event loop around the read: a one-shot tool\n(  [^\n]*\n)*  note: rank: 3222
+--
+^warning
+--
+A request read whole from a socket (recv into a buffer that grows until
+the peer closes) in a function that the event loop of main calls per
+connection ranks above the one-shot read of standard input at start-up:
+the peak grows with each concurrent request.

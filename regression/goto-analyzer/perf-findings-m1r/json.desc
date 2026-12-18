@@ -1,0 +1,24 @@
+CORE
+whole.c
+--perf-findings --perf-m1r-only --json -
+^EXIT=0$
+^SIGNAL=0$
+"class": "M1r"
+"callee": "getc"
+"category": "large"
+"saving": "peak O\(n\) -> O\(B\)"
+"readAll": "read-loop"
+"readAll": "file-size"
+"readAll": "helper"
+"origins": \[ "standard-input" \]
+"pass": "the loop at whole.c:80"
+"program": "a program \(main\), without an event loop around the read: a one-shot tool"
+"site": "whole.c:72"
+"score": 3242.00
+"M1r/proven": 3
+--
+^warning
+--
+The JSON report has the M1r findings with their size gate, the details
+(how the input is read, its origins, the pass, the kind of program) and
+the rank as score.

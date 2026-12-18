@@ -1,0 +1,32 @@
+CORE
+negatives.c
+--perf-findings --perf-m1r-only --perf-show-dropped --perf-show-small
+activate-multi-line-match
+^EXIT=0$
+^SIGNAL=0$
+perf-findings: whole input: 9 read-all operations \(1 returned to callers\), 3 M1r findings \(3 small\)
+small findings \(not reported by default\):\nnegatives.c:132: M1r \[proven\] in mapped_lines: mmap\(
+size reason: a file mapping: its pages are page cache that the kernel can reclaim, not anonymous memory
+negatives.c:150: M1r \[proven\] in capped: read\(
+size reason: the size is compared with the constant 65536 at negatives.c:147
+negatives.c:34: M1r \[proven\] in read_settings: slurp\(f, &length\)
+note: input: constant: the constant path "/etc/example/settings"
+size reason: a constant path: a configuration or system file
+negatives.c:48: dropped M1r candidate in twice: slurp\(f, &length\)\n  reason: more than one pass: the loop at negatives.c:50; the loop at negatives.c:55
+negatives.c:72: dropped M1r candidate in random_access: read\(.*\n  reason: random access: the buffer is read at `b \+ \(signed long int\)offset`, an offset taken from its data \(negatives.c:78\)
+negatives.c:95: dropped M1r candidate in sort_lines: slurp\(f, &length\)\n  reason: the input is kept: a pointer into the buffer is stored in `lines\[
+negatives.c:118: dropped M1r candidate in mapped: mmap\(.*\n  reason: random access: the buffer is read at `m \+ \(signed long int\)offset`
+negatives.c:164: dropped M1r candidate in patterns: slurp\(f, &length\)\n  reason: more than one pass: `p` is set back to the start of the buffer in the loop at negatives.c:166
+--
+large-saving candidates
+findings of unknown size
+^warning
+--
+The shapes that need the whole input or that are small: two passes over
+the buffer (count, then sum), random access through offsets read from the
+file's header, line pointers kept for qsort (as sort and tac do), a
+mapping read at an offset from its data, and each of several patterns
+searched in the whole text (the cursor is set back to the start in the
+outer loop) are dropped; a constant configuration path, a size compared
+with a cap before the read, and a mapping read forward (page cache, not
+anonymous memory) are small.

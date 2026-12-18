@@ -22,6 +22,7 @@
         <module>perf-findings-iterators</module>
         <module>perf-findings-j1</module>
         <module>perf-findings-m1q</module>
+        <module>perf-findings-m1r</module>
         <module>perf-findings-recall</module>
         <module>perf-findings-strings</module>
     </modules>

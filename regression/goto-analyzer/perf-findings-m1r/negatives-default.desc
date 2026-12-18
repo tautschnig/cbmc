@@ -1,0 +1,12 @@
+CORE
+negatives.c
+--perf-findings --perf-m1r-only
+^EXIT=0$
+^SIGNAL=0$
+^perf-findings: 3 findings, 5 dropped candidates
+--
+M1r \[
+^warning
+--
+Without --perf-show-small and --perf-show-dropped, none of the shapes of
+negatives.c is reported.

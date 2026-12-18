@@ -1,0 +1,21 @@
+CORE
+M1r1
+--no-lazy-methods --perf-findings --perf-m1r-only --perf-show-dropped --perf-show-small -cp target/classes
+activate-multi-line-match
+^EXIT=0$
+^SIGNAL=0$
+large-saving candidates:\nM1r1\.java:10: M1r \[proven\] in M1r1\.countWords\(java\.lang\.String\): java\.nio\.file\.Files\.readAllLines\(
+note: pass: an iteration by perf_jvm::List\.iterator \(M1r1\.java:12\), forward only
+M1r1\.java:19: M1r \[proven\] in M1r1\.countLines\(java\.lang\.String\): java\.nio\.file\.Files\.readAllBytes\(.*\n  loop at M1r1\.java:21
+note: input: command-line: the command line \(`args` of main\)
+small findings \(not reported by default\):\nM1r1\.java:47: M1r \[proven\] in M1r1\.settings\(\): java\.nio\.file\.Files\.readAllLines\(
+note: input: constant: the constant path "/etc/example\.conf"
+M1r1\.java:29: dropped M1r candidate in M1r1\.first\(java\.lang\.String\): .*\n  reason: random access: java\.util\.Collections\.sort sorts or searches the buffer
+M1r1\.java:36: dropped M1r candidate in M1r1\.twice\(java\.lang\.String\): .*\n  reason: more than one pass: an iteration by perf_jvm::List\.iterator \(M1r1\.java:38\); an iteration by perf_jvm::List\.iterator \(M1r1\.java:40\)
+--
+^warning
+--
+JVM read-all methods (Files.readAllLines, Files.readAllBytes) of a path
+from the command line, then one pass: a for-each loop over the lines and
+an index loop over the bytes. The lines sorted (random access) or iterated
+twice are dropped; a constant configuration path is small.

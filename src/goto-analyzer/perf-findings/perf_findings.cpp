@@ -65,6 +65,7 @@ Author: Michael Tautschnig
 #include "perf_summary.h"
 #include "perf_util.h"
 #include "perf_visibility.h"
+#include "perf_whole_input.h"
 
 #include <algorithm>
 #include <chrono>
@@ -465,6 +466,8 @@ void perf_findings_options(const cmdlinet &cmdline, optionst &options)
     options.set_option("perf-rt-only", cmdline.isset("perf-rt-only"));
     options.set_option("perf-m1q", cmdline.isset("perf-m1q"));
     options.set_option("perf-m1q-only", cmdline.isset("perf-m1q-only"));
+    options.set_option("perf-m1r", cmdline.isset("perf-m1r"));
+    options.set_option("perf-m1r-only", cmdline.isset("perf-m1r-only"));
     if(cmdline.isset("perf-threaded-clients"))
     {
       options.set_option(
@@ -572,7 +575,8 @@ void perf_findings_options(const cmdlinet &cmdline, optionst &options)
          "perf-l-only",
          "perf-rt-only",
          "perf-m1q",
-         "perf-m1q-only"})
+         "perf-m1q-only",
+         "perf-m1r-only"})
     {
       if(cmdline.isset(option))
       {
@@ -626,8 +630,9 @@ int perf_findings(
     options.get_bool_option("perf-critical-sections");
   // The detector-only options select their classes; several select the
   // findings of each, together with the classes that --perf-address-space,
-  // --perf-critical-sections, --perf-x1, --perf-s1, --perf-l, --perf-rt and
-  // --perf-m1q add. Without one, the loop detectors run (and J1).
+  // --perf-critical-sections, --perf-x1, --perf-s1, --perf-l, --perf-rt,
+  // --perf-m1q and --perf-m1r add. Without one, the loop detectors run (and
+  // J1).
   const bool address_space_only =
     options.get_bool_option("perf-address-space-only");
   const bool critical_sections_only =
@@ -639,9 +644,10 @@ int perf_findings(
   const bool l_only = options.get_bool_option("perf-l-only");
   const bool rt_only = options.get_bool_option("perf-rt-only");
   const bool m1q_only = options.get_bool_option("perf-m1q-only");
+  const bool m1r_only = options.get_bool_option("perf-m1r-only");
   const bool loop_detectors = !address_space_only && !critical_sections_only &&
                               !x1_only && !s1_only && !f9c_only && !j1_only &&
-                              !l_only && !rt_only && !m1q_only;
+                              !l_only && !rt_only && !m1q_only && !m1r_only;
   const bool m1q = m1q_only || options.get_bool_option("perf-m1q");
   const bool address_space =
     address_space_only || options.get_bool_option("perf-address-space");
@@ -649,6 +655,7 @@ int perf_findings(
   const bool s1 = s1_only || options.get_bool_option("perf-s1");
   const bool layout = l_only || options.get_bool_option("perf-l");
   const bool rt = rt_only || options.get_bool_option("perf-rt");
+  const bool m1r = m1r_only || options.get_bool_option("perf-m1r");
   if(critical_sections)
   {
     perf_critical_section_optionst census_options;
@@ -660,7 +667,7 @@ int perf_findings(
       goto_model, census_options, message_handler, findings);
     if(
       critical_sections_only && !address_space && !x1 && !s1 && !f9c_only &&
-      !j1_only && !layout && !rt && !m1q)
+      !j1_only && !layout && !rt && !m1q && !m1r)
     {
       const auto end = std::chrono::steady_clock::now();
       statistics.seconds = std::chrono::duration<double>(end - start).count();
@@ -980,7 +987,7 @@ int perf_findings(
   // categories of the other classes' findings in the same model)
   std::unique_ptr<perf_gatingt> m1q_gating;
   std::optional<std::set<irep_idt>> exported;
-  if(address_space || x1 || layout || rt)
+  if(address_space || x1 || layout || rt || m1r)
   {
     const auto files = options.get_list_option("perf-input-files");
     if(files.size() == 1 && !options.get_bool_option("perf-no-visibility"))
@@ -1032,6 +1039,11 @@ int perf_findings(
       dropped,
       log);
   }
+  if(m1r)
+  {
+    perf_whole_input_findings(
+      goto_model, ns, exported, jvm_model, rust_model, findings, dropped, log);
+  }
   if(address_space)
   {
     perf_address_space_findings(
@@ -1051,6 +1063,21 @@ int perf_findings(
       perf_layout_rank(findings);
     if(rt)
       perf_retention_rank(findings);
+    if(m1r)
+      perf_whole_input_rank(findings);
+    // Show Rust and JVM functions by their demangled names, as below (for
+    // every class, so that a class's records do not depend on the other
+    // classes selected with it).
+    for(auto *list : {&findings, &dropped})
+    {
+      for(auto &finding : *list)
+      {
+        if(rust_model)
+          perf_rust_demangle(finding, ns);
+        if(jvm_model)
+          perf_jvm_demangle(finding, ns);
+      }
+    }
     const auto end = std::chrono::steady_clock::now();
     statistics.detectors_seconds =
       std::chrono::duration<double>(end - detectors_start).count();
@@ -1290,6 +1317,8 @@ int perf_findings(
     perf_retention_rank(findings);
   if(m1q)
     perf_m1q_rank(findings);
+  if(m1r)
+    perf_whole_input_rank(findings);
   if(small_io)
   {
     perf_small_io_rank(findings);

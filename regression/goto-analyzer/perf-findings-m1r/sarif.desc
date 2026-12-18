@@ -1,0 +1,12 @@
+CORE
+whole.c
+--perf-findings --perf-m1r-only --sarif -
+^EXIT=0$
+^SIGNAL=0$
+"id": "M1r"
+"ruleId": "M1r"
+Whole input held for one forward pass
+--
+^warning
+--
+The SARIF report names the M1r rule and its findings.

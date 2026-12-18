@@ -1,0 +1,19 @@
+CORE
+library.c
+--perf-findings --perf-m1r-only --perf-show-small
+activate-multi-line-match
+^EXIT=0$
+^SIGNAL=0$
+findings of unknown size:\nlibrary.c:22: M1r \[proven\] in count_fields: g_file_get_contents\(path, &contents, &length, \(GError \*\*\)0\)\n  loop at library.c:25
+note: read-all: the read-all function g_file_get_contents \(library.c:22\)\n  note: input: parameter: the parameter `path` of count_fields
+note: program: a library: the input is the caller's
+size reason: the input's origin is parameter
+small findings \(not reported by default\):\nlibrary.c:38: M1r \[proven\] in count_settings: g_file_get_contents\(
+note: input: environment, constant: the environment \(`g_get_user_config_dir`\); the constant path "example"; the constant path "settings.ini"
+size reason: a path from the environment: a configuration file
+--
+^warning
+--
+In a library (no main), GLib's g_file_get_contents of a path that the
+caller passes is of unknown size; the same of a file in the user's
+configuration directory is small.

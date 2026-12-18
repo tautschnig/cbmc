@@ -1,0 +1,12 @@
+CORE
+m1r.c
+--perf-findings --perf-show-dropped --perf-show-small --perf-m1r-only
+^EXIT=0$
+^SIGNAL=0$
+^perf-findings: 1 findings, 0 dropped candidates
+^m1r.c:16: M1r \[proven\] in fields: read\(client,
+--
+^m1r.c:\d+: (S1|F\d)
+^warning
+--
+--perf-m1r-only alone reports only the M1r finding.

@@ -1,0 +1,15 @@
+CORE
+m1r.c
+--perf-findings --perf-show-dropped --perf-show-small --perf-m1r-only --perf-s1-only
+^EXIT=0$
+^SIGNAL=0$
+^perf-findings: 2 findings, 1 dropped candidates
+^m1r.c:16: M1r \[proven\] in fields: read\(client,
+^m1r.c:33: S1 \[proven\] in reply: write\(client,
+--
+^m1r.c:\d+: F\d
+^warning
+--
+--perf-m1r-only with --perf-s1-only: the union of the M1r and the S1
+findings (the read of the request is no S1 candidate: it moves up to
+1 KiB); the loop detectors do not run.

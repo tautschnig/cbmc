@@ -1,0 +1,14 @@
+CORE
+m1r.c
+--perf-findings --perf-show-dropped --perf-show-small --perf-m1r
+^EXIT=0$
+^SIGNAL=0$
+^m1r.c:16: M1r \[proven\] in fields: read\(client,
+^m1r.c:41: F4 \[proven\] in join: strcat\(buffer,
+^m1r.c:48: F2 \[proven\] in count_spaces: strlen\(s\)$
+--
+^m1r.c:\d+: S1
+^warning
+--
+--perf-m1r with the loop detectors: M1r and the F findings, no S1 (not
+selected).
