@@ -1,0 +1,28 @@
+CORE
+Transient1
+--no-lazy-methods --perf-findings --perf-jm-only --perf-show-small -cp target/classes
+^EXIT=0$
+^SIGNAL=0$
+^large-saving candidates:$
+^Transient1\.java:52: J-M \[proven\] in Transient1\.names\(int\[\], java\.lang\.String\[\]\): put of a boxed Integer key
+^  note: the collection is a local collection returned by Transient1\.names\(int\[\], java\.lang\.String\[\]\) \(Transient1\.java:53\) and stored by Transient1\.load\(int\[\], java\.lang\.String\[\]\) \(Transient1\.java:58\)$
+^Transient1\.java:74: J-M \[proven\] in Transient1\.remember\(long\[\], java\.lang\.String\): put of a boxed Long key
+^Transient1\.java:66: J-M \[proven\] in Transient1\.wrap\(long\[\]\): add of a boxed Long element
+^  note: the collection is a local collection passed to Holder\(java\.util\.List\) \(Transient1\.java:67\), which stores it \(Transient1\.java:90\)$
+^findings of unknown size:$
+^Transient1\.java:20: J-M \[proven\] in Transient1\.objectNumbers\(long\[\], java\.lang\.String\[\]\): put of a boxed Long key
+^  score: 58\.80$
+^  note: the collection is a local returned by Transient1\.objectNumbers\(long\[\], java\.lang\.String\[\]\) \(Transient1\.java:21\); no caller in the model stores it: the bytes are held only while the call runs$
+^  size reason: the collection is a local of Transient1\.objectNumbers\(long\[\], java\.lang\.String\[\]\) that no field holds \(directly or one call away\): its items are those of one call$
+^Transient1\.java:35: J-M \[proven\] in Transient1\.shift\(int\[\]\): add of a boxed Integer element
+^  size reason: the collection is a local of Transient1\.shift\(int\[\]\) that no field holds
+--
+^small findings
+--
+Only a collection that a field holds can be large: a local that is returned
+to callers that do not store it (objectNumbers, as PDFBox's object streams)
+or passed to a callee that does not store it (shift, as POI's merged regions
+of a sheet shift) is of unknown size, with half the weight, like a local
+that does not outlive its method. A local returned to a caller that stores
+it into a field (names) or passed to a constructor that stores it (wrap)
+stays large, as does a field (remember).

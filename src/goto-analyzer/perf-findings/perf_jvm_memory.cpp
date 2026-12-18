@@ -375,8 +375,23 @@ struct use_recordt
 {
   uset kind;
   goto_programt::const_targett at;
-  /// COPY: the local; ARGUMENT: the callee.
+  /// COPY: the local; RECEIVER and ARGUMENT: the callee.
   irep_idt name;
+  /// RECEIVER and ARGUMENT: the index of the argument.
+  std::size_t argument = 0;
+};
+
+/// How a collection outlives the function that fills it
+/// (jm_analysist::retention).
+struct retentiont
+{
+  /// How it outlives the function, if it does: "the field C.f", "a local
+  /// collection stored by ...".
+  std::optional<std::string> kept;
+  /// Otherwise, for a local that is returned or passed on: how, and why that
+  /// does not keep it ("returned by f (C.java:10); no caller in the model
+  /// stores it"); empty for a local that is neither.
+  std::string passed;
 };
 
 /// The facts of one function that the rules need.
@@ -492,9 +507,35 @@ private:
   std::optional<std::string>
   escape(const functiont &f, const std::vector<use_recordt> &records) const;
   /// \return how the collection with \p receiver origins outlives the
-  ///   function (a field, returned, stored, passed on), if it does
-  std::optional<std::string>
+  ///   function, if it does: a field, a static field, a parameter, a call's
+  ///   result, a local stored into a field, an array or another collection,
+  ///   or a local that is returned to a caller that stores it or passed to
+  ///   a callee that stores it (one call away); else how the local is
+  ///   returned or passed on, if it is
+  retentiont
   retention(const functiont &f, const std::vector<origint> &receiver) const;
+  /// \return how the uses \p records of a value in \p f store it into a
+  ///   field, an array, a static field or a collection, if one does
+  ///   ("stored by f (C.java:10)"; with \p callee, "which stores it
+  ///   (C.java:10)")
+  std::optional<std::string> stored(
+    const functiont &f,
+    const std::vector<use_recordt> &records,
+    bool callee = false) const;
+  /// \return how a caller in the model stores the value that \p callee
+  ///   returns, if one does
+  std::optional<std::string> stored_by_caller(const irep_idt &callee) const;
+  /// \return how the callee of \p record (a RECEIVER or ARGUMENT use of a
+  ///   call that is not a table operation) stores its argument, if it has a
+  ///   body in the model and does
+  std::optional<std::string> stored_by_callee(const use_recordt &record) const;
+  /// Record the calls of each function (callers).
+  void scan_calls();
+  /// The calls of each function of the model: callee -> (caller, call).
+  std::map<
+    irep_idt,
+    std::vector<std::pair<const functiont *, goto_programt::const_targett>>>
+    callers;
 
   /// Record the classes stored into fields (field_stores) and the
   /// collections that constructors allocate into fields of their object
@@ -768,7 +809,10 @@ std::vector<use_recordt> jm_analysist::uses(
           if(root_or_copy(strip(arguments[i])))
           {
             out.push_back(
-              {i == 0 ? uset::RECEIVER : uset::ARGUMENT, it, callee_of(*it)});
+              {i == 0 ? uset::RECEIVER : uset::ARGUMENT,
+               it,
+               callee_of(*it),
+               i});
           }
           else
             walk_uses(arguments[i], root_or_copy, it, out);
@@ -906,23 +950,121 @@ std::optional<std::string> jm_analysist::escape(
   return {};
 }
 
-std::optional<std::string> jm_analysist::retention(
+std::optional<std::string> jm_analysist::stored(
+  const functiont &f,
+  const std::vector<use_recordt> &records,
+  bool callee) const
+{
+  for(const auto &record : records)
+  {
+    if(record.kind == uset::STORE)
+    {
+      return (callee ? std::string{"which stores it"}
+                     : "stored by " + pretty(f.id)) +
+             " (" + location_text(record.at) + ")";
+    }
+    if(record.kind != uset::ARGUMENT)
+      continue;
+    const auto call = table_call(*record.at, ns);
+    if(
+      call.has_value() && (call->operation.kind == perf_rust_opt::PUSH ||
+                           call->operation.kind == perf_rust_opt::INSERT))
+    {
+      return std::string{callee ? "which stores it into " : "stored into "} +
+             article(call->kind) + " (" + call->method + ", " +
+             location_text(record.at) + ")";
+    }
+  }
+  return {};
+}
+
+std::optional<std::string>
+jm_analysist::stored_by_caller(const irep_idt &callee) const
+{
+  const auto calls = callers.find(callee);
+  if(calls == callers.end())
+    return {};
+  for(const auto &call : calls->second)
+  {
+    const exprt &lhs = call.second->call_lhs();
+    if(lhs.is_nil())
+      continue;
+    if(lhs.id() != ID_symbol)
+    {
+      return "stored by " + pretty(call.first->id) + " (" +
+             location_text(call.second) + ")";
+    }
+    const irep_idt result = to_symbol_expr(lhs).identifier();
+    const auto records = uses(
+      *call.first,
+      [&result](const exprt &e) {
+        return e.id() == ID_symbol && to_symbol_expr(e).identifier() == result;
+      });
+    if(const auto how = stored(*call.first, records))
+      return how;
+  }
+  return {};
+}
+
+std::optional<std::string>
+jm_analysist::stored_by_callee(const use_recordt &record) const
+{
+  const auto callee = functions.find(record.name);
+  const auto body = goto_model.goto_functions.function_map.find(record.name);
+  if(
+    callee == functions.end() ||
+    body == goto_model.goto_functions.function_map.end() ||
+    record.argument >= body->second.parameter_identifiers.size())
+  {
+    return {};
+  }
+  const irep_idt parameter =
+    body->second.parameter_identifiers[record.argument];
+  const auto records = uses(
+    callee->second,
+    [&parameter](const exprt &e) {
+      return e.id() == ID_symbol && to_symbol_expr(e).identifier() == parameter;
+    });
+  return stored(callee->second, records, true);
+}
+
+void jm_analysist::scan_calls()
+{
+  for(const auto &entry : functions)
+  {
+    forall_goto_program_instructions(it, *entry.second.body)
+    {
+      if(it->is_function_call())
+        callers[callee_of(*it)].emplace_back(&entry.second, it);
+    }
+  }
+}
+
+retentiont jm_analysist::retention(
   const functiont &f,
   const std::vector<origint> &receiver) const
 {
+  retentiont result;
   if(receiver.size() != 1)
-    return std::string{"of unknown origin"};
+  {
+    result.kept = "of unknown origin";
+    return result;
+  }
   const origint &o = receiver.front();
   switch(o.kind)
   {
   case origint::kindt::FIELD:
-    return "the field " + field_text(o.field);
+    result.kept = "the field " + field_text(o.field);
+    return result;
   case origint::kindt::STATIC:
-    return "the static field " + o.name;
+    result.kept = "the static field " + o.name;
+    return result;
   case origint::kindt::PARAMETER:
-    return std::string{"passed in by the caller"};
+    result.kept = "passed in by the caller";
+    return result;
   case origint::kindt::CALL:
-    return std::string{"returned by a call"};
+    result.kept = "returned by a call";
+    return result;
   case origint::kindt::ALLOCATION:
   {
     const irep_idt symbol = o.symbol;
@@ -931,9 +1073,51 @@ std::optional<std::string> jm_analysist::retention(
       [&symbol](const exprt &e) {
         return e.id() == ID_symbol && to_symbol_expr(e).identifier() == symbol;
       });
-    if(const auto how = escape(f, records))
-      return "a local collection " + *how;
-    return {};
+    if(const auto how = stored(f, records))
+    {
+      result.kept = "a local collection " + *how;
+      return result;
+    }
+    // returned or passed on: kept if the caller or the callee stores it
+    for(const auto &record : records)
+    {
+      const std::string where = " (" + location_text(record.at) + ")";
+      if(record.kind == uset::RETURN)
+      {
+        if(const auto how = stored_by_caller(f.id))
+        {
+          result.kept = "a local collection returned by " + pretty(f.id) +
+                        where + " and " + *how;
+          return result;
+        }
+        if(result.passed.empty())
+        {
+          result.passed = "returned by " + pretty(f.id) + where +
+                          "; no caller in the model stores it";
+        }
+      }
+      else if(
+        (record.kind == uset::ARGUMENT || record.kind == uset::RECEIVER) &&
+        !table_call(*record.at, ns).has_value())
+      {
+        if(const auto how = stored_by_callee(record))
+        {
+          result.kept = "a local collection passed to " + pretty(record.name) +
+                        where + ", " + *how;
+          return result;
+        }
+        const auto method = split_method(id2string(record.name));
+        const bool copied = method.has_value() && method->name == "<init>" &&
+                            method->parameters == "(Ljava/util/Collection;)" &&
+                            collection_class(method->class_name);
+        if(record.kind == uset::ARGUMENT && !copied && result.passed.empty())
+        {
+          result.passed = "passed to " + pretty(record.name) + where +
+                          ", which does not store it in the model";
+        }
+      }
+    }
+    return result;
   }
   case origint::kindt::ARRAY:
   case origint::kindt::NULL_VALUE:
@@ -941,7 +1125,8 @@ std::optional<std::string> jm_analysist::retention(
   case origint::kindt::OTHER:
     break;
   }
-  return std::string{"of unknown origin"};
+  result.kept = "of unknown origin";
+  return result;
 }
 
 std::string jm_analysist::location_text(goto_programt::const_targett t) const
@@ -1097,7 +1282,7 @@ perf_jm_candidatet jm_analysist::make_candidate(
   record.loop_location = at->source_location();
   record.work.kind = perf_workt::kindt::MEMORY;
   record.evidence = perf_evidencet::PROVEN;
-  const auto retained = retention(f, receiver);
+  const retentiont retained = retention(f, receiver);
   json_objectt details;
   details["rule"] = json_stringt{rule};
   details["structure"] = json_stringt{structure};
@@ -1112,17 +1297,26 @@ perf_jm_candidatet jm_analysist::make_candidate(
   details["alternativeBytesPerItem"] = number(alternative);
   details["savingPerItem"] = number(bytes - alternative);
   details["retained"] =
-    retained.has_value() ? json_stringt{*retained} : json_stringt{""};
+    retained.kept.has_value() ? json_stringt{*retained.kept} : json_stringt{""};
   details["costModel"] = json_stringt{cost_model};
   record.details = std::move(details);
-  if(!retained.has_value())
+  if(!retained.kept.has_value())
   {
     record.notes.push_back(
-      "the collection is a local that does not outlive " + pretty(f.id) +
-      ": the bytes are held only while it runs");
+      retained.passed.empty()
+        ? "the collection is a local that does not outlive " + pretty(f.id) +
+            ": the bytes are held only while it runs"
+        : "the collection is a local " + retained.passed +
+            ": the bytes are held only while the call runs");
+    // only a collection that a field holds keeps its items beyond the call
+    // that stores them
+    record.not_large =
+      "the collection is a local of " + pretty(f.id) +
+      " that no field holds (directly or one call away): its items are those "
+      "of one call";
   }
   else
-    record.notes.push_back("the collection is " + *retained);
+    record.notes.push_back("the collection is " + *retained.kept);
   return c;
 }
 
@@ -2249,6 +2443,7 @@ void jm_analysist::per_object()
 std::map<irep_idt, std::vector<perf_jm_candidatet>> jm_analysist::operator()()
 {
   scan_stores();
+  scan_calls();
   scan_sites();
   for(auto &site : sites)
     item_rules(site);

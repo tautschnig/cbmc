@@ -7,7 +7,7 @@ Memory1
 ^  cost: each item stores a boxed Long key \(Memory1\.java:31\) in a HashMap: 64\.4 bytes per item against 25\.2 with primitives
 ^  pattern: box$
 ^Memory1\.java:39: J-M \[proven\] in Memory1\.boxedList\(int\[\]\): add of a boxed Integer element
-^  note: the collection is a local collection returned by Memory1\.boxedList\(int\[\]\)
+^  note: the collection is a local returned by Memory1\.boxedList\(int\[\]\) \(Memory1\.java:40\); no caller in the model stores it: the bytes are held only while the call runs$
 ^Memory1\.java:63: J-M \[proven\] in Memory1\.nested\(java\.lang\.String\[\], java\.lang\.String\[\]\): computeIfAbsent of a HashSet per key
 ^  pattern: nested$
 ^Memory1\.java:75: J-M \[proven\] in Memory1\.nestedPut\(java\.lang\.String\[\], java\.lang\.String\[\]\): put of a new HashSet per key

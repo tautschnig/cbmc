@@ -104,8 +104,10 @@ std::map<irep_idt, std::vector<perf_jm_candidatet>> perf_jvm_memory_candidates(
 /// count that grows with the input, 2 for a loop of unknown trip count (or
 /// without the size gating), 1 for a site executed once per call of an
 /// exported method, 0.5 for a small loop; halved if the collection is a
-/// local that does not outlive the function. The weight and the score are
-/// added to the finding's details.
+/// local that no field holds: one that does not outlive the function, or
+/// that is returned to callers or passed to callees that do not store it
+/// (such a finding is of unknown size at most). The weight and the score
+/// are added to the finding's details.
 void perf_jvm_memory_score(perf_findingt &finding);
 
 #endif // CPROVER_GOTO_ANALYZER_PERF_FINDINGS_PERF_JVM_MEMORY_H
