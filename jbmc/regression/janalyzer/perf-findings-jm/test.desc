@@ -23,6 +23,8 @@ Memory1
 ^Memory1\.java:271: J-M \[proven\] in Records\.items\(java\.lang\.String\[\]\): new Item with Item\.attributes \(a HashMap, filled with 1 item by the constructor\)
 ^  pattern: per-object$
 ^  score: 272\.00$
+^Memory1\.java:\d+: J-M \[proven\] in Records\.labelled\(java\.lang\.String\[\]\): new Labelled with Labelled\.labels \(an ArrayList, never filled\)
+^  cost: each Labelled allocates Labelled\.labels \(an ArrayList, never filled\): 24 bytes per object against 0 if allocated when first needed
 ^Memory1\.java:304: F6 \[proven\] in Records\.drop
 ^Memory1\.java:313: F6 \[proven\] in Records\.search
 --
@@ -45,7 +47,8 @@ a boxed Integer per element, a HashSet per key (computeIfAbsent, and get and
 put), a two-element Arrays.asList key, a LinkedList only appended to and
 iterated, numbers kept as text, a boxed key once per call of a public method
 into a field (no loop: "function at"), and a HashMap per object filled by
-the constructor of a class allocated in a loop. Not reported: primitive
+the constructor of a class allocated in a loop, and an ArrayList per object
+that is never filled. Not reported: primitive
 arrays, keys boxed by the caller, a key class with two fields, List.of of two
 items, a LinkedList used as a queue or whose iterator removes, enumeration
 names and literals, a private method without a loop, a loop of a static

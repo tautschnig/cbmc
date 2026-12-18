@@ -1958,8 +1958,8 @@ void jm_analysist::per_object()
         bytes += static_cast<double>(collection_bytes(inner, k));
         alternative += static_cast<double>(compact_bytes(inner, k));
         list +=
-          (list.empty() ? "" : ", ") + field_text(field) + " (a " + inner +
-          ", " +
+          (list.empty() ? "" : ", ") + field_text(field) + " (" +
+          article(inner) + ", " +
           (k == 0 ? std::string{"never filled"}
                   : "filled with " + std::to_string(k) +
                       (k == 1 ? " item" : " items") + " by the constructor") +

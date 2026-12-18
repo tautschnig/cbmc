@@ -186,7 +186,7 @@ public class Memory1
   public static Object[] classes()
   {
     return new Object[] {new Records(), new Item("a"), new Tagged("b"),
-                         new Exposed("c"), Codes.NAMES};
+                         new Exposed("c"), Codes.NAMES, new Labelled("d")};
   }
 }
 
@@ -314,6 +314,29 @@ class Records
         ++found;
     }
     return found;
+  }
+
+  // Positive (per-object): an ArrayList per object that is never filled
+  static List<Labelled> labelled(String[] names)
+  {
+    List<Labelled> result = new ArrayList<>();
+    for(String n : names)
+      result.add(new Labelled(n));
+    return result;
+  }
+}
+
+class Labelled
+{
+  private final List<String> labels = new ArrayList<>();
+
+  Labelled(String name)
+  {
+  }
+
+  int count()
+  {
+    return labels.size();
   }
 }
 
