@@ -51,6 +51,29 @@ struct node
   int value;
 };
 
+// a list built by appending at its tail, as rsyslog's output channels
+struct channel
+{
+  struct channel *next;
+  int id;
+};
+
+struct channels
+{
+  struct channel *root;
+  struct channel *last;
+} channels;
+
+// a list whose tail is kept as a pointer to the last link, as cvs's
+// messages
+struct msg
+{
+  struct msg *next;
+  int code;
+};
+struct msg *msg_chain;
+struct msg **msg_chain_end = &msg_chain;
+
 struct record *records;
 struct config *config;
 struct conn *connections;
@@ -105,11 +128,25 @@ void list_remove(struct node **head, struct node *n)
     *p = n->next;
 }
 
+void channel_construct(int id)
+{
+  struct channel *c = malloc(sizeof(struct channel));
+  c->id = id;
+  c->next = NULL;
+  if(channels.root == NULL)
+    channels.root = c;
+  else
+    channels.last->next = c;
+  channels.last = c;
+}
+
 void load_config(const char *file)
 {
   config = malloc(sizeof(struct config));
   config->port = 80;
   config->name = strdup(file);
+  for(int i = 0; i < 3; ++i)
+    channel_construct(i);
   for(int i = 0; i < 3; ++i)
   {
     struct node *n = node_new(i);
@@ -159,6 +196,9 @@ void on_readable(int fd)
   char *key = malloc(16);
   snprintf(key, 16, "%d", fd);
   g_hash_table_insert(sessions, key, key);
+  // messages queued and flushed per request
+  message_add(fd);
+  message_flush();
   // a scratch buffer freed again
   char *scratch = malloc(512);
   scratch[0] = 0;
@@ -190,6 +230,28 @@ void on_readable(int fd)
   struct node *old = lru->next;
   if(old != NULL)
     lru->next = old->next;
+}
+
+void message_add(int code)
+{
+  struct msg *m = malloc(sizeof(struct msg));
+  m->code = code;
+  m->next = NULL;
+  *msg_chain_end = m;
+  msg_chain_end = &m->next;
+}
+
+void message_flush(void)
+{
+  struct msg *p = msg_chain;
+  while(p != NULL)
+  {
+    struct msg *n = p->next;
+    free(p);
+    p = n;
+  }
+  msg_chain = NULL;
+  msg_chain_end = &msg_chain;
 }
 
 void conn_close(struct conn *c)

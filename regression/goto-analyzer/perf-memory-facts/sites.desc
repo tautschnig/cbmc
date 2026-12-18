@@ -16,8 +16,8 @@ main.c
 ^\{"allocator":"checked_alloc",.*"evidence":\[\{"kind":"loop","text":"in the loop of read_records at main.c:\d+","trip":"large",.*"function":"read_records",.*"instances":"loop",.*"oneOff":true,"perElement":true,"size":4120,.*"key":"global:records","kind":"insert","removals":0,
 ^\{"allocator":"malloc",.*"function":"load_config",.*"instances":"one-off","lifetime":"global","oneOff":true,"size":16,.*"key":"global:config","kind":"store",
 ^\{"allocator":"strdup","at":"main.c:\d+","copy":true,.*"function":"load_config",.*"key":"config.name","kind":"store",
-^\{"allocator":"checked_alloc",.*"function":"node_new",.*"instances":"per-request",.*"lifetime":"global",.*"stores":\[\{"key":"global:config_list","kind":"insert",.*"via":"returned to load_config".*\{"key":"global:pending","kind":"insert",.*"via":"returned to on_readable"
-^\{"allocator":"malloc",.*"function":"node_create",.*"lifetime":"global",.*"stores":\[\{"key":"global:cache","kind":"insert",.*"via":"returned to on_readable"
+^\{"allocator":"checked_alloc",.*"function":"node_new",.*"instances":"per-request",.*"lifetime":"global",.*"stores":\[\{"kind":"return",.*\{"key":"global:config_list","kind":"insert",.*"via":"returned to load_config".*\{"key":"global:pending","kind":"insert",.*"via":"returned to on_readable"
+^\{"allocator":"malloc",.*"function":"node_create",.*"lifetime":"global",.*"stores":\[\{"kind":"return","root":"out-parameter 0",.*\{"key":"global:cache","kind":"insert",.*"via":"returned to on_readable"
 ^\{"allocator":"malloc",.*"function":"checked_alloc",.*"inWrapper":"checked_alloc",.*"lifetime":"returned",
 ^\{"allocator":"checked_alloc",.*"function":"read_records",.*"wrapper":true\}$
 --

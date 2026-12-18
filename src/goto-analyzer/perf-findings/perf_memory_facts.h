@@ -559,9 +559,14 @@ struct perf_containert
 /// Options of the memory facts.
 struct perf_memory_facts_optionst
 {
-  /// Compute the trip counts of the loops of loop evidence (the size
-  /// gating's loop bound analysis).
-  bool loop_bounds = true;
+  /// Compute the trip counts of the loops of the sites' first loop
+  /// evidence (the size gating's loop bound analysis) for all sites;
+  /// otherwise compute_trip_count computes them for the sites a detector
+  /// asks for. They cost about a second per loop on average.
+  bool loop_bounds = false;
+  /// The time budget (seconds) of the trip counts of one model; once it is
+  /// used up, the trip counts of further loops are not computed.
+  double trip_count_seconds = 30;
   /// A file with the client packages that call each function in a loop
   /// (`function<TAB>count<TAB>package,...`, as for the census and X1).
   std::string client_loops_file;
@@ -611,6 +616,12 @@ public:
   /// \return true if the program calls fork in a loop (a process per
   ///   connection: per-process allocations are per connection)
   bool forks_per_connection() const;
+
+  /// Compute the trip count of the first loop evidence of the site with
+  /// identifier \p site (perf_allocation_sitet::id), if it was not
+  /// computed (perf_memory_facts_optionst::loop_bounds) and the time
+  /// budget is not used up.
+  void compute_trip_count(std::size_t site);
 
   /// Write the facts as JSON lines to \p out: one line per allocation
   /// site (`"fact":"site"`), per struct type with padding, inline buffers

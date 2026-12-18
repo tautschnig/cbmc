@@ -222,46 +222,46 @@ static json_objectt json_address_space_op(const perf_aspace_opt &op)
 }
 
 /// \return the X1 operation \p op as JSON
-/// \return the memory facts \p ops as JSON
+/// \return the memory facts \p ops as JSON: compact arrays of strings,
+///   `[parameter, kind, key, root, where]` per fate and `[key, root, how,
+///   where, flags]` per container effect (flags `capped`, `evicts`)
 static json_objectt json_memory_ops(const perf_memory_summaryt &ops)
 {
   json_objectt result;
+  const auto index = [](const std::optional<std::size_t> &i)
+  { return i.has_value() ? std::to_string(*i) : std::string{}; };
   json_arrayt fates;
   for(const auto &entry : ops.parameter_fates)
   {
     for(const auto &f : entry.second)
     {
-      json_objectt x;
-      x["parameter"] = json_index(entry.first);
-      x["kind"] = json_stringt{as_string(f.kind)};
-      if(!f.key.empty())
-        x["key"] = json_stringt{f.key};
-      if(f.root.has_value())
-        x["root"] = json_index(*f.root);
-      if(!f.where.empty())
-        x["where"] = json_stringt{f.where};
+      json_arrayt x;
+      x.push_back(json_stringt{std::to_string(entry.first)});
+      x.push_back(json_stringt{as_string(f.kind)});
+      x.push_back(json_stringt{f.key});
+      x.push_back(json_stringt{index(f.root)});
+      x.push_back(json_stringt{f.where});
       fates.push_back(std::move(x));
     }
   }
   if(!fates.empty())
     result["fates"] = std::move(fates);
-  const auto effects = [](const std::set<perf_container_effectt> &set)
+  const auto effects = [&index](const std::set<perf_container_effectt> &set)
   {
     json_arrayt a;
     for(const auto &e : set)
     {
-      json_objectt x;
-      if(!e.key.empty())
-        x["key"] = json_stringt{e.key};
-      if(e.root.has_value())
-        x["root"] = json_index(*e.root);
-      x["how"] = json_stringt{e.how};
-      if(!e.where.empty())
-        x["where"] = json_stringt{e.where};
+      std::string flags;
       if(e.capped)
-        x["capped"] = jsont::json_boolean(true);
+        flags = "capped";
       if(e.evicts)
-        x["evicts"] = jsont::json_boolean(true);
+        flags += flags.empty() ? "evicts" : ",evicts";
+      json_arrayt x;
+      x.push_back(json_stringt{e.key});
+      x.push_back(json_stringt{index(e.root)});
+      x.push_back(json_stringt{e.how});
+      x.push_back(json_stringt{e.where});
+      x.push_back(json_stringt{flags});
       a.push_back(std::move(x));
     }
     return a;
@@ -823,48 +823,71 @@ static perf_x1_opt library_op_of(const jsont &json)
   return op;
 }
 
-/// \return the memory facts in \p json (a `memoryOps` member)
+/// \return the memory facts in \p json (a `memoryOps` member, written by
+///   json_memory_ops)
 static perf_memory_summaryt memory_ops_of(const jsont &json)
 {
   perf_memory_summaryt ops;
   if(json.is_null())
     return ops;
+  const auto strings = [](const jsont &x, std::size_t n)
+  {
+    if(!x.is_array() || to_json_array(x).size() != n)
+      throw malformedt{};
+    std::vector<std::string> v;
+    for(const auto &e : to_json_array(x))
+    {
+      if(!e.is_string())
+        throw malformedt{};
+      v.push_back(e.value);
+    }
+    return v;
+  };
+  const auto index = [](const std::string &text) -> std::optional<std::size_t>
+  {
+    if(text.empty())
+      return {};
+    if(text.find_first_not_of("0123456789") != std::string::npos)
+      throw malformedt{};
+    return std::stoul(text);
+  };
   for(const auto &x : optional_array_of(member(json, "fates")))
   {
-    const auto parameter = optional_index(member(x, "parameter"));
+    const auto v = strings(x, 5);
+    const auto parameter = index(v[0]);
     if(!parameter.has_value())
       throw malformedt{};
     perf_memory_fatet f;
-    const std::string &kind = member(x, "kind").value;
-    if(kind == "free")
+    if(v[1] == "free")
       f.kind = perf_memory_fatet::kindt::FREE;
-    else if(kind == "store")
+    else if(v[1] == "store")
       f.kind = perf_memory_fatet::kindt::STORE;
-    else if(kind == "insert")
+    else if(v[1] == "insert")
       f.kind = perf_memory_fatet::kindt::INSERT;
-    else if(kind == "return")
+    else if(v[1] == "return")
       f.kind = perf_memory_fatet::kindt::RETURN;
-    else if(kind == "escape")
+    else if(v[1] == "escape")
       f.kind = perf_memory_fatet::kindt::ESCAPE;
     else
       throw malformedt{};
-    f.key = member(x, "key").value;
-    f.root = optional_index(member(x, "root"));
-    f.where = member(x, "where").value;
+    f.key = v[2];
+    f.root = index(v[3]);
+    f.where = v[4];
     ops.parameter_fates[*parameter].insert(f);
   }
-  const auto effects = [](const jsont &list)
+  const auto effects = [&](const jsont &list)
   {
     std::set<perf_container_effectt> set;
     for(const auto &x : optional_array_of(list))
     {
+      const auto v = strings(x, 5);
       perf_container_effectt e;
-      e.key = member(x, "key").value;
-      e.root = optional_index(member(x, "root"));
-      e.how = member(x, "how").value;
-      e.where = member(x, "where").value;
-      e.capped = boolean_of(member(x, "capped"));
-      e.evicts = boolean_of(member(x, "evicts"));
+      e.key = v[0];
+      e.root = index(v[1]);
+      e.how = v[2];
+      e.where = v[3];
+      e.capped = v[4].find("capped") != std::string::npos;
+      e.evicts = v[4].find("evicts") != std::string::npos;
       set.insert(e);
     }
     return set;

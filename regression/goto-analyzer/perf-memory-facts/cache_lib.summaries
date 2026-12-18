@@ -35,14 +35,7 @@
       "grownLists": [ ],
       "growthConditions": [ ],
       "memoryOps": {
-        "fates": [
-          {
-            "key": "item.data",
-            "kind": "store",
-            "parameter": 0,
-            "where": "item_new cache_lib.c:44"
-          }
-        ],
+        "fates": [ [ "0", "store", "item.data", "", "item_new cache_lib.c:44" ] ],
         "freshSites": [ "item_new cache_lib.c:43" ],
         "freshTag": "item"
       },
@@ -160,24 +153,8 @@
         }
       ],
       "memoryOps": {
-        "fates": [
-          {
-            "key": "cache.items",
-            "kind": "insert",
-            "parameter": 1,
-            "root": 0,
-            "where": "cache_add cache_lib.c:11"
-          }
-        ],
-        "inserts": [
-          {
-            "capped": true,
-            "how": "linked-list",
-            "key": "cache.items",
-            "root": 0,
-            "where": "cache_add cache_lib.c:11"
-          }
-        ]
+        "fates": [ [ "1", "insert", "cache.items", "0", "cache_add cache_lib.c:11" ] ],
+        "inserts": [ [ "cache.items", "0", "linked-list", "cache_add cache_lib.c:11", "capped" ] ]
       },
       "name": "cache_add",
       "netGrownFields": [ ],
@@ -234,20 +211,7 @@
       "grownLists": [ ],
       "growthConditions": [ ],
       "memoryOps": {
-        "removes": [
-          {
-            "how": "unlink",
-            "key": "cache.items",
-            "root": 0,
-            "where": "cache_remove cache_lib.c:23"
-          },
-          {
-            "how": "unlink",
-            "key": "item.next",
-            "root": 0,
-            "where": "cache_remove cache_lib.c:23"
-          }
-        ]
+        "removes": [ [ "cache.items", "0", "unlink", "cache_remove cache_lib.c:23", "" ], [ "item.next", "0", "unlink", "cache_remove cache_lib.c:23", "" ] ]
       },
       "name": "cache_remove",
       "netGrownFields": [ ],
@@ -319,33 +283,8 @@
       "grownLists": [ ],
       "growthConditions": [ ],
       "memoryOps": {
-        "fates": [
-          {
-            "kind": "free",
-            "parameter": 0,
-            "where": "cache_destroy cache_lib.c:38"
-          }
-        ],
-        "removes": [
-          {
-            "how": "clear",
-            "key": "cache.items",
-            "root": 0,
-            "where": "cache_destroy cache_lib.c:37"
-          },
-          {
-            "how": "free",
-            "key": "cache.items",
-            "root": 0,
-            "where": "cache_destroy cache_lib.c:34"
-          },
-          {
-            "how": "free",
-            "key": "item.next",
-            "root": 0,
-            "where": "cache_destroy cache_lib.c:34"
-          }
-        ]
+        "fates": [ [ "0", "free", "", "", "cache_destroy cache_lib.c:38" ] ],
+        "removes": [ [ "cache.items", "0", "clear", "cache_destroy cache_lib.c:37", "" ], [ "cache.items", "0", "free", "cache_destroy cache_lib.c:34", "" ], [ "item.next", "0", "free", "cache_destroy cache_lib.c:34", "" ] ]
       },
       "name": "cache_destroy",
       "netGrownFields": [ ],

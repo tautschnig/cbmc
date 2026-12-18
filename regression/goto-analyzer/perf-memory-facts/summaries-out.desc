@@ -3,17 +3,19 @@ cache_lib.c
 --perf-findings --perf-address-space-only --perf-summaries-out -
 ^EXIT=0$
 ^SIGNAL=0$
-"memoryOps": \{
-"key": "cache.items",
-"kind": "insert",
-"capped": true,
-"how": "unlink",
-"freshSites": \[
+^ +"fates": \[ \[ "1", "insert", "cache.items", "0", "cache_add cache_lib.c:\d+" \] \],$
+^ +"inserts": \[ \[ "cache.items", "0", "linked-list", "cache_add cache_lib.c:\d+", "capped" \] \]$
+^ +"removes": \[ \[ "cache.items", "0", "unlink", "cache_remove cache_lib.c:\d+", "" \],
+^ +"fates": \[ \[ "0", "free", "", "", "cache_destroy cache_lib.c:\d+" \] \],$
+^ +"freshSites": \[ "item_new cache_lib.c:\d+" \],$
+^ +"freshTag": "item"$
 --
 ^warning
 --
-The summary file records the memory facts of the library's functions:
-cache_add inserts its second parameter's object into the list of the first
-parameter's cache (cache.items), guarded by a cap; cache_remove unlinks from
-it; item_new returns a fresh allocation. cache_lib.summaries is the output of
-this test.
+The summary file records the memory facts of the library's functions
+(memoryOps, arrays of strings: parameter, kind, key, root and where per
+fate; key, root, how, where and flags per container effect): cache_add
+inserts its second parameter's object into the list of the first
+parameter's cache (cache.items), guarded by a cap; cache_remove unlinks
+from it; cache_destroy frees its parameter's object; item_new returns a
+fresh allocation. cache_lib.summaries is the output of this test.
