@@ -1,0 +1,26 @@
+CORE
+Tables1
+--no-lazy-methods --perf-findings --perf-jm-only --perf-show-small -cp target/classes
+^EXIT=0$
+^SIGNAL=0$
+^perf-findings: 4 findings, 0 dropped candidates
+^Tables1\.java:136: J-M \[proven\] in Registry\.index\(java\.lang\.String\[\], long\[\]\): put of a boxed Long value
+^Tables1\.java:144: J-M \[proven\] in Registry\.both\(java\.lang\.String\[\], long\[\]\): put of a boxed Long value
+^  note: 2 sites of Registry\.both\(java\.lang\.String\[\], long\[\]\) store such items into this collection in this loop, reported once: Tables1\.java:144, Tables1\.java:145$
+^Tables1\.java:129: J-M \[proven\] in Registry\.register\(int, java\.lang\.String\): put of a boxed Integer key
+^Tables1\.java:86: J-M \[proven\] in Lexer\(\): put of a boxed Integer value
+^  note: 4 sites of Lexer\(\) store such items into this collection, reported once: Tables1\.java:86, Tables1\.java:87, Tables1\.java:88, Tables1\.java:89$
+--
+in Latin\(\)
+in CsvLiterals\.initCsvLiteralMap
+^Tables1\.java:145: J-M
+^Tables1\.java:8[789]: J-M
+--
+Constant tables are not items of the input: no box or number-text finding
+for an insertion whose keys and values are all constants (literals, boxes of
+constants, constants formatted as text), as in freehep-graphics2d's character
+tables (Latin) and texparserlib's initCsvLiteralMap (CsvLiterals). The other
+box and number-text sites of one function that store into the same
+collection (in the same loop, or outside loops) are reported once, with the
+number and the locations of the sites: the literal table of an ANTLR 2
+lexer (Lexer) and two puts in one loop (Registry.both).

@@ -33,6 +33,12 @@ Author: Michael Tautschnig
 /// - `number-text`: a number formatted as a String (`String.valueOf(int)`,
 ///   `Long.toString`, a concatenation of one number, `UUID.toString()`)
 ///   stored in a collection.
+/// Insertions whose keys and values are all constants (literals, boxes of
+/// constants, constants formatted as text) fill constant tables, not items
+/// of the input: box and number-text do not report them. The other box and
+/// number-text sites of one function that store into the same collection,
+/// in one loop or outside loops, are reported once, with the number of
+/// sites.
 /// The bytes per item that each fix saves are those of OpenJDK 21 on a
 /// 64-bit VM with compressed references and class pointers and 8-byte
 /// alignment, measured with JOL 0.17 (`GraphLayout`, one million items; the

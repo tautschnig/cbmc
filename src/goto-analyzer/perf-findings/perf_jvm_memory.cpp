@@ -16,6 +16,7 @@ Author: Michael Tautschnig
 #include <util/expr_iterator.h>
 #include <util/namespace.h>
 #include <util/pointer_expr.h>
+#include <util/prefix.h>
 #include <util/std_expr.h>
 #include <util/symbol_table_base.h>
 
@@ -150,6 +151,20 @@ std::string pointed_class(const typet &type)
     return {};
   const std::string tag = id2string(to_struct_tag_type(base).get_identifier());
   return tag.compare(0, 6, "java::") == 0 ? tag.substr(6) : std::string{};
+}
+
+/// \return true if \p expr (typecasts stripped) is the address of a string
+///   literal (`&java::java.lang.String.Literal.<text>`, as the Java front
+///   end creates them)
+bool string_literal(const exprt &expr)
+{
+  const exprt &e = strip(expr);
+  return e.id() == ID_address_of &&
+         to_address_of_expr(e).object().id() == ID_symbol &&
+         has_prefix(
+           id2string(
+             to_symbol_expr(to_address_of_expr(e).object()).identifier()),
+           "java::java.lang.String.Literal.");
 }
 
 /// A call of a function of the JVM table (perf_jvm_lower):
@@ -329,6 +344,8 @@ struct origint
     STATIC,
     PARAMETER,
     NULL_VALUE,
+    /// A primitive constant or a string literal.
+    CONSTANT,
     OTHER
   };
   kindt kind = kindt::OTHER;
@@ -447,6 +464,13 @@ private:
   /// \return the origin of \p expr if it has one other than null
   std::optional<origint>
   single_origin(const functiont &f, const exprt &expr) const;
+  /// \return true if every value that \p expr may come from in \p f is a
+  ///   constant: a primitive constant, a string literal, null, a box of a
+  ///   constant (`Integer.valueOf(65)`, `new Integer(65)`) or a constant
+  ///   formatted as text (`String.valueOf(8211)`); \p depth bounds the
+  ///   nesting of calls followed
+  bool
+  constant_item(const functiont &f, const exprt &expr, std::size_t depth) const;
   /// The uses of the values for which \p is_root holds in \p f, following
   /// copies into locals.
   std::vector<use_recordt> uses(
@@ -501,6 +525,29 @@ private:
   /// Add \p candidate of \p f to the result, unless \p f is a static
   /// initialiser.
   void add(functiont &f, perf_jm_candidatet candidate);
+  /// Add \p candidate of \p f to the result (add), unless a candidate of
+  /// the same rule, function, collection (\p receiver, receiver_key) and
+  /// innermost loop (or none) is there: then count its site there.
+  void add_grouped(
+    functiont &f,
+    perf_jm_candidatet candidate,
+    const std::string &receiver);
+  /// \return a text that identifies the collection with origins
+  ///   \p receiver within one function
+  std::string receiver_key(const std::vector<origint> &receiver) const;
+  /// Add the number and the locations of their sites to the candidates of
+  /// add_grouped that stand for more than one site.
+  void finish_groups();
+  /// A candidate of add_grouped: its index in `result` and the locations of
+  /// the sites it stands for.
+  struct groupt
+  {
+    std::size_t index;
+    std::vector<std::string> sites;
+  };
+  /// The candidates of add_grouped by function and key (rule, collection,
+  /// loop).
+  std::map<std::pair<irep_idt, std::string>, groupt> groups;
   /// \return the file and line of \p t
   std::string location_text(goto_programt::const_targett t) const;
   /// \return the pretty name of the function \p id
@@ -586,6 +633,12 @@ void jm_analysist::origins(
   if(e.is_constant() && e.type().id() == ID_pointer)
   {
     o.kind = origint::kindt::NULL_VALUE;
+    out.push_back(o);
+    return;
+  }
+  if(e.is_constant() || string_literal(e))
+  {
+    o.kind = origint::kindt::CONSTANT;
     out.push_back(o);
     return;
   }
@@ -884,6 +937,7 @@ std::optional<std::string> jm_analysist::retention(
   }
   case origint::kindt::ARRAY:
   case origint::kindt::NULL_VALUE:
+  case origint::kindt::CONSTANT:
   case origint::kindt::OTHER:
     break;
   }
@@ -1086,6 +1140,74 @@ void jm_analysist::add(functiont &f, perf_jm_candidatet candidate)
   result[f.id].push_back(std::move(candidate));
 }
 
+void jm_analysist::add_grouped(
+  functiont &f,
+  perf_jm_candidatet candidate,
+  const std::string &receiver)
+{
+  const auto loop = innermost(f, candidate.site);
+  const std::string key =
+    candidate.record.pattern + "|" + receiver + "|" +
+    (loop.has_value() ? std::to_string((*loop)->location_number)
+                      : std::string{"-"});
+  const std::string site = location_text(candidate.site);
+  const auto entry = groups.find({f.id, key});
+  if(entry != groups.end())
+  {
+    entry->second.sites.push_back(site);
+    return;
+  }
+  const auto existing = result.find(f.id);
+  const std::size_t before =
+    existing == result.end() ? 0 : existing->second.size();
+  add(f, std::move(candidate));
+  const auto added = result.find(f.id);
+  if(added != result.end() && added->second.size() > before)
+    groups.emplace(std::make_pair(f.id, key), groupt{before, {site}});
+}
+
+std::string
+jm_analysist::receiver_key(const std::vector<origint> &receiver) const
+{
+  std::string key;
+  for(const auto &o : receiver)
+  {
+    key += std::to_string(static_cast<int>(o.kind)) + ":";
+    if(o.kind == origint::kindt::FIELD)
+      key += field_text(o.field);
+    else if(o.kind == origint::kindt::CALL)
+      key += std::to_string(o.call->location_number);
+    else
+      key += id2string(o.symbol) + o.name;
+    key += ";";
+  }
+  return key;
+}
+
+void jm_analysist::finish_groups()
+{
+  // the locations listed in a note
+  const std::size_t listed = 10;
+  for(const auto &entry : groups)
+  {
+    const groupt &group = entry.second;
+    if(group.sites.size() < 2)
+      continue;
+    perf_jm_candidatet &candidate = result.at(entry.first.first)[group.index];
+    std::string list;
+    for(std::size_t i = 0; i < group.sites.size() && i < listed; ++i)
+      list += (i == 0 ? "" : ", ") + group.sites[i];
+    if(group.sites.size() > listed)
+      list += ", ...";
+    candidate.record.notes.push_back(
+      std::to_string(group.sites.size()) + " sites of " +
+      pretty(entry.first.first) + " store such items into this collection" +
+      (candidate.in_loop ? " in this loop" : "") + ", reported once: " + list);
+    to_json_object(candidate.record.details)["sites"] =
+      json_numbert{std::to_string(group.sites.size())};
+  }
+}
+
 /// \return the arguments of \p call that it stores as items, with their
 ///   role (element, key, value)
 std::vector<std::pair<std::size_t, std::string>>
@@ -1206,6 +1328,88 @@ number_text(const origint &o)
   return {};
 }
 
+/// \return true for the box classes of the JDK
+bool box_class(const std::string &c)
+{
+  static const std::set<std::string> classes = {
+    "java.lang.Integer",
+    "java.lang.Long",
+    "java.lang.Short",
+    "java.lang.Byte",
+    "java.lang.Character",
+    "java.lang.Boolean",
+    "java.lang.Float",
+    "java.lang.Double"};
+  return classes.count(c) != 0;
+}
+
+bool jm_analysist::constant_item(
+  const functiont &f,
+  const exprt &expr,
+  std::size_t depth) const
+{
+  if(depth > 3)
+    return false;
+  std::vector<origint> all;
+  origins(f, expr, 0, all);
+  for(const auto &o : all)
+  {
+    if(
+      o.kind == origint::kindt::NULL_VALUE ||
+      o.kind == origint::kindt::CONSTANT)
+    {
+      continue;
+    }
+    if(o.kind == origint::kindt::ALLOCATION && box_class(o.name))
+    {
+      // `new Integer(65)`: the arguments of its constructor are constants
+      bool constructed = false;
+      forall_goto_program_instructions(it, *f.body)
+      {
+        if(!it->is_function_call() || it->call_arguments().empty())
+          continue;
+        const exprt &object = strip(it->call_arguments().front());
+        const auto init = split_method(id2string(callee_of(*it)));
+        if(
+          object.id() != ID_symbol ||
+          to_symbol_expr(object).identifier() != o.symbol ||
+          !init.has_value() || init->name != "<init>")
+        {
+          continue;
+        }
+        for(std::size_t i = 1; i < it->call_arguments().size(); ++i)
+        {
+          if(!constant_item(f, it->call_arguments()[i], depth + 1))
+            return false;
+        }
+        constructed = true;
+      }
+      if(!constructed)
+        return false;
+      continue;
+    }
+    if(o.kind != origint::kindt::CALL)
+      return false;
+    // `Integer.valueOf(65)`, `String.valueOf(8211)`: the arguments (and the
+    // receiver) are constants
+    const auto method = split_method(id2string(callee_of(*o.call)));
+    if(
+      !method.has_value() ||
+      !((box_class(method->class_name) && method->name == "valueOf") ||
+        number_text(o).has_value()) ||
+      o.call->call_arguments().empty())
+    {
+      return false;
+    }
+    for(const auto &argument : o.call->call_arguments())
+    {
+      if(!constant_item(f, argument, depth + 1))
+        return false;
+    }
+  }
+  return !all.empty();
+}
+
 void jm_analysist::item_rules(sitet &site)
 {
   functiont &f = *site.function;
@@ -1216,7 +1420,13 @@ void jm_analysist::item_rules(sitet &site)
   std::vector<std::string> boxed_roles;
   double box_bytes_total = 0;
   double box_alternative = 0;
-  for(const auto &stored : stored_arguments(site.call, arguments.size()))
+  // a constant table (every key and value a literal or a box of a constant,
+  // as in a character table built once): not items of the input
+  const auto stored_items = stored_arguments(site.call, arguments.size());
+  bool all_constant = !stored_items.empty();
+  for(const auto &stored : stored_items)
+    all_constant = all_constant && constant_item(f, arguments[stored.first], 0);
+  for(const auto &stored : stored_items)
   {
     // (the value of `s = m.get(k); if(s == null) { s = new HashSet<>();
     // m.put(k, s); }` has two definitions)
@@ -1232,6 +1442,12 @@ void jm_analysist::item_rules(sitet &site)
     if(!o.has_value() && !allocated.has_value())
       continue;
     const std::string &role = stored.second;
+    if(
+      all_constant && o.has_value() &&
+      (boxed(*o).has_value() || number_text(*o).has_value()))
+    {
+      continue;
+    }
     // box: a boxed number per item
     if(const auto box = o.has_value() ? boxed(*o) : std::nullopt)
     {
@@ -1291,7 +1507,7 @@ void jm_analysist::item_rules(sitet &site)
       r.fix =
         "store the number (a primitive or its box, or the UUID's two "
         "longs) and format it when it is printed";
-      add(f, std::move(c));
+      add_grouped(f, std::move(c), receiver_key(site.receiver));
       continue;
     }
     // tuple: a collection of fixed arity as a key
@@ -1556,7 +1772,7 @@ void jm_analysist::item_rules(sitet &site)
       "valueOf returns cached objects for -128 to 127 (Integer's cache can "
       "be raised with -XX:AutoBoxCacheMax; JDK 21 Integer.java and "
       "Long.java): other values are a new object each");
-    add(f, std::move(c));
+    add_grouped(f, std::move(c), receiver_key(site.receiver));
   }
   // nested: computeIfAbsent(k, ...) whose result receives items
   if(
@@ -2036,6 +2252,7 @@ std::map<irep_idt, std::vector<perf_jm_candidatet>> jm_analysist::operator()()
   scan_sites();
   for(auto &site : sites)
     item_rules(site);
+  finish_groups();
   linked_lists();
   per_object();
   return std::move(result);
