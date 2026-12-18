@@ -1,0 +1,12 @@
+KNOWNBUG smt-backend no-new-smt
+main.c
+--smt2 --z3
+^EXIT=10$
+^SIGNAL=0$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+Twin of smt2-round-to-integral-without-fpa: the negated floor assertion
+fails with --fpa, with --cvc5 and with the SAT back end; with --smt2
+--z3 the run ends in the same invariant violation.

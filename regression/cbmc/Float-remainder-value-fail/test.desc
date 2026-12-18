@@ -1,0 +1,12 @@
+KNOWNBUG broken-smt-backend
+main.c
+
+^EXIT=10$
+^SIGNAL=0$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+Twin of Float-remainder-value: the negation fails, as it should, but the
+run also has "warning: ignoring floatbv_round_to_integral" (the result
+is unconstrained, not computed).

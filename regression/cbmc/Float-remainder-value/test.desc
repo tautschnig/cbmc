@@ -1,0 +1,20 @@
+KNOWNBUG broken-smt-backend
+main.c
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+remainder(7.5, 2.0) is -0.5 (C11 7.12.10.2, checked against glibc). The
+library model __sort_of_CPROVER_remainder calls
+__CPROVER_round_to_integrald(rounding_mode, div), with the arguments in
+the opposite order from its other callers (floor calls
+__CPROVER_round_to_integrald(x, 1)). The rounding is then of the int
+rounding_mode, a floatbv_round_to_integral of type int, which the
+propositional back end does not convert ("warning: ignoring
+floatbv_round_to_integral"): the result is unconstrained, and both this
+assertion and its negation (the -fail twin) fail. With the arguments as
+(div, rounding_mode) the same computation verifies -0.5. Without FPA the
+SMT back end stops at the rounding (smt2-round-to-integral-without-fpa).

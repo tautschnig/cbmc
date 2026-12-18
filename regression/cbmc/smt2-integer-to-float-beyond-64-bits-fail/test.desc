@@ -1,0 +1,11 @@
+KNOWNBUG smt-backend no-new-smt
+main.c
+--smt2 --z3
+^EXIT=10$
+^SIGNAL=0$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+Twin of smt2-integer-to-float-beyond-64-bits: `d != 0x1p70` is proven
+without the FPA theory (a false proof); it fails with --fpa and --cvc5.

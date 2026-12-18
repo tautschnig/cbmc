@@ -1,0 +1,18 @@
+KNOWNBUG broken-smt-backend
+main.c
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+fmod (C11 7.12.10.1) of non-constant doubles: fmod(0.5, 8.0) is 0.5 and
+fmod(7.5, 2.0) is 1.5 (checked against glibc). The library model returns
+__CPROVER_fmod, a floatbv_mod expression, which the propositional back
+end converts with float_utilst::rem; boolbv_floatbv_mod_rem.cpp notes
+that this computes lhs - (lhs / rhs) * rhs, "which matches neither
+fmod() nor IEEE". Both assertions fail. The SMT back end has no
+conversion for floatbv_mod (invariant violation in smt2_convt::
+convert_expr, with and without --fpa; fmod1 is tagged
+broken-smt-backend for it).

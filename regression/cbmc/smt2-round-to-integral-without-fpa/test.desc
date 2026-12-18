@@ -1,0 +1,14 @@
+KNOWNBUG smt-backend no-new-smt
+main.c
+--smt2 --z3
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+smt2_convt::convert_floatbv_round_to_integral has no encoding without the
+FPA theory (UNEXPECTEDCASE "TODO floatbv_round_to_integral without FPA"):
+floor, ceil, trunc, round, nearbyint and rint of a non-constant double
+end in an invariant violation with --smt2 --z3. The program verifies
+with --fpa and with the SAT back end.

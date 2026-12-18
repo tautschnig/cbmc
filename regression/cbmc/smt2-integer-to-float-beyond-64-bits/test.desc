@@ -1,0 +1,14 @@
+KNOWNBUG smt-backend no-new-smt
+main.c
+--smt2 --z3
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+Without the FPA theory, a mathematical integer converted to a double goes
+through a 64-bit bit-vector (the SMT-LIB output converts the integer to
+(_ BitVec 64) and then applies float_bv's floatbv_typecast_s64->f64), so
+2^70 becomes a wrong double and `d == 0x1p70` fails. The result is right
+with --fpa and with --cvc5. See also smt2-negative-integer-constant-cast.
