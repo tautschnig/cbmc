@@ -761,6 +761,49 @@ bool is_startup_hook(const std::string &name)
   return names.count(name) != 0;
 }
 
+/// \return true if \p name registers httpd hooks that run per request
+///   (the request hooks of httpd 2.4's include/http_request.h,
+///   http_protocol.h and http_config.h)
+bool is_httpd_request_hook(const std::string &name)
+{
+  static const std::set<std::string> names{
+    "ap_hook_create_request",
+    "ap_hook_pre_read_request",
+    "ap_hook_post_read_request",
+    "ap_hook_pre_translate_name",
+    "ap_hook_translate_name",
+    "ap_hook_map_to_storage",
+    "ap_hook_header_parser",
+    "ap_hook_access_checker",
+    "ap_hook_access_checker_ex",
+    "ap_hook_check_user_id",
+    "ap_hook_auth_checker",
+    "ap_hook_type_checker",
+    "ap_hook_fixups",
+    "ap_hook_handler",
+    "ap_hook_quick_handler",
+    "ap_hook_insert_filter",
+    "ap_hook_insert_error_filter",
+    "ap_hook_log_transaction"};
+  return names.count(name) != 0;
+}
+
+/// \return true if \p name registers httpd hooks that run once per
+///   connection (include/http_connection.h, and the protocol hooks of
+///   include/http_protocol.h that switch a connection's protocol)
+bool is_httpd_connection_hook(const std::string &name)
+{
+  static const std::set<std::string> names{
+    "ap_hook_create_connection",
+    "ap_hook_pre_connection",
+    "ap_hook_process_connection",
+    "ap_hook_pre_close_connection",
+    "ap_hook_protocol_switch",
+    "ap_hook_protocol_propose",
+    "ap_hook_protocol_get"};
+  return names.count(name) != 0;
+}
+
 /// \return true if \p name registers handlers of configuration directives
 ///   or options (rsyslog's `regCfSysLineHdlr`, `register_directive`,
 ///   `add_config_handler`): the handlers run while the configuration is
@@ -2010,6 +2053,21 @@ private:
     bool &global,
     bool &long_lived) const;
   bool is_request_root(const irep_idt &function) const;
+  /// \return true if passing \p function to \p registrar makes it a
+  ///   per-request root: an event registrar, and for httpd's hooks one of
+  ///   the request or connection hooks, or another hook whose function
+  ///   gets a request_rec or a conn_rec
+  bool request_registrar(const irep_idt &function, const std::string &registrar)
+    const;
+  /// \return true if \p registrar is an httpd hook outside the request and
+  ///   connection hooks whose function \p function gets a server_rec but
+  ///   no request_rec or conn_rec (mod_ssl's ssl_ocsp_prime_hook, which
+  ///   runs while a server is configured): a set-up hook
+  bool setup_hook(const irep_idt &function, const std::string &registrar) const;
+  /// \return true if \p function is only stored in members named for
+  ///   preparing, compiling, initialising or setting up (syslog-ng's
+  ///   template functions' `prepare`): a set-up callback
+  bool setup_member_callback(const irep_idt &function) const;
   void compute_pmax(
     perf_allocation_sitet &site,
     const exprt &size,
@@ -2393,14 +2451,19 @@ void perf_memory_analysist::compute_init_only()
           std::all_of(
             use->second.registrars.begin(),
             use->second.registrars.end(),
-            [](const irep_idt &r)
+            [this, &f](const irep_idt &r)
             {
               const std::string n = perf_aspace_display_name(r);
               return perf_aspace_is_init_registrar(r) || is_once_call(r) ||
-                     is_config_registrar(n) || is_startup_hook(n);
+                     is_config_registrar(n) || is_startup_hook(n) ||
+                     setup_hook(f.first, n);
             });
-        if(init_callback || only_in_tables(f.first))
+        if(
+          init_callback || only_in_tables(f.first) ||
+          setup_member_callback(f.first))
+        {
           init_only.insert(f.first);
+        }
         continue;
       }
       if(callers.count(f.first) != 0)
@@ -4275,7 +4338,7 @@ bool perf_memory_analysist::is_request_root(const irep_idt &function) const
     return false;
   for(const auto &r : use->second.registrars)
   {
-    if(is_event_registrar(perf_aspace_display_name(r)))
+    if(request_registrar(function, perf_aspace_display_name(r)))
       return true;
   }
   for(const auto &m : use->second.members)
@@ -4284,6 +4347,91 @@ bool perf_memory_analysist::is_request_root(const irep_idt &function) const
       return true;
   }
   return false;
+}
+
+/// \return the struct names that the parameters of the function \p symbol
+///   point to
+static std::set<std::string> pointee_names(
+  const symbolt *symbol,
+  const std::function<std::string(const irep_idt &)> &name_of)
+{
+  std::set<std::string> result;
+  if(symbol == nullptr || symbol->type.id() != ID_code)
+    return result;
+  for(const auto &p : to_code_type(symbol->type).parameters())
+  {
+    if(const auto tag = pointee_tag(p.type()))
+      result.insert(name_of(*tag));
+  }
+  return result;
+}
+
+bool perf_memory_analysist::request_registrar(
+  const irep_idt &function,
+  const std::string &registrar) const
+{
+  if(!is_event_registrar(registrar))
+    return false;
+  if(
+    registrar.rfind("ap_hook_", 0) != 0 || is_httpd_request_hook(registrar) ||
+    is_httpd_connection_hook(registrar))
+  {
+    return true;
+  }
+  // another httpd hook (of a module): per request or connection if its
+  // function gets a request or a connection
+  const auto names = pointee_names(
+    lookup(function), [this](const irep_idt &t) { return tag_name(t); });
+  return names.count("request_rec") != 0 || names.count("conn_rec") != 0;
+}
+
+bool perf_memory_analysist::setup_hook(
+  const irep_idt &function,
+  const std::string &registrar) const
+{
+  if(
+    registrar.rfind("ap_hook_", 0) != 0 || is_httpd_request_hook(registrar) ||
+    is_httpd_connection_hook(registrar))
+  {
+    return false;
+  }
+  const auto names = pointee_names(
+    lookup(function), [this](const irep_idt &t) { return tag_name(t); });
+  return names.count("server_rec") != 0 && names.count("request_rec") == 0 &&
+         names.count("conn_rec") == 0;
+}
+
+bool perf_memory_analysist::setup_member_callback(
+  const irep_idt &function) const
+{
+  const auto use = address_uses.find(function);
+  if(
+    use == address_uses.end() || use->second.members.empty() ||
+    !use->second.registrars.empty() || use->second.other ||
+    use->second.thread_start)
+  {
+    return false;
+  }
+  // GLib's GSourceFuncs.prepare runs on every iteration of a main loop
+  const auto names = pointee_names(
+    lookup(function), [this](const irep_idt &t) { return tag_name(t); });
+  if(names.count("_GSource") != 0 || names.count("GSource") != 0)
+    return false;
+  return std::all_of(
+    use->second.members.begin(),
+    use->second.members.end(),
+    [](const std::string &m)
+    {
+      const auto dot = m.rfind('.');
+      const std::string member =
+        dot == std::string::npos ? m : m.substr(dot + 1);
+      for(const auto &w : perf_aspace_name_words(member))
+      {
+        if(w == "prepare" || w == "compile" || w == "init" || w == "setup")
+          return true;
+      }
+      return false;
+    });
 }
 
 /// \return loop evidence for a call or site \p at in the loops \p inner
@@ -4390,7 +4538,7 @@ const std::vector<evidence_entryt> &perf_memory_analysist::function_evidence(
       {
         for(const auto &r : use->second.registrars)
         {
-          if(is_event_registrar(perf_aspace_display_name(r)))
+          if(request_registrar(node.function, perf_aspace_display_name(r)))
           {
             as = "passed to " + perf_aspace_display_name(r);
             e.evidence.registrar = perf_aspace_display_name(r);

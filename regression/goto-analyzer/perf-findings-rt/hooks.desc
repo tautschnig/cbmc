@@ -1,0 +1,30 @@
+CORE
+hooks.c
+--perf-findings --perf-rt-only --perf-show-dropped
+^EXIT=0$
+^SIGNAL=0$
+^perf-findings: retention: 3 RT findings \(2 RT-ins, 1 RT-cache, 0 RT-pool, 0 RT-cap\), 1 dropped$
+^hooks.c:94: RT \[proven\] in note_auth_failure: insertion into global:failures \(linked-list\) by linked-list$
+^  note: frequency: per-request: request root note_auth_failure \(passed to ap_hook_note_auth_failure\)$
+^hooks.c:85: RT \[proven\] in handler: insertion into global:seen_uris \(apr-hash\) by apr-hash$
+^hooks.c:120: RT \[proven\] in tf_macro_eval: insertion into global:outputs \(linked-list\) by linked-list$
+^  note: frequency: callback: callback tf_macro_eval \(stored in func.eval\)$
+^hooks.c:76: dropped RT candidate in h2_protocol_switch: apr_palloc\(c->pool \(conn_rec.pool\), .*\)$
+^  reason: one allocation per connection from the connection's pool
+--
+^hooks.c:\d+: .*(ocsp_status|global:macros)
+^hooks.c:76: RT
+^warning
+--
+Callbacks that the first RT pilot read as request roots: an httpd hook
+outside the request and connection hooks whose function gets a server_rec
+and no request_rec or conn_rec (mod_md's md_ocsp_prime_status, registered
+with ap_hook_ssl_ocsp_prime_hook, which mod_ssl runs while it configures
+OCSP stapling) is a set-up function, so its table is not even a candidate;
+mod_http2's protocol_switch hook runs once per connection, so its
+allocation from the connection's pool is dropped; a template function's
+prepare callback (syslog-ng's TEMPLATE_FUNCTION) is a set-up function.
+Still reported: a per-request table of the handler hook, a list filled by
+a request hook that is not in the list of httpd's request hooks but whose
+function gets a request_rec, and the list of the template function's eval
+callback. The parent commit reported all six.

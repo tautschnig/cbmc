@@ -222,14 +222,18 @@ bool keyed_style(const std::string &style)
 }
 
 /// \return true if \p registrar registers httpd hooks that run once per
-///   connection, not per request
+///   connection, not per request (also the protocol hooks: mod_http2's
+///   protocol_switch runs once per connection that switches)
 bool connection_hook(const std::string &registrar)
 {
   return registrar == "ap_hook_create_connection" ||
          registrar == "ap_hook_pre_connection" ||
          registrar == "ap_hook_process_connection" ||
          registrar == "ap_hook_pre_close_connection" ||
-         registrar == "ap_hook_pre_read_request";
+         registrar == "ap_hook_pre_read_request" ||
+         registrar == "ap_hook_protocol_switch" ||
+         registrar == "ap_hook_protocol_propose" ||
+         registrar == "ap_hook_protocol_get";
 }
 
 /// \return true if the name of \p function says that it works on a request
