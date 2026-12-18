@@ -21,6 +21,7 @@ Author: Michael Tautschnig
 #include <util/pointer_expr.h>
 #include <util/simplify_expr.h>
 #include <util/std_expr.h>
+#include <util/std_types.h>
 #include <util/string_constant.h>
 #include <util/symbol.h>
 
@@ -380,7 +381,13 @@ std::optional<usaget> library_usage(const std::string &name)
     {"SHA256_Update", usaget::CONSUME}, {"SHA512_Update", usaget::CONSUME},
     {"EVP_DigestUpdate", usaget::CONSUME},
     {"g_checksum_update", usaget::CONSUME}, {"crc32", usaget::CONSUME},
-    {"adler32", usaget::CONSUME},
+    {"adler32", usaget::CONSUME}, {"printf", usaget::CONSUME},
+    {"fprintf", usaget::CONSUME}, {"dprintf", usaget::CONSUME},
+    {"__printf_chk", usaget::CONSUME}, {"__fprintf_chk", usaget::CONSUME},
+    {"g_print", usaget::CONSUME}, {"g_printerr", usaget::CONSUME},
+    {"g_printf", usaget::CONSUME}, {"g_fprintf", usaget::CONSUME},
+    {"g_file_set_contents", usaget::CONSUME},
+    {"g_markup_parse_context_parse", usaget::CONSUME},
     {"qsort", usaget::RANDOM}, {"qsort_r", usaget::RANDOM},
     {"bsearch", usaget::RANDOM}, {"lfind", usaget::RANDOM},
     {"lsearch", usaget::RANDOM}, {"g_qsort_with_data", usaget::RANDOM},
@@ -398,6 +405,7 @@ std::optional<usaget> library_usage(const std::string &name)
     {"g_tree_replace", usaget::RETAIN}, {"tsearch", usaget::RETAIN},
     {"hsearch", usaget::RETAIN}, {"g_sequence_append", usaget::RETAIN},
     {"free", usaget::FREE}, {"g_free", usaget::FREE},
+    {"g_free_sized", usaget::FREE}, {"g_clear_pointer", usaget::FREE},
     {"xfree", usaget::FREE}, {"cfree", usaget::FREE},
     {"munmap", usaget::FREE}, {"g_mapped_file_unref", usaget::FREE},
     {"g_mapped_file_free", usaget::FREE}, {"g_bytes_unref", usaget::FREE},
@@ -405,6 +413,9 @@ std::optional<usaget> library_usage(const std::string &name)
     {"g_mapped_file_get_contents", usaget::VIEW},
     {"g_bytes_get_data", usaget::VIEW}, {"g_string_free", usaget::VIEW},
     {"g_byte_array_free", usaget::VIEW}, {"strbuf_detach", usaget::VIEW},
+    {"g_bytes_new_take", usaget::VIEW}, {"g_bytes_new_static", usaget::VIEW},
+    {"g_bytes_new_with_free_func", usaget::VIEW},
+    {"g_strsplit", usaget::VIEW}, {"g_strsplit_set", usaget::VIEW},
     // JVM (perf_jvm's lowering and JDK methods, by method name)
     {"iterator", usaget::ITERATE}, {"listIterator", usaget::ITERATE},
     {"forEach", usaget::ITERATE}, {"stream", usaget::ITERATE},
@@ -2489,6 +2500,37 @@ const std::optional<helpert> &m1r_analysist::helper(const irep_idt &function)
   return helpers[function] = result;
 }
 
+/// \return true if \p name says that a function makes a new object from
+///   what it is given (a parser, a decoder, a loader), so that its result is
+///   no position in the buffer and the call reads the whole buffer
+bool is_parser_name(const std::string &name)
+{
+  static const std::set<std::string> table{
+    "parse",
+    "parser",
+    "load",
+    "loads",
+    "decode",
+    "deserialize",
+    "deserialise",
+    "unpack",
+    "tokener",
+    "tokenize",
+    "tokenise",
+    "compile",
+    "import",
+    "scan",
+    "new",
+    "create",
+    "from"};
+  for(const auto &w : words(name))
+  {
+    if(table.count(w) != 0)
+      return true;
+  }
+  return false;
+}
+
 /// \return true if the lvalue \p lhs writes through a pointer
 bool through_pointer(const exprt &lhs)
 {
@@ -2532,8 +2574,25 @@ bool m1r_analysist::data_derived(
   collect_reads(expr, reads);
   for(const auto &d : reads)
   {
-    if(based_on(d.pointer, positions))
+    // the buffer's bytes (or a record cast from them), not a member of a
+    // structure that holds positions
+    const auto root = root_of(d.pointer);
+    if(!root.has_value() || !based_on(d.pointer, positions))
+      continue;
+    const symbolt *symbol = nullptr;
+    if(ns.lookup(*root, symbol))
+      continue;
+    const typet &type = symbol->type;
+    const typet *element =
+      type.id() == ID_pointer ? &to_pointer_type(type).base_type()
+      : type.id() == ID_array ? &to_array_type(type).element_type()
+                              : nullptr;
+    if(
+      element != nullptr && element->id() != ID_struct_tag &&
+      element->id() != ID_struct && element->id() != ID_union_tag)
+    {
       return true;
+    }
   }
   if(visited.size() > 32)
     return false;
@@ -2544,6 +2603,33 @@ bool m1r_analysist::data_derived(
   for(const auto &s : symbols)
   {
     if(!is_local(s) || !visited.insert(s).second)
+      continue;
+    // an offset that only grows from a constant (`offset += size` of each
+    // record) walks forward, whatever it adds
+    bool monotone = true, assigned = false;
+    forall_goto_program_instructions(t, body->body)
+    {
+      if(
+        !t->is_assign() || t->assign_lhs().id() != ID_symbol ||
+        to_symbol_expr(t->assign_lhs()).get_identifier() != s)
+      {
+        continue;
+      }
+      assigned = true;
+      const exprt &rhs = skip_typecast(t->assign_rhs());
+      const bool self =
+        rhs.id() == ID_plus && std::any_of(
+                                 rhs.operands().begin(),
+                                 rhs.operands().end(),
+                                 [&s](const exprt &op)
+                                 {
+                                   const exprt &o = skip_typecast(op);
+                                   return o.id() == ID_symbol &&
+                                          to_symbol_expr(o).identifier() == s;
+                                 });
+      monotone &= self || rhs.is_constant();
+    }
+    if(assigned && monotone)
       continue;
     forall_goto_program_instructions(t, body->body)
     {
@@ -2682,8 +2768,12 @@ usest m1r_analysist::uses(
       std::optional<std::size_t> position;
       for(std::size_t i = 0; i < arguments.size() && !position.has_value(); ++i)
       {
-        if(based_on(arguments[i], positions))
+        if(
+          carries_pointer(arguments[i].type()) &&
+          based_on(arguments[i], positions))
+        {
           position = i;
+        }
       }
       const bool null_token =
         tokeniser &&
@@ -2747,10 +2837,11 @@ usest m1r_analysist::uses(
       }
       else if(
         !usage.has_value() && lhs_local && lhs.type().id() == ID_pointer &&
-        is_library(callee) && !jvm)
+        is_library(callee) && !jvm && !is_parser_name(name))
       {
         // a function with unknown effects that returns a pointer: assumed
-        // to be a position
+        // to be a position (unless it is named for parsing or decoding: it
+        // returns what it makes)
         add_lhs();
       }
     }
@@ -2962,6 +3053,8 @@ usest m1r_analysist::uses(
       bool given_start = false;
       for(const auto &a : arguments)
       {
+        if(!carries_pointer(a.type()))
+          continue;
         if(based_on(a, positions) && jumps(a) && result.random.empty())
         {
           result.random = "`" + text(function, a) + "` is passed to " + name +
@@ -2970,6 +3063,8 @@ usest m1r_analysist::uses(
         }
         given_start |= is_start(a);
       }
+      // (the offset only matters to a function whose reads are known)
+      given_start &= !callee.empty() && !is_library(callee);
       for(const auto &a : arguments)
       {
         if(!given_start || !result.random.empty())
@@ -2987,8 +3082,12 @@ usest m1r_analysist::uses(
     }
     for(std::size_t i = 0; i < arguments.size(); ++i)
     {
-      if(!based_on(arguments[i], positions))
+      if(
+        !carries_pointer(arguments[i].type()) ||
+        !based_on(arguments[i], positions))
+      {
         continue;
+      }
       const bool start = is_start(arguments[i]);
       const std::string call = name + " (" + where(t) + ")";
       if(usage == usaget::FREE)
@@ -3088,7 +3187,7 @@ usest m1r_analysist::uses(
       if(result.assumed.size() < 4)
         result.assumed.push_back(
           call_text(function, t) + " (" + where(t) + ")");
-      if(!in_loop && start && !counted)
+      if(!in_loop && (start || is_parser_name(name)) && !counted)
       {
         result.passes.push_back("a call of " + call + " (assumed)");
         counted = true;

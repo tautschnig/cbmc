@@ -1,0 +1,20 @@
+CORE
+consumers.c
+--perf-findings --perf-m1r-only --perf-show-dropped
+activate-multi-line-match
+^EXIT=0$
+^SIGNAL=0$
+perf-findings: whole input: 4 read-all operations \(0 returned to callers\), 4 M1r findings \(0 small\)
+consumers.c:83: M1r \[proven\] in records: g_file_get_contents\(.*\n  loop at consumers.c:86
+consumers.c:32: M1r \[proven\] in markup: g_file_get_contents\(.*\n(  [^\n]*\n)*  note: pass: a call of g_markup_parse_context_parse \(consumers.c:34\), forward only\n  note: lifetime: freed at consumers.c:36
+consumers.c:45: M1r \[proven\] in show: g_file_get_contents\(.*\n(  [^\n]*\n)*  note: pass: a call of g_print \(consumers.c:46\), forward only
+consumers.c:64: M1r \[assumed\] in document: g_file_get_contents\(.*\n(  [^\n]*\n)*  note: pass: a call of doc_parse \(consumers.c:66\) \(assumed\), forward only
+--
+dropped M1r
+^warning
+--
+GLib's markup parser and g_print consume the whole buffer once
+(g_free_sized releases it); an opaque function named for parsing reads the
+whole buffer once and returns a new object, whose uses are no passes over
+the buffer; records walked by an offset that only grows by each record's
+length are a forward pass, not random access.
