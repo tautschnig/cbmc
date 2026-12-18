@@ -248,6 +248,63 @@ bool request_level(const irep_idt &function)
   return false;
 }
 
+/// \return true if the name \p name says that the function removes,
+///   rebalances or frees (an insertion seen there relinks nodes)
+bool removal_function_name(const std::string &name)
+{
+  for(const auto &w : perf_aspace_name_words(name))
+  {
+    if(
+      w == "remove" || w == "rm" || w == "del" || w == "delete" ||
+      w == "rotate" || w == "rebalance" || w == "unlink" || w == "pop" ||
+      w == "free" || w == "destroy" || w == "clear" || w == "flush" ||
+      w == "erase" || w == "take" || w == "steal" || w == "dequeue" ||
+      w == "prune" || w == "purge" || w == "evict" || w == "expire" ||
+      w == "cleanup" || w == "reap" || w == "deinit" || w == "fini")
+    {
+      return true;
+    }
+  }
+  return false;
+}
+
+/// \return true if the insertion \p op happens in a function that removes
+///   (its own name, the callee through which it is seen, or the innermost
+///   function of the origin)
+bool in_removal(const perf_container_opt &op)
+{
+  if(removal_function_name(perf_aspace_display_name(op.function)))
+    return true;
+  if(op.via.empty())
+    return false;
+  const auto paren = op.via.find(" (");
+  if(removal_function_name(op.via.substr(0, paren)))
+    return true;
+  if(paren != std::string::npos)
+  {
+    const std::string origin = op.via.substr(paren + 2);
+    if(removal_function_name(origin.substr(0, origin.find(' '))))
+      return true;
+  }
+  return false;
+}
+
+/// \return true if the struct named \p tag holds the state of one request
+///   (request_rec, ngx_http_request_t, a stream, a transaction)
+bool request_object(const std::string &tag)
+{
+  for(const auto &w : perf_aspace_name_words(tag))
+  {
+    if(
+      w == "request" || w == "req" || w == "stream" || w == "transaction" ||
+      w == "txn" || w == "subrequest")
+    {
+      return true;
+    }
+  }
+  return false;
+}
+
 /// The kind of model.
 enum class programt
 {
@@ -484,11 +541,16 @@ void retention_detectort::containers()
     const perf_containert &c = entry.second;
     if(c.inserts.empty() || generic.count(c.key) != 0)
       continue;
-    // the insertions per request or item
+    // a node type's own link member (`T.next`): the list is reported by
+    // its head, which gets the insertions too
+    if(!c.node.empty() && c.key.rfind(c.node + ".", 0) == 0)
+      continue;
+    // the insertions per request or item, not the relinking inside
+    // removals and rebalancing
     std::vector<const perf_container_opt *> inserts;
     for(const auto &op : c.inserts)
     {
-      if(repeated(op.frequency))
+      if(repeated(op.frequency) && !in_removal(op))
         inserts.push_back(&op);
     }
     if(inserts.empty())
@@ -516,6 +578,14 @@ void retention_detectort::containers()
       main.location,
       "insertion into " + c.key + " (" + c.style + ") by " + how);
     // roots
+    const std::string owner = c.key.rfind("global:", 0) == 0
+                                ? std::string{}
+                                : c.key.substr(0, c.key.find('.'));
+    if(!owner.empty() && request_object(owner))
+    {
+      drop(f, "the container is a member of a request object (" + owner + ")");
+      continue;
+    }
     if(c.root != "global" && c.root != "long-lived")
     {
       if(!(program == programt::LIBRARY && c.root == "parameter"))
@@ -775,6 +845,14 @@ void retention_detectort::pools()
       drop(f, "in the main function of a process or thread (once per process)");
       continue;
     }
+    if(site.lazy)
+    {
+      drop(
+        f,
+        "a lazy initialisation: the member or global it is stored into is "
+        "tested for null before");
+      continue;
+    }
     if(site.pool_class == perf_pool_classt::CONNECTION)
     {
       // per request within the connection: a loop, or a request hook or
@@ -1000,7 +1078,7 @@ void retention_detectort::capacities()
         break;
       }
     }
-    if(member.empty() || !reported.insert(member).second)
+    if(member.empty() || site.lazy || !reported.insert(member).second)
       continue;
     perf_findingt f = record(
       "RT-cap",

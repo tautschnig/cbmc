@@ -1,0 +1,22 @@
+CORE
+shapes.c
+--perf-findings --perf-rt-only --perf-show-dropped
+^EXIT=0$
+^SIGNAL=0$
+^perf-findings: retention: 0 RT findings \(0 RT-ins, 0 RT-cache, 0 RT-pool, 0 RT-cap\), 3 dropped$
+^shapes.c:42: dropped RT candidate in client_add: insertion into global:clients
+^  reason: removed at per-request frequency: unlink in client_remove shapes.c:\d+
+^shapes.c:60: dropped RT candidate in annotate: insertion into request.notes
+^  reason: the container is a member of a request object \(request\)$
+^shapes.c:73: dropped RT candidate in on_event: apr_palloc\(global global_pool,
+^  reason: a lazy initialisation: the member or global it is stored into is tested for null before$
+--
+^shapes.c:\d+: RT
+^warning
+--
+False shapes of the pilot: a doubly-linked list whose first link member is
+prev (dovecot's DLLIST_REMOVE unlinks through `*(list) = item->next`, which
+counts although `next` is not the first self-referencing member), a list in
+a request object (httpd's request_rec.htaccess), and a pool allocation made
+once behind a null test of the member it is stored into (samba's tevent
+signal state). The parent commit reported the first and the last.

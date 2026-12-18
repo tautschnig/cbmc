@@ -594,6 +594,11 @@ struct perf_allocation_sitet
   std::vector<perf_storet> stores;
   perf_lifetimet lifetime = perf_lifetimet::UNKNOWN;
 
+  /// The allocation is stored into a member or global that a condition
+  /// before it tests for null in the same function (`if(x == NULL) x =
+  /// alloc(...)`): a lazy initialisation, made once per object.
+  bool lazy = false;
+
   /// For pool allocators (APR, nginx, talloc): the class of the pool or
   /// context argument (perf_pool_classt), with the expression it was found
   /// from; for a pool passed as a parameter, the shortest-lived class that

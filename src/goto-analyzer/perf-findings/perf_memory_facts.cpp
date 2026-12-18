@@ -654,10 +654,12 @@ bool is_request_handler_name(const irep_idt &function)
 bool is_config_name(const irep_idt &function)
 {
   static const std::set<std::string> words{
-    "register", "registration", "install", "setup",         "cnf",
-    "config",   "conf",         "cfg",     "configuration", "settings",
-    "option",   "options",      "opt",     "opts",          "rc",
-    "args",     "argv",         "getopt",  "cmdline",       "usage"};
+    "register", "registration", "install",  "setup",         "cnf",
+    "config",   "conf",         "cfg",      "configuration", "settings",
+    "option",   "options",      "opt",      "opts",          "rc",
+    "args",     "argv",         "getopt",   "cmdline",       "usage",
+    "reload",   "reread",       "rehash",   "reconfigure",   "reconfig",
+    "sighup",   "hup",          "readconf", "reinit"};
   const auto all = perf_aspace_name_words(perf_aspace_display_name(function));
   for(const auto &w : all)
   {
@@ -843,8 +845,21 @@ pool_class_of_names(const std::string &tag, const std::string &member)
     return false;
   };
   if(any(
-       {"cmd", "conf", "config", "cfg", "parms", "directive", "configuration"}))
+       {"cmd",
+        "conf",
+        "config",
+        "cfg",
+        "parms",
+        "directive",
+        "configuration",
+        "loadparm",
+        "param",
+        "params",
+        "settings",
+        "options"}))
+  {
     return perf_pool_classt::CONFIGURATION;
+  }
   if(any({"request", "req", "stream", "transaction", "txn", "subrequest"}))
     return perf_pool_classt::REQUEST;
   if(any({"conn", "connection", "session", "client", "peer"}))
@@ -981,6 +996,24 @@ sizeof_tag(const exprt &expr, bool &array, std::optional<exprt> &count)
   if(expr.id() == ID_typecast)
     return sizeof_tag(to_typecast_expr(expr).op(), array, count);
   return {};
+}
+
+/// \return true if the member \p member of the struct \p tag points to the
+///   same struct type (a list link: `next`, or `prev` of a doubly-linked
+///   list)
+bool is_self_member(
+  const irep_idt &tag,
+  const irep_idt &member,
+  const symbol_table_baset &symbols)
+{
+  const symbolt *s = symbols.lookup(tag);
+  if(s == nullptr || s->type.id() != ID_struct)
+    return false;
+  const struct_typet &type = to_struct_type(s->type);
+  if(!type.has_component(member))
+    return false;
+  const auto t = pointee_tag(type.get_component(member).type());
+  return t.has_value() && *t == tag;
 }
 
 /// \return the member of the struct \p tag that points to the same struct
@@ -1959,6 +1992,13 @@ private:
     const exprt &expr,
     std::size_t depth,
     std::string &text);
+  /// \return true if a jump before \p at in \p function tests a member or
+  ///   global with key \p key (location_of) for null
+  bool null_tested(
+    const irep_idt &function,
+    const local_factst &l,
+    targett at,
+    const std::string &key) const;
   /// \return true if \p expr in \p function is a constant, a string
   ///   literal, or a local that only gets such values
   bool constant_value(
@@ -3152,7 +3192,7 @@ local_factst perf_memory_analysist::analyse(const irep_idt &function)
       continue;
     const irep_idt &tag =
       to_struct_tag_type(m.compound().type()).get_identifier();
-    if(self_member(tag, goto_model.symbol_table) != m.get_component_name())
+    if(!is_self_member(tag, m.get_component_name(), goto_model.symbol_table))
       continue;
     const exprt &object = skip_typecast(m.compound());
     if(object.id() != ID_dereference)
@@ -3193,7 +3233,7 @@ local_factst perf_memory_analysist::analyse(const irep_idt &function)
       continue;
     const irep_idt &tag =
       to_struct_tag_type(m.compound().type()).get_identifier();
-    if(self_member(tag, goto_model.symbol_table) != m.get_component_name())
+    if(!is_self_member(tag, m.get_component_name(), goto_model.symbol_table))
       continue;
     const exprt &node = skip_typecast(m.compound());
     if(node.id() != ID_dereference)
@@ -3359,7 +3399,7 @@ void perf_memory_analysist::analyse_assignment(
     if(
       m.compound().type().id() == ID_struct_tag &&
       to_struct_tag_type(m.compound().type()).get_identifier() == *node &&
-      self_member(*node, goto_model.symbol_table) == m.get_component_name())
+      is_self_member(*node, m.get_component_name(), goto_model.symbol_table))
     {
       for(const auto &x : locations)
       {
@@ -4694,6 +4734,43 @@ perf_pool_classt perf_memory_analysist::pool_class(
   return best;
 }
 
+bool perf_memory_analysist::null_tested(
+  const irep_idt &function,
+  const local_factst &l,
+  targett at,
+  const std::string &key) const
+{
+  const goto_functiont *body = body_of(function);
+  if(body == nullptr || key.empty())
+    return false;
+  for(const auto &t : body->body.instructions)
+  {
+    if(t.location_number >= at->location_number)
+      break;
+    if(!t.is_goto() || t.condition().is_true())
+      continue;
+    exprt c = t.condition();
+    while(c.id() == ID_not)
+      c = to_not_expr(c).op();
+    if(
+      (c.id() != ID_equal && c.id() != ID_notequal) || c.operands().size() != 2)
+    {
+      continue;
+    }
+    for(std::size_t i = 0; i < 2; ++i)
+    {
+      const exprt &x = skip_typecast(c.operands()[i]);
+      if(
+        x.type().id() == ID_pointer && is_null_pointer(c.operands()[1 - i]) &&
+        location_of(function, l, x).key == key)
+      {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 bool perf_memory_analysist::constant_value(
   const irep_idt &function,
   const exprt &expr,
@@ -5770,6 +5847,16 @@ void perf_memory_analysist::make_sites()
           pool_class(f.first, v.at->call_arguments()[0], 0, site.pool_text);
       }
       retention(site, v, i);
+      for(const auto &fate : l.fresh_fates[i])
+      {
+        if(
+          fate.kind == perf_memory_fatet::kindt::STORE &&
+          !fate.location.local &&
+          null_tested(lf->first, l, v.at, fate.location.key))
+        {
+          site.lazy = true;
+        }
+      }
       compute_pmax(site, size_expr, count, entries);
       sites.push_back(std::move(site));
     }
@@ -6231,6 +6318,8 @@ void perf_memory_analysist::output(std::ostream &out) const
       j["evidence"] = std::move(evidence);
     if(site.one_off)
       j["oneOff"] = jsont::json_boolean(true);
+    if(site.lazy)
+      j["lazy"] = jsont::json_boolean(true);
     if(site.per_element)
       j["perElement"] = jsont::json_boolean(true);
     if(!site.pmax.empty())
