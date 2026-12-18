@@ -3,10 +3,7 @@ cap.c
 --perf-findings --perf-l-only --perf-show-small --perf-show-dropped
 ^EXIT=0$
 ^SIGNAL=0$
-^perf-findings: 5 findings, 0 dropped candidates
-^cap.c:94: L \[proven\] in accept_client: struct client: 32,768 of 32,784 bytes in 1 inline character buffers of at least 256 bytes \(buffer\[32,768\]\)$
-^  fix: allocate the input buffers when a read needs them
-^  note: buffer buffer\[32,768\]: 1 reads of input \(recv in accept_client at cap.c:96\)$
+^perf-findings: 4 findings, 1 dropped candidates
 ^cap.c:67: L \[proven\] in read_entries: struct entry: 4,096 of 4,112 bytes in 1 inline character buffers of at least 256 bytes \(path\[4,096\]\)$
 ^  cost: 4,096 bytes per instance \(4,128 -> 32 with glibc\) x 10,000 instances \(nominal\)$
 ^  fix: keep the strings in buffers allocated to fit
@@ -20,14 +17,16 @@ cap.c
 ^small findings \(not reported by default\):$
 ^cap.c:103: L \[proven\] in main: struct identity: 256 of 260 bytes
 ^  size reason: few instances: one-off \(only set-up paths reach it\); stored into the global identity \(one live at a time\)$
+^cap.c:94: dropped L candidate in accept_client: struct client: 32,768 of 32,784 bytes in inline character buffers$
+^  reason: every buffer is used at its full size: buffer\[32,768\]: read or written at its size \(recv in accept_client at cap.c:96 with size 32768 \(sizeof the buffer\)\)$
 --
 ^cap.c:\d+: L .*name\.value
 ^cap.c:7\d: L .*struct name
 ^warning
 --
 L-cap: a worst-case path buffer per input line filled by strcpy from the
-input; a 32 KiB read buffer inline per connection (recv); reserve to
-maximum: an 8 KiB buffer allocated per request for a URL that strcpy
-fills. Negatives: a string allocated to fit (no finding), a buffer that only
-gets a string literal (unknown size, ranked down), a buffer of a struct
-allocated once (small).
+input; reserve to maximum: an 8 KiB buffer allocated per request for a URL
+that strcpy fills. Negatives: a string allocated to fit (no finding), a
+buffer that only gets a string literal (unknown size, ranked down), a
+buffer of a struct allocated once (small), a 32 KiB read buffer inline per
+connection that recv fills at its size (dropped: used at its full size).

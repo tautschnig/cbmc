@@ -23,7 +23,16 @@ Author: Michael Tautschnig
 ///   powers of two: a saving of at least four times the narrowing).
 /// - **L-cap**: inline character buffers of at least 256 bytes per instance
 ///   (`char path[4096]`), sized for the worst case, with what writes them
-///   (string copies of variable strings, formatters, input); and
+///   (string copies of variable strings, formatters, input). Buffers used
+///   at their full size are not counted (F-FULL of the L triage): a buffer
+///   given to a read, receive, decompress or stream-read call, or to a
+///   write, with its size (`sizeof` the member or its sizing constant,
+///   less the bytes it holds), a chunk written at `p->buf + p->fill` whose
+///   allocation follows a test of `fill` against the capacity, and a table
+///   whose only writers are element stores of values (not characters
+///   copied from another object in a loop of variable bound), memset,
+///   copies of the whole buffer and calls that only read it; a struct
+///   whose buffers are all used at their full size is a dropped candidate;
 ///   **reserve to maximum**: a heap buffer of at least 1,024 bytes, or of a
 ///   configured maximum, allocated per instance for a string member that
 ///   string copies fill.

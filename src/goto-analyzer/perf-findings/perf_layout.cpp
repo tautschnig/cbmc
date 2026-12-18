@@ -35,6 +35,7 @@ Author: Michael Tautschnig
 #include "perf_util.h"
 
 #include <algorithm>
+#include <iterator>
 #include <map>
 #include <sstream>
 
@@ -62,6 +63,72 @@ struct member_writest
   std::size_t element_stores = 0;
   /// The first writers, as `callee in function at file:line`.
   std::vector<std::string> where;
+
+  // What the full-size rules (F-FULL) need: which writers use the buffer at
+  // its size, fill it to its capacity, or fill it as a table.
+
+  /// Reads into the buffer whose size argument is the buffer's size
+  /// (`sizeof` the member or its sizing constant, also less a few bytes or
+  /// less the bytes already filled), and writes of its whole size (a
+  /// write-combining flush).
+  std::size_t full_reads = 0;
+  /// The first of them, as `callee in function at file:line with size S`.
+  std::vector<std::string> full_where;
+  /// The members `fill` of the same struct at which byte copies write
+  /// (`p->buf + p->fill`, `&p->buf[p->fill]`), with the first such write.
+  std::map<irep_idt, std::string> fill_members;
+  /// Element stores of characters loaded from another array or pointer in
+  /// a loop whose bound is not a constant: a string copied by hand.
+  std::size_t char_copies = 0;
+  /// Calls that set bytes of the buffer (memset and bzero) or copy the
+  /// whole buffer (memcpy and memmove of its size), counted also as byte
+  /// copies or calls that may write it.
+  std::size_t value_sets = 0;
+  /// Calls of functions of the model that only read the buffer, counted
+  /// also as calls that may write it.
+  std::size_t read_only = 0;
+
+  /// Add the facts of the full-size rules to the JSON object \p j of the
+  /// buffer: `fullSize` (reads or writes of its size, with the size
+  /// argument), `fills` (byte copies at a fill member), `charCopies`,
+  /// `valueSets`, `readOnlyCalls` (where not zero or empty).
+  void full_size_facts(json_objectt &j) const
+  {
+    if(!full_where.empty())
+    {
+      json_arrayt a;
+      for(const auto &f : full_where)
+        a.push_back(json_stringt{f});
+      j["fullSize"] = std::move(a);
+    }
+    if(!fill_members.empty())
+    {
+      json_arrayt a;
+      for(const auto &f : fill_members)
+        a.push_back(json_stringt{id2string(f.first) + ": " + f.second});
+      j["fills"] = std::move(a);
+    }
+    const auto count = [&j](const char *key, std::size_t n)
+    {
+      if(n != 0)
+        j[key] = json_numbert{std::to_string(n)};
+    };
+    count("elementStores", element_stores);
+    count("charCopies", char_copies);
+    count("valueSets", value_sets);
+    count("readOnlyCalls", read_only);
+  }
+
+  /// \return true if the only writers are element stores that are not
+  ///   characters copied from another object, plus memset, copies of the
+  ///   whole buffer and calls that only read it: a table filled by element
+  ///   stores
+  bool table_only() const
+  {
+    return element_stores != 0 && char_copies == 0 && string_copies == 0 &&
+           formatted == 0 && input == 0 &&
+           byte_copies + passed == value_sets + read_only;
+  }
 
   bool any() const
   {
@@ -225,6 +292,175 @@ const std::map<std::string, std::size_t> &input_functions()
   return table;
 }
 
+/// \return true if \p name reads input into a buffer up to a size that it
+///   is given (read, recv, fread and relatives; not line, name or path
+///   readers such as fgets, readlink or getcwd, which store strings)
+bool bulk_input_function(const std::string &name)
+{
+  static const std::set<std::string> strings{
+    "fgets",
+    "fgets_unlocked",
+    "readlink",
+    "gethostname",
+    "getcwd",
+    "realpath",
+    "getlogin_r",
+    "ttyname_r",
+    "__fgets_chk",
+    "__fgets_unlocked_chk",
+    "__readlink_chk",
+    "__gethostname_chk",
+    "__getcwd_chk",
+    "__realpath_chk",
+    "__getlogin_r_chk",
+    "__ttyname_r_chk"};
+  return input_functions().count(name) != 0 && strings.count(name) == 0;
+}
+
+/// \return true if the name \p name of a function, or of the function
+///   pointer called, says that it reads, receives or decompresses into a
+///   buffer (`wandio_read`, `stream_read`, `strmread`, `v4l1_read`,
+///   `g_input_stream_read_async`, `gzread`, `inflate`): a word that is
+///   `read` or ends in it (not `thread`), that starts or ends with `recv`,
+///   or `receive`, `inflate`, `decompress` or `uncompress`, without a word
+///   that names a line, link, directory, name, string or text
+bool read_like_name(const std::string &name)
+{
+  static const std::set<std::string> excluded{
+    "line", "lines", "link", "dir", "str", "string", "name", "names", "text"};
+  static const std::set<std::string> words{
+    "receive", "inflate", "decompress", "uncompress"};
+  bool found = false;
+  for(const auto &w : perf_aspace_name_words(name))
+  {
+    if(excluded.count(w) != 0)
+      return false;
+    const bool read = w.size() >= 4 && w.compare(w.size() - 4, 4, "read") == 0;
+    const bool thread =
+      w.size() >= 6 && w.compare(w.size() - 6, 6, "thread") == 0;
+    found |= (read && !thread) || w.rfind("recv", 0) == 0 ||
+             (w.size() >= 4 && w.compare(w.size() - 4, 4, "recv") == 0) ||
+             words.count(w) != 0;
+  }
+  return found;
+}
+
+/// \return true if \p name writes a buffer argument out (write, send,
+///   fwrite and relatives)
+bool output_function(const std::string &name)
+{
+  static const std::set<std::string> table{
+    "write",
+    "pwrite",
+    "pwrite64",
+    "fwrite",
+    "fwrite_unlocked",
+    "send",
+    "sendto",
+    "gzwrite",
+    "SSL_write",
+    "BIO_write"};
+  return table.count(name) != 0;
+}
+
+/// \return true if \p name sets or copies bytes to its first argument,
+///   with the size as argument \p size (memset, bzero, memcpy, memmove and
+///   their fortified forms; copy_functions has the copies)
+bool sets_bytes(const std::string &name, std::size_t &size)
+{
+  static const std::map<std::string, std::size_t> table{
+    {"memset", 2},
+    {"__builtin___memset_chk", 2},
+    {"__memset_chk", 2},
+    {"bzero", 1},
+    {"explicit_bzero", 1},
+    {"memcpy", 2},
+    {"memmove", 2},
+    {"__builtin___memcpy_chk", 2},
+    {"__builtin___memmove_chk", 2},
+    {"__memcpy_chk", 2},
+    {"__memmove_chk", 2}};
+  const auto entry = table.find(name);
+  if(entry == table.end())
+    return false;
+  size = entry->second;
+  return true;
+}
+
+/// \return true if \p expr, or \p expr simplified with \p ns, has a
+///   constant of at least \p low and at most \p high bytes (the sizeof of a
+///   member is a constant in the model; a sizing macro can be a product of
+///   constants)
+bool has_constant_between(
+  const exprt &expr,
+  const mp_integer &low,
+  const mp_integer &high,
+  const namespacet &ns)
+{
+  bool found = false;
+  const exprt simplified = simplify_expr(expr, ns);
+  for(const exprt *x : {&expr, &simplified})
+  {
+    x->visit_pre(
+      [&found, &low, &high](const exprt &e)
+      {
+        if(e.is_constant() && e.type().id() != ID_pointer)
+        {
+          const auto v = numeric_cast<mp_integer>(to_constant_expr(e));
+          found |= v.has_value() && *v >= low && *v <= high;
+        }
+      });
+  }
+  return found;
+}
+
+/// \return the size argument \p expr of a read or write of a buffer of
+///   \p high bytes as text: the constant of \p low to \p high bytes in it
+///   (or in \p expr simplified with \p ns), whether it is the buffer's
+///   `sizeof`, and whether bytes held are subtracted (the argument is not a
+///   constant)
+std::string size_argument_text(
+  const exprt &expr,
+  const mp_integer &low,
+  const mp_integer &high,
+  const namespacet &ns)
+{
+  std::string result;
+  const exprt simplified = simplify_expr(expr, ns);
+  for(const exprt *x : {&expr, &simplified})
+  {
+    x->visit_pre(
+      [&result, &low, &high](const exprt &e)
+      {
+        if(!result.empty() || !e.is_constant() || e.type().id() == ID_pointer)
+          return;
+        const auto v = numeric_cast<mp_integer>(to_constant_expr(e));
+        if(v.has_value() && *v >= low && *v <= high)
+        {
+          result = integer2string(*v);
+          if(e.find(ID_C_c_sizeof_type).is_not_nil())
+            result += " (sizeof the buffer)";
+        }
+      });
+  }
+  if(!skip_typecast(simplified).is_constant())
+    result += " less a variable";
+  return result;
+}
+
+/// \return true if \p expr mentions the symbol \p identifier
+bool mentions(const exprt &expr, const irep_idt &identifier)
+{
+  bool found = false;
+  expr.visit_pre(
+    [&found, &identifier](const exprt &e)
+    {
+      found |=
+        e.id() == ID_symbol && to_symbol_expr(e).get_identifier() == identifier;
+    });
+  return found;
+}
+
 /// \return true if \p name reads its string arguments only
 bool reads_strings(const std::string &name)
 {
@@ -345,6 +581,72 @@ std::optional<member_keyt> string_member(const exprt &expr)
   return member_keyt{
     to_struct_tag_type(m.compound().type()).get_identifier(),
     m.get_component_name()};
+}
+
+/// \return the member `fill` of the struct whose character buffer the
+///   pointer \p destination points into, if it points at the offset that
+///   `fill` holds: `o->buf + o->fill` or `&o->buf[o->fill]` (also an index
+///   of a row of a nested array)
+std::optional<irep_idt> fill_member(const exprt &destination)
+{
+  const auto member = string_member(destination);
+  if(!member.has_value())
+    return {};
+  const auto fill_of = [&member](const exprt &offset) -> std::optional<irep_idt>
+  {
+    const exprt &o = skip_typecast(offset);
+    if(
+      o.id() == ID_member &&
+      to_member_expr(o).compound().type().id() == ID_struct_tag &&
+      to_struct_tag_type(to_member_expr(o).compound().type())
+          .get_identifier() == member->first &&
+      to_member_expr(o).get_component_name() != member->second)
+    {
+      return to_member_expr(o).get_component_name();
+    }
+    return {};
+  };
+  const exprt *e = &skip_typecast(destination);
+  if(e->id() == ID_plus)
+  {
+    for(const auto &op : e->operands())
+    {
+      if(op.type().id() != ID_pointer)
+      {
+        if(const auto f = fill_of(op))
+          return f;
+      }
+    }
+    return {};
+  }
+  if(e->id() == ID_address_of)
+  {
+    for(e = &to_address_of_expr(*e).object(); e->id() == ID_index;
+        e = &to_index_expr(*e).array())
+    {
+      if(const auto f = fill_of(to_index_expr(*e).index()))
+        return f;
+    }
+  }
+  return {};
+}
+
+/// \return true if the pointer \p destination is the start of a struct
+///   member (`o->buf`, `&o->buf[0]`, `&o->buf`)
+bool member_start(const exprt &destination)
+{
+  const exprt *e = &skip_typecast(destination);
+  if(e->id() == ID_member)
+    return true;
+  if(e->id() != ID_address_of)
+    return false;
+  e = &to_address_of_expr(*e).object();
+  while(e->id() == ID_index &&
+        skip_typecast(to_index_expr(*e).index()).is_zero())
+  {
+    e = &to_index_expr(*e).array();
+  }
+  return e->id() == ID_member;
 }
 
 /// \return the struct tags that \p expr takes the size of (`sizeof(T)`,
@@ -533,6 +835,66 @@ private:
     const irep_idt &function,
     const source_locationt &location);
 
+  /// A loop of a function: the location numbers of its head and of its
+  /// backward goto, and whether its bound is a constant (the loop's
+  /// condition compares with a positive constant and nothing else leaves
+  /// it: a walk over a fixed number of elements).
+  struct loopt
+  {
+    unsigned head;
+    unsigned back;
+    bool constant_bound;
+  };
+  /// the loops of each function, computed when an element store needs them
+  std::map<irep_idt, std::vector<loopt>> loops;
+  /// whether a function only reads through a parameter
+  std::map<std::pair<irep_idt, std::size_t>, bool> read_only_parameters;
+
+  /// \return the bytes of the character buffer \p member, if it is one
+  std::optional<mp_integer> buffer_bytes(const member_keyt &member) const;
+  /// \return the loops of \p function (with body \p body)
+  const std::vector<loopt> &
+  loops_of(const irep_idt &function, const goto_programt &body);
+  /// \return true if the element store \p t of \p function stores a
+  ///   character loaded from another array or pointer than \p member in a
+  ///   loop whose bound is not a constant (a string copied by hand)
+  bool char_copy(
+    const irep_idt &function,
+    const goto_programt &body,
+    const goto_programt::instructiont &t,
+    const member_keyt &member);
+  /// \return true if \p function has a body that neither writes through
+  ///   its parameter \p index nor lets the pointer escape (into a variable,
+  ///   a return value or a call of a function that may write), following
+  ///   calls \p depth levels down
+  bool reads_only(const irep_idt &function, std::size_t index, int depth);
+  /// How many calls down reads_only follows a parameter.
+  static const int read_only_depth = 2;
+  /// Note in writes what the call \p t of \p function does with the
+  /// character buffer \p member, its argument \p index, for the full-size
+  /// rules: a read of the buffer's size, a write of its whole size, a set
+  /// or copy of the whole buffer, a byte copy at a fill member.
+  void note_full_use(
+    const irep_idt &function,
+    const goto_programt::instructiont &t,
+    const std::string &name,
+    std::size_t index,
+    const member_keyt &member);
+  /// \return true if every allocation site of the struct \p tag comes
+  ///   after a test in its function that compares the member \p fill with
+  ///   the capacity \p bytes (within 16 bytes): the next chunk is allocated
+  ///   only when the previous one is full; \p where gets the first test
+  bool fill_guarded(
+    const irep_idt &tag,
+    const irep_idt &fill,
+    const mp_integer &bytes,
+    std::string &where);
+  /// \return why the character buffer \p buffer of \p layout is used at its
+  ///   full size (read or flushed at its size, a chunk allocated only when
+  ///   the previous one is full, a table filled by element stores), or
+  ///   empty
+  std::string
+  full_use(const perf_type_layoutt &layout, const perf_inline_buffert &buffer);
   const perf_allocation_sitet &site(std::size_t id);
   instancest instances(std::size_t id, const std::optional<pmax_choicet> &pmax);
   std::optional<pmax_choicet> choose_pmax(const perf_allocation_sitet &site);
@@ -584,6 +946,346 @@ void layout_detectort::note_write(
   }
 }
 
+std::optional<mp_integer>
+layout_detectort::buffer_bytes(const member_keyt &member) const
+{
+  const perf_type_layoutt *l = facts.layout(member.first);
+  if(l == nullptr)
+    return {};
+  for(const auto &b : l->buffers)
+  {
+    if(b.member == member.second)
+      return b.bytes;
+  }
+  return {};
+}
+
+const std::vector<layout_detectort::loopt> &
+layout_detectort::loops_of(const irep_idt &function, const goto_programt &body)
+{
+  const auto known = loops.find(function);
+  if(known != loops.end())
+    return known->second;
+  std::vector<loopt> &result = loops[function];
+  for(auto b = body.instructions.begin(); b != body.instructions.end(); ++b)
+  {
+    if(!b->is_backwards_goto())
+      continue;
+    const auto h = b->get_target();
+    loopt l{h->location_number, b->location_number, false};
+    // the loop's condition: a goto at the head that leaves the loop (for
+    // and while loops), else that of the backward goto (do-while)
+    exprt condition = b->condition();
+    if(h->is_goto() && h->get_target()->location_number > l.back)
+      condition = h->condition();
+    bool exits = false;
+    for(auto i = std::next(h); i != b && !exits; ++i)
+    {
+      exits |= i->is_goto() && (i->get_target()->location_number > l.back ||
+                                i->get_target()->location_number < l.head);
+    }
+    while(condition.id() == ID_not)
+      condition = to_not_expr(condition).op();
+    const irep_idt &id = condition.id();
+    if(
+      !exits && (id == ID_lt || id == ID_le || id == ID_gt || id == ID_ge ||
+                 id == ID_notequal || id == ID_equal))
+    {
+      for(const auto &op : condition.operands())
+      {
+        const exprt &c = skip_typecast(op);
+        if(c.is_constant())
+        {
+          const auto v = numeric_cast<mp_integer>(to_constant_expr(c));
+          l.constant_bound |= v.has_value() && *v > 0;
+        }
+      }
+    }
+    result.push_back(l);
+  }
+  return result;
+}
+
+bool layout_detectort::char_copy(
+  const irep_idt &function,
+  const goto_programt &body,
+  const goto_programt::instructiont &t,
+  const member_keyt &member)
+{
+  const exprt &rhs = skip_typecast(t.assign_rhs());
+  if(rhs.id() != ID_index && rhs.id() != ID_dereference)
+    return false;
+  if(
+    (rhs.type().id() != ID_signedbv && rhs.type().id() != ID_unsignedbv) ||
+    to_bitvector_type(rhs.type()).get_width() != 8)
+  {
+    return false;
+  }
+  // a window that copies from itself (LZ77 `slide[w++] = slide[d++]`)
+  const auto source = string_member(rhs);
+  if(source.has_value() && *source == member)
+    return false;
+  const loopt *inner = nullptr;
+  for(const auto &l : loops_of(function, body))
+  {
+    if(
+      l.head <= t.location_number && t.location_number <= l.back &&
+      (inner == nullptr || l.back - l.head < inner->back - inner->head))
+    {
+      inner = &l;
+    }
+  }
+  return inner == nullptr || !inner->constant_bound;
+}
+
+bool layout_detectort::reads_only(
+  const irep_idt &function,
+  std::size_t index,
+  int depth)
+{
+  if(depth < 0)
+    return false;
+  const auto key = std::make_pair(function, index);
+  const auto known = read_only_parameters.find(key);
+  if(known != read_only_parameters.end())
+    return known->second;
+  // calls that recurse into the same function see `false`
+  read_only_parameters[key] = false;
+  const auto f = goto_model.goto_functions.function_map.find(function);
+  if(
+    f == goto_model.goto_functions.function_map.end() ||
+    !f->second.body_available() ||
+    index >= f->second.parameter_identifiers.size() ||
+    f->second.parameter_identifiers[index].empty())
+  {
+    return false;
+  }
+  const irep_idt &p = f->second.parameter_identifiers[index];
+  bool result = true;
+  for(const auto &t : f->second.body.instructions)
+  {
+    if(t.is_assign())
+    {
+      result = !mentions(t.assign_lhs(), p) &&
+               !(t.assign_rhs().type().id() == ID_pointer &&
+                 mentions(t.assign_rhs(), p));
+    }
+    else if(t.is_set_return_value())
+    {
+      result =
+        !(t.return_value().type().id() == ID_pointer &&
+          mentions(t.return_value(), p));
+    }
+    else if(t.is_function_call())
+    {
+      result = !mentions(t.call_lhs(), p);
+      const std::string callee =
+        perf_aspace_display_name(perf_callee_name(t.call_function()));
+      const auto &arguments = t.call_arguments();
+      for(std::size_t j = 0; j < arguments.size() && result; ++j)
+      {
+        if(arguments[j].type().id() != ID_pointer || !mentions(arguments[j], p))
+        {
+          continue;
+        }
+        result =
+          reads_strings(callee) ||
+          (t.call_function().id() == ID_symbol &&
+           reads_only(
+             to_symbol_expr(t.call_function()).get_identifier(), j, depth - 1));
+      }
+    }
+    if(!result)
+      break;
+  }
+  read_only_parameters[key] = result;
+  return result;
+}
+
+void layout_detectort::note_full_use(
+  const irep_idt &function,
+  const goto_programt::instructiont &t,
+  const std::string &name,
+  std::size_t index,
+  const member_keyt &member)
+{
+  const auto bytes = buffer_bytes(member);
+  if(!bytes.has_value())
+    return;
+  const auto &arguments = t.call_arguments();
+  const std::string where = perf_aspace_display_name(function) + " at " +
+                            perf_aspace_location_text(t.source_location());
+  // the name of the function, or of the function pointer member called
+  std::string called = name;
+  const exprt &f = skip_typecast(t.call_function());
+  if(called.empty() && f.id() == ID_dereference)
+  {
+    const exprt &pointer = skip_typecast(to_dereference_expr(f).pointer());
+    if(pointer.id() == ID_member)
+      called = id2string(to_member_expr(pointer).get_component_name());
+  }
+  // a parameter that points to const is read, not filled
+  // (inflateSetDictionary reads the window it is given)
+  bool constant = false;
+  if(f.id() == ID_symbol)
+  {
+    const symbolt *callee =
+      goto_model.symbol_table.lookup(to_symbol_expr(f).get_identifier());
+    if(callee != nullptr && callee->type.id() == ID_code)
+    {
+      const auto &parameters = to_code_type(callee->type).parameters();
+      constant = index < parameters.size() &&
+                 parameters[index].type().id() == ID_pointer &&
+                 to_pointer_type(parameters[index].type())
+                   .base_type()
+                   .get_bool(ID_C_constant);
+    }
+  }
+  const auto input = input_functions().find(name);
+  const bool reader =
+    (input != input_functions().end() && input->second == index &&
+     bulk_input_function(name)) ||
+    (input == input_functions().end() && !constant &&
+     copy_functions().count(name) == 0 && read_like_name(called));
+  const bool output = output_function(name);
+  member_writest &w = writes[member];
+  if(reader || output)
+  {
+    // the size argument: the buffer's size for reads, also less a few
+    // bytes (a terminator, a margin), its whole size for writes
+    // (a slack of up to 64 bytes, at most a sixteenth: gzip's inflate
+    // buffers have INBUF_EXTRA bytes after the INBUFSIZ that it reads)
+    const mp_integer low =
+      output ? *bytes : *bytes - std::min(mp_integer{64}, *bytes / 16);
+    for(std::size_t j = 0; j < arguments.size(); ++j)
+    {
+      if(
+        j == index || arguments[j].type().id() == ID_pointer ||
+        !has_constant_between(arguments[j], low, *bytes, ns))
+      {
+        continue;
+      }
+      ++w.full_reads;
+      if(w.full_where.size() < 2)
+      {
+        w.full_where.push_back(
+          (called.empty() ? std::string{"a call"} : called) + " in " + where +
+          " with size " + size_argument_text(arguments[j], low, *bytes, ns));
+      }
+      break;
+    }
+  }
+  // memset of any part (values, not strings), memcpy of the whole buffer
+  std::size_t size = 0;
+  if(
+    index == 0 && sets_bytes(name, size) && size < arguments.size() &&
+    (copy_functions().count(name) == 0 ||
+     (member_start(arguments[0]) &&
+      has_constant_between(arguments[size], *bytes, *bytes, ns))))
+  {
+    ++w.value_sets;
+  }
+  const auto copy = copy_functions().find(name);
+  if(copy != copy_functions().end() && copy->second.destination == index)
+  {
+    if(const auto fill = fill_member(arguments[index]))
+      w.fill_members.emplace(*fill, name + " in " + where);
+  }
+}
+
+bool layout_detectort::fill_guarded(
+  const irep_idt &tag,
+  const irep_idt &fill,
+  const mp_integer &bytes,
+  std::string &where)
+{
+  const auto tests_fill = [&tag, &fill](const exprt &condition)
+  {
+    bool found = false;
+    condition.visit_pre(
+      [&found, &tag, &fill](const exprt &e)
+      {
+        found |= e.id() == ID_member &&
+                 to_member_expr(e).get_component_name() == fill &&
+                 to_member_expr(e).compound().type().id() == ID_struct_tag &&
+                 to_struct_tag_type(to_member_expr(e).compound().type())
+                     .get_identifier() == tag;
+      });
+    return found;
+  };
+  std::size_t guarded = 0;
+  for(const auto *s : facts.sites_of(tag))
+  {
+    if(s->copy)
+      continue;
+    const auto f = goto_model.goto_functions.function_map.find(s->function);
+    if(f == goto_model.goto_functions.function_map.end())
+      return false;
+    bool found = false;
+    for(const auto &t : f->second.body.instructions)
+    {
+      if(t.location_number >= s->at->location_number)
+        break;
+      if(
+        t.is_goto() && tests_fill(t.condition()) &&
+        has_constant_between(t.condition(), bytes - 16, bytes, ns))
+      {
+        found = true;
+        if(where.empty())
+        {
+          where = perf_aspace_display_name(s->function) + " at " +
+                  perf_aspace_location_text(t.source_location());
+        }
+        break;
+      }
+    }
+    if(!found)
+      return false;
+    ++guarded;
+  }
+  return guarded != 0;
+}
+
+std::string layout_detectort::full_use(
+  const perf_type_layoutt &layout,
+  const perf_inline_buffert &buffer)
+{
+  const auto entry = writes.find({layout.tag, buffer.member});
+  if(entry == writes.end())
+    return {};
+  const member_writest &w = entry->second;
+  if(w.string_copies != 0 || w.formatted != 0 || w.char_copies != 0)
+    return {};
+  if(w.full_reads != 0)
+  {
+    std::string text;
+    for(const auto &f : w.full_where)
+      text += (text.empty() ? "" : "; ") + f;
+    return "read or written at its size (" + text + ")";
+  }
+  if(w.table_only())
+  {
+    return "a table filled by " + std::to_string(w.element_stores) +
+           " element stores of values, not of characters copied from "
+           "another object" +
+           (w.value_sets != 0
+              ? std::string{", and set by memset or copied whole"}
+              : std::string{});
+  }
+  for(const auto &fill : w.fill_members)
+  {
+    std::string where;
+    if(fill_guarded(layout.tag, fill.first, buffer.bytes, where))
+    {
+      return "a chunk filled to its capacity: written at " +
+             id2string(buffer.member) + " + " + id2string(fill.first) + " (" +
+             fill.second + "), allocated only after " + id2string(fill.first) +
+             " is compared with the capacity (" + where + ")";
+    }
+  }
+  return {};
+}
+
 void layout_detectort::scan_call(
   const irep_idt &function,
   const goto_programt::instructiont &t)
@@ -617,6 +1319,7 @@ void layout_detectort::scan_call(
     if(!member.has_value())
       continue;
     const source_locationt &location = t.source_location();
+    note_full_use(function, t, name, i, *member);
     if(copy != copy_functions().end() && i == copy->second.destination)
     {
       if(copy->second.source >= arguments.size())
@@ -675,7 +1378,16 @@ void layout_detectort::scan_call(
       }
     }
     if(writable)
+    {
       note_write(*member, &member_writest::passed, name, function, location);
+      // a character of the buffer passed by value cannot write it
+      if(
+        arguments[i].type().id() != ID_pointer ||
+        (callee != nullptr && reads_only(callee->name, i, read_only_depth)))
+      {
+        ++writes[*member].read_only;
+      }
+    }
   }
 }
 
@@ -756,6 +1468,8 @@ void layout_detectort::scan()
         if(const auto member = string_member(lhs))
         {
           ++writes[*member].element_stores;
+          if(char_copy(f.first, f.second.body, t, *member))
+            ++writes[*member].char_copies;
           continue;
         }
       }
@@ -1809,6 +2523,61 @@ void layout_detectort::layout_findings(
   // L-cap
   if(large.empty())
     return;
+  // buffers used at their full size are not capacity reserved for the
+  // worst case (F-FULL): I/O buffers read or written at their size,
+  // chunks of chunked buffers, tables filled by element stores
+  std::vector<std::string> full_notes;
+  json_arrayt full_buffers;
+  {
+    std::vector<const perf_inline_buffert *> kept;
+    std::string reasons;
+    for(const auto *b : large)
+    {
+      const std::string why = full_use(layout, *b);
+      if(why.empty())
+      {
+        kept.push_back(b);
+        continue;
+      }
+      const std::string name =
+        id2string(b->member) + "[" + with_commas(b->bytes) + "]";
+      full_notes.push_back(
+        "not counted: buffer " + name + " is used at its full size: " + why);
+      reasons += (reasons.empty() ? "" : "; ") + name + ": " + why;
+      json_objectt j;
+      j["member"] = json_stringt{b->member};
+      j["bytes"] = json_numbert{integer2string(b->bytes)};
+      j["reason"] = json_stringt{why};
+      full_buffers.push_back(std::move(j));
+    }
+    if(kept.empty())
+    {
+      perf_findingt d;
+      d.finding_class = "L";
+      d.pattern = "L-cap";
+      if(!sites.empty())
+      {
+        d.function = sites.front()->function;
+        d.site_location = sites.front()->at->source_location();
+      }
+      else
+      {
+        d.site_location.set_file(layout.file);
+        d.site_location.set_line(layout.line);
+      }
+      d.operation = "struct " + layout.name + ": " + with_commas(cap_bytes) +
+                    " of " + with_commas(layout.size) +
+                    " bytes in inline "
+                    "character buffers";
+      d.reason = "every buffer is used at its full size: " + reasons;
+      dropped.push_back(std::move(d));
+      return;
+    }
+    large = std::move(kept);
+    cap_bytes = 0;
+    for(const auto *b : large)
+      cap_bytes += b->bytes;
+  }
   std::size_t written = 0;
   std::size_t literal_only = 0;
   std::string buffers_text;
@@ -1831,6 +2600,8 @@ void layout_detectort::layout_findings(
     }
     else
       j["writers"] = json_stringt{"no writer found in the model"};
+    if(w != writes.end())
+      w->second.full_size_facts(j);
     buffers.push_back(std::move(j));
   }
   std::vector<const perf_inline_buffert *> by_size = large;
@@ -1926,6 +2697,9 @@ void layout_detectort::layout_findings(
   json_objectt details;
   details["buffers"] = std::move(buffers);
   details["bufferBytes"] = json_numbert{integer2string(cap_bytes)};
+  if(!full_buffers.empty())
+    details["fullBuffers"] = std::move(full_buffers);
+  cap_notes.insert(cap_notes.end(), full_notes.begin(), full_notes.end());
   const perf_allocation_sitet *s =
     cap->site.has_value() ? &site(*cap->site) : nullptr;
   const std::string operation =

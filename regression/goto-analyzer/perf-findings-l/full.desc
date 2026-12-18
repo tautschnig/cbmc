@@ -1,0 +1,41 @@
+CORE
+full.c
+--perf-findings --perf-l-only --perf-show-small --perf-show-dropped
+^EXIT=0$
+^SIGNAL=0$
+^perf-findings: 4 findings, 7 dropped candidates
+^full.c:230: L \[proven\] in per_line: struct assembly: 65,536 of 65,552 bytes in 1 inline character buffers of at least 256 bytes \(data\[65,536\]\)$
+^full.c:217: L \[proven\] in per_line: struct connection: 32,768 of 65,552 bytes in 1 inline character buffers of at least 256 bytes \(metric\[32,768\]\)$
+^  note: not counted: buffer buf\[32,768\] is used at its full size: read or written at its size \(strmread in per_line at full.c:219 with size 32768 \(sizeof the buffer\) less a variable\)$
+^full.c:224: L \[proven\] in per_line: struct point: 32,768 of 32,776 bytes in 1 inline character buffers of at least 256 bytes \(window\[32,768\]\)$
+^full.c:154: L \[proven\] in read_header: struct column: 4,096 of 4,100 bytes in 1 inline character buffers of at least 256 bytes \(name\[4,096\]\)$
+^full.c:178: dropped L candidate in per_line: struct slice: 65,536 of 65,540 bytes in inline character buffers$
+^  reason: every buffer is used at its full size: buffer\[65,536\]: read or written at its size \(wandio_read in per_line at full.c:179 with size 65536 \(sizeof the buffer\)\)$
+^full.c:182: dropped L candidate in per_line: struct stream: .*$
+^  reason: every buffer is used at its full size: buffer\[8,192\]: read or written at its size \(stream_read in per_line at full.c:183 with size 8192 \(sizeof the buffer\)\)$
+^full.c:187: dropped L candidate in per_line: struct linebuffer: .*$
+^  reason: every buffer is used at its full size: buffer\[8,192\]: read or written at its size \(read in per_line at full.c:188 with size 8192\)$
+^full.c:126: dropped L candidate in grow_append: struct growbuffer: .*$
+^  reason: every buffer is used at its full size: data\[65,536\]: a chunk filled to its capacity: written at data \+ size \(memcpy in grow_append at full.c:134\), allocated only after size is compared with the capacity \(grow_append at full.c:124\)$
+^full.c:194: dropped L candidate in per_line: struct eraseblock: .*$
+^  reason: every buffer is used at its full size: wbuf\[4,096\]: read or written at its size \(pwrite in per_line at full.c:197 with size 4096\)$
+^full.c:200: dropped L candidate in per_line: struct visual_info: .*$
+^  reason: every buffer is used at its full size: field8_to_cube\[256\]: a table filled by 1 element stores of values, not of characters copied from another object; dither8_to_cube\[256\]: a table
+^full.c:209: dropped L candidate in per_line: struct page: .*$
+^  reason: every buffer is used at its full size: raw\[1,000\]: a table filled by 1 element stores of values, not of characters copied from another object, and set by memset or copied whole$
+--
+^warning
+--
+L-cap's full-size rules (F-FULL of the L triage of the Debian broad run):
+inline buffers that are used at their full size are not capacity reserved
+for the worst case. Dropped: buffers read with their size by a stream
+reader (libwandio), the package's own stream reader (pdfio), read() with
+the sizing constant (coreutils tail); a chunk allocated only when the
+last one is full (libs3's growbuffer); a write-combining buffer flushed
+at its size (mtd-utils); lookup tables written at every index (cairo); a
+fixed grid cleared whole and filled by rows, read by a function that only
+reads it (teletext). Kept: carbon-c-relay's metric buffer next to its read
+buffer (the read buffer is not counted), Montage's column names copied
+character by character (in a loop bounded by the line's length), segemehl's
+window that is cleared and copied in part, corosync's reassembly buffer
+written at its fill index but allocated per node.
