@@ -1,0 +1,12 @@
+KNOWNBUG
+main.py
+--python-unbounded-ints --z3
+^EXIT=10$
+^SIGNAL=0$
+^\[assertion\.\d+\] .* line 5 Python assertion: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+Twin of float-of-large-int-unbounded-ints-knownbug: the negation is
+proven under --z3 (a false proof from the CBMC core).

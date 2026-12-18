@@ -203,18 +203,6 @@ def ulp(x: float) -> float: ...
 def remainder(x: float, y: float) -> float: ...
 
 
-@c_intrinsic("fdim")
-def fdim(x: float, y: float) -> float: ...
-
-
-@c_intrinsic("fmax")
-def fmax(x: float, y: float) -> float: ...
-
-
-@c_intrinsic("fmin")
-def fmin(x: float, y: float) -> float: ...
-
-
 # ---------------------------------------------------------------
 # Special functions.
 # ---------------------------------------------------------------
@@ -230,13 +218,7 @@ def erfc(x: float) -> float: ...
 def lgamma(x: float) -> float: ...
 
 
-@c_intrinsic("tgamma", fold="tgamma")
-def tgamma(x: float) -> float: ...
-
-
-# CPython exposes the gamma function as `math.gamma`, not
-# `math.tgamma`. Add an alias so `from math import gamma`
-# resolves correctly.
+# CPython's math has gamma (not C's tgamma), and no fdim, fmax or fmin.
 @c_intrinsic("gamma", fold="tgamma")
 def gamma(x: float) -> float: ...
 

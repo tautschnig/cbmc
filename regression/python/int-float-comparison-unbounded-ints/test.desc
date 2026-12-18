@@ -1,0 +1,17 @@
+CORE
+main.py
+--python-unbounded-ints --z3
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 6.10.1: an int and a float compare by their exact values. Under
+--python-unbounded-ints the comparison went through a double (2**53 + 1
+became 2**53): the constant `2**53 + 1 > 2.0**53` failed and its
+negation was proven (false proof; correct at 43e67a737c5, wrong since
+9afacef7722). It now compares the int with the float's integer part and
+fraction, both from the float's bits (integer_float_relation), with no
+int-to-float conversion (the SMT back end truncates an integer beyond 64
+bits when converting it to a float).

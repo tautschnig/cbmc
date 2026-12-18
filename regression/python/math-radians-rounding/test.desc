@@ -1,0 +1,12 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+math.radians(x) is x * (pi / 180) in CPython (degToRad); the front end
+computed x * pi / 180 (0.84 gave 0.014660765716752367; a false proof of
+the negation, also at 43e67a737c5).

@@ -5,6 +5,7 @@
 #define CPROVER_PYTHON_PYTHON_CONVERTER_H
 
 #include <util/bitvector_types.h>
+#include <util/ieee_float.h>
 #include <util/mathematical_types.h>
 #include <util/message.h>
 #include <util/namespace.h>
@@ -3146,6 +3147,88 @@ private:
   /// return symbol constrained by the named range predicate.
   /// Shared by the decorator-driven path and the attribute-
   /// style ``math.X(...)`` handler. Returns the nondet symbol.
+  /// The relation \p rel (ID_lt, ID_le, ID_gt, ID_ge or ID_equal) of the
+  /// mathematical integer \p i and the double \p f, exactly (PLR 6.10.1):
+  /// by \p f's integer part and whether it has a fraction, both from its
+  /// bits (the SMT back end converts an integer beyond 64 bits to a float
+  /// wrongly, and rounds a float to an integral one only with FPA).
+  exprt integer_float_relation(
+    const exprt &i,
+    const irep_idt &rel,
+    const exprt &f) const;
+
+  /// The mathematical integer of the finite double \p f rounded by \p mode
+  /// (to minus or plus infinity, to zero, to even), from its bits.
+  exprt double_rounded_to_integer(
+    const exprt &f,
+    ieee_floatt::rounding_modet mode) const;
+
+  /// The int of the finite double \p x rounded by \p mode (floor, ceil,
+  /// trunc, round): exact, also beyond 2^53 and with unbounded ints; a
+  /// constant beyond the 64-bit int model is its model bound.
+  exprt float_to_python_int(
+    const exprt &x,
+    ieee_floatt::rounding_modet mode,
+    const source_locationt &loc);
+
+  /// fmod(x, y) of two doubles (C99 7.12.10.1): some double with fmod's
+  /// properties (nan cases, the sign of x, |r| < |y|, r = x for |x| < |y|),
+  /// and the value x - t * y with t = trunc(x / y) where that is computed
+  /// exactly and has those properties. (The solver's floatbv_mod computes
+  /// x - (x / y) * y, which is not fmod.)
+  exprt fmod_value(const exprt &x, const exprt &y, const source_locationt &loc);
+
+  /// x // y and x % y of floats, by CPython's _float_div_mod over fmod;
+  /// folded for constants. The ZeroDivisionError of y == 0 is the caller's.
+  std::pair<exprt, exprt> python_float_divmod(
+    const exprt &x,
+    const exprt &y,
+    const source_locationt &loc);
+
+  /// The state of a sum of floats (CPython 3.12 builtin_sum_impl): the
+  /// running sum hi, its compensation lo (Neumaier), and whether the sum
+  /// is a float yet (before, an int start or int items add exactly).
+  struct float_sum_statet
+  {
+    symbol_exprt active, hi, lo;
+  };
+  /// Fresh float sum state, lo = 0 (python_converter_math.cpp).
+  float_sum_statet float_sum_state(const source_locationt &loc);
+  /// cs_add: hi + x, the rounding error kept in lo.
+  codet float_sum_add(const float_sum_statet &s, const exprt &x);
+  /// cs_to_double: hi + lo when lo is non-zero and finite, else hi.
+  exprt float_sum_result(const float_sum_statet &s);
+
+  /// math.fsum of the doubles \p v (Shewchuk's exact partials, rounded
+  /// once, as math_fsum), with its OverflowError and ValueError.
+  exprt math_fsum_of(const std::vector<double> &v, const source_locationt &loc);
+
+  /// The Euclidean norm of the doubles \p v as math.hypot and math.dist
+  /// return it: faithfully rounded (CPython's vector_norm), so one of the
+  /// two doubles around the exact value (the value when it is a double).
+  exprt math_norm_of(const std::vector<double> &v, const source_locationt &loc);
+
+  /// The float method \p method of \p x without arguments (is_integer,
+  /// hex, as_integer_ratio, conjugate, __floor__, __ceil__, __trunc__), by
+  /// CPython's floatobject.c; folded for a constant. Empty for another.
+  std::optional<exprt> lower_float_method(
+    const std::string &method,
+    const exprt &x,
+    const source_locationt &loc);
+
+  /// The names of the math module of CPython 3.12 (dir(math)).
+  static const std::set<std::string> &math_module_names();
+
+  /// The math module's function \p fn of \p args (one or two arguments),
+  /// for `math.f(...)` and for `f(...)` after `from math import f`: folded
+  /// for constant arguments with CPython's errors, else the exact model
+  /// (floor, ceil, trunc, fabs, degrees, radians, isnan, ...) or some float
+  /// with the function's errors and facts. Empty for another function.
+  std::optional<exprt> lower_math_function(
+    const std::string &fn,
+    const std::vector<exprt> &args,
+    const source_locationt &loc);
+
   /// The value of the math function \p fn of the symbolic float \p arg,
   /// by CPython's math_1 policy (mathmodule.c): a nan argument gives nan
   /// and no error; a nan result of another argument (outside the domain

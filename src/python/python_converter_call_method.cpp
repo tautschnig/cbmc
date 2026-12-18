@@ -23,6 +23,7 @@
 #include <util/mathematical_expr.h>
 #include <util/mathematical_types.h>
 #include <util/pointer_expr.h>
+#include <util/simplify_expr.h>
 #include <util/std_code.h>
 #include <util/std_expr.h>
 #include <util/std_types.h>
@@ -1785,67 +1786,105 @@ std::optional<exprt> python_convertert::try_method_call(
         };
         // Extract optional `start=N` keyword argument value
         // (defaults to 1 for prod, 0 for fsum).
-        auto extract_start = [&]() -> std::optional<double>
-        {
-          const jsont &kw = json_member(expr, "keywords");
-          if(!kw.is_array())
-            return std::nullopt;
-          for(const auto &k : as_array(kw))
-          {
-            if(json_string(json_member(k, "arg")) == "start")
-            {
-              exprt v = convert_expression(json_member(k, "value"));
-              auto d = try_eval_double(v);
-              if(d.has_value())
-                return d.value();
-            }
-          }
-          return std::nullopt;
-        };
         if(args.is_array() && !as_array(args).empty())
         {
           auto args_it = as_array(args).begin();
           // prod / fsum: single list argument.
-          if(method_name == "prod" || method_name == "fsum")
+          if(method_name == "fsum")
           {
             auto vals = extract_doubles(*args_it);
             if(vals.has_value())
+              return math_fsum_of(vals.value(), get_location(expr));
+          }
+          if(method_name == "prod")
+          {
+            // math_prod: ints multiply exactly while the product is an int;
+            // from the first float on, the product is a float multiplied
+            // in order (an int item converted to a double)
+            std::optional<std::vector<exprt>> items;
+            const jsont &n0 = *args_it;
+            if(
+              (is_node_type(n0, "List") || is_node_type(n0, "Tuple")) &&
+              json_member(n0, "elts").is_array() &&
+              json_member(expr, "keywords").is_array() &&
+              as_array(json_member(expr, "keywords")).empty())
             {
-              if(method_name == "prod")
+              items = std::vector<exprt>{};
+              for(const auto &e : as_array(json_member(n0, "elts")))
               {
-                auto start = extract_start();
-                long long acc_int =
-                  start.has_value() ? static_cast<long long>(start.value()) : 1;
-                double acc_dbl = start.has_value() ? start.value() : 1.0;
-                bool all_int = !start.has_value() || start.value() == acc_int;
-                for(double v : vals.value())
+                const exprt ee = simplify_expr(
+                  convert_expression(e), namespacet{symbol_table});
+                if(!ee.is_constant())
                 {
-                  long long iv = static_cast<long long>(v);
-                  if(v != iv)
-                    all_int = false;
-                  acc_int *= iv;
-                  acc_dbl *= v;
+                  items.reset();
+                  break;
                 }
-                if(all_int)
-                  return from_integer(acc_int, python_int_type());
-                return double_to_floatbv(acc_dbl);
+                items->push_back(ee);
               }
-              if(method_name == "fsum")
+            }
+            if(items.has_value())
+            {
+              mp_integer ip = 1;
+              std::optional<double> fp;
+              bool ok = true;
+              for(const exprt &e : *items)
               {
-                double acc = 0.0;
-                for(double v : vals.value())
-                  acc += v;
-                return double_to_floatbv(acc);
+                mp_integer iv;
+                if(e.type().id() == ID_bool)
+                  iv = e.is_true() ? 1 : 0;
+                if(
+                  e.type().id() == ID_bool ||
+                  ((e.type().id() == ID_signedbv ||
+                    e.type().id() == ID_integer) &&
+                   !to_integer(to_constant_expr(e), iv)))
+                {
+                  if(fp.has_value())
+                  {
+                    ieee_floatt f{
+                      ieee_float_spect::double_precision(),
+                      ieee_floatt::rounding_modet::ROUND_TO_EVEN};
+                    f.from_integer(iv);
+                    *fp *= f.to_double();
+                  }
+                  else
+                    ip *= iv;
+                }
+                else if(e.type().id() == ID_floatbv)
+                {
+                  const double x = *try_eval_double(e);
+                  if(!fp.has_value())
+                  {
+                    ieee_floatt f{
+                      ieee_float_spect::double_precision(),
+                      ieee_floatt::rounding_modet::ROUND_TO_EVEN};
+                    f.from_integer(ip);
+                    fp = f.to_double() * x;
+                  }
+                  else
+                    *fp *= x;
+                }
+                else
+                  ok = false;
+              }
+              if(ok && fp.has_value())
+                return double_to_floatbv(*fp);
+              if(ok)
+              {
+                const typet t = python_int_type();
+                if(
+                  t.id() == ID_signedbv &&
+                  (ip >= power(2, 63) || ip < -power(2, 63)))
+                {
+                  emit_int_overflow_guard(false_exprt{}, get_location(expr));
+                  return side_effect_expr_nondett{t, get_location(expr)};
+                }
+                return from_integer(ip, t);
               }
             }
           }
-          // dist / sumprod: two list arguments (must be equal length).
           if(method_name == "dist" || method_name == "sumprod")
           {
-            if(as_array(args).size() < 2)
-            { /* fall through */
-            }
-            else
+            if(as_array(args).size() == 2)
             {
               const jsont &a_node = *args_it;
               const jsont &b_node = *std::next(args_it);
@@ -1857,21 +1896,55 @@ std::optional<exprt> python_convertert::try_method_call(
               {
                 if(method_name == "dist")
                 {
-                  double sum = 0.0;
+                  // vector_norm of the rounded differences
+                  std::vector<double> d;
                   for(std::size_t i = 0; i < av.value().size(); ++i)
-                  {
-                    double d = av.value()[i] - bv.value()[i];
-                    sum += d * d;
-                  }
-                  return double_to_floatbv(std::sqrt(sum));
+                    d.push_back(std::fabs(av.value()[i] - bv.value()[i]));
+                  return math_norm_of(d, get_location(expr));
                 }
-                if(method_name == "sumprod")
+                // sumprod: extended precision, without a documented error
+                // bound: the exact value when it is a double, else some
+                // double (an int sum is not folded here)
+                std::vector<std::pair<mp_integer, long>> terms;
+                bool finite = true;
+                for(std::size_t i = 0; i < av.value().size(); ++i)
                 {
-                  double sum = 0.0;
-                  for(std::size_t i = 0; i < av.value().size(); ++i)
-                    sum += av.value()[i] * bv.value()[i];
-                  return double_to_floatbv(sum);
+                  const double x = av.value()[i], y = bv.value()[i];
+                  if(!std::isfinite(x) || !std::isfinite(y))
+                    finite = false;
+                  int ex, ey;
+                  const double mx = std::frexp(x, &ex), my = std::frexp(y, &ey);
+                  terms.emplace_back(
+                    mp_integer{static_cast<long long>(std::ldexp(mx, 53))} *
+                      mp_integer{static_cast<long long>(std::ldexp(my, 53))},
+                    static_cast<long>(ex) + ey - 106);
                 }
+                if(finite)
+                {
+                  long emin = 0;
+                  for(const auto &t : terms)
+                    emin = std::min(emin, t.second);
+                  mp_integer sum = 0;
+                  for(const auto &t : terms)
+                    sum += t.first * power(2, t.second - emin);
+                  ieee_floatt f{
+                    ieee_float_spect::double_precision(),
+                    ieee_floatt::rounding_modet::ROUND_TO_EVEN};
+                  f.build(sum, emin);
+                  // exact: the double's significand times 2^(e - emin) is
+                  // the sum
+                  mp_integer bf, be;
+                  f.extract_base2(bf, be);
+                  const mp_integer mag = sum < 0 ? -sum : sum;
+                  const bool exact =
+                    sum == 0 ? f.is_zero()
+                             : (be >= emin && f.get_sign() == (sum < 0) &&
+                                bf * power(2, be - emin) == mag);
+                  if(exact && !f.is_infinity())
+                    return f.to_expr();
+                }
+                return side_effect_expr_nondett{
+                  double_type(), get_location(expr)};
               }
             }
           }
@@ -2224,6 +2297,8 @@ std::optional<exprt> python_convertert::try_method_call(
             args.is_array() && !as_array(args).empty()
               ? convert_expression(*as_array(args).begin())
               : side_effect_expr_nondett{double_type(), get_location(expr)};
+          // (floor, ceil and trunc of an int are the int)
+          const exprt raw_math_arg = math_arg;
           if(math_arg.type().id() != ID_floatbv)
           {
             if(math_arg.is_constant() && math_arg.type().id() == ID_signedbv)
@@ -2244,298 +2319,30 @@ std::optional<exprt> python_convertert::try_method_call(
               math_arg = safe_typecast(math_arg, double_type());
           }
 
-          // Exact models
-          if(func_name == "ceil" || func_name == "floor")
+          // One lowering of the math functions for both call forms
+          // (lower_math_function, python_converter_math.cpp)
+          const std::size_t nargs = as_array(args).size();
+          if(nargs == 1 || nargs == 2)
           {
-            // PLib §math: floor/ceil of NaN raises ValueError, of
-            // ±inf raises OverflowError. CBMC's typecast to int
-            // produces an undefined-but-deterministic value for
-            // these inputs, which silently swallows the bug.
-            // Surface it as a property violation so callers see
-            // FAIL instead of SUCCESS on NaN/inf inputs.
-            // (math.floor/ceil of NaN raise ValueError, of an infinity
-            // OverflowError)
-            emit_conditional_exception(isnan_exprt{math_arg}, "ValueError");
-            emit_conditional_exception(isinf_exprt{math_arg}, "OverflowError");
-          }
-          if(func_name == "ceil")
-            return plus_exprt{
-              typecast_exprt{math_arg, python_int_type()},
-              if_exprt{
-                binary_relation_exprt{
-                  typecast_exprt{
-                    typecast_exprt{math_arg, python_int_type()}, double_type()},
-                  ID_lt,
-                  math_arg},
-                from_integer(1, python_int_type()),
-                from_integer(0, python_int_type())}};
-          if(func_name == "floor")
-            return minus_exprt{
-              typecast_exprt{math_arg, python_int_type()},
-              if_exprt{
-                binary_relation_exprt{
-                  typecast_exprt{
-                    typecast_exprt{math_arg, python_int_type()}, double_type()},
-                  ID_gt,
-                  math_arg},
-                from_integer(1, python_int_type()),
-                from_integer(0, python_int_type())}};
-          if(func_name == "fabs")
-            return if_exprt{
-              binary_relation_exprt{math_arg, ID_lt, safe_zero(double_type())},
-              unary_minus_exprt{math_arg},
-              math_arg};
-          if(func_name == "trunc")
-            return typecast_exprt{math_arg, python_int_type()};
-          if(func_name == "isnan")
-            return isnan_exprt{math_arg};
-          if(func_name == "isinf")
-            return isinf_exprt{math_arg};
-          if(func_name == "isfinite")
-            return and_exprt{
-              not_exprt{isnan_exprt{math_arg}},
-              not_exprt{isinf_exprt{math_arg}}};
-          if(func_name == "copysign")
-          {
-            exprt arg2 =
-              as_array(args).size() >= 2
-                ? convert_expression(*std::next(as_array(args).begin()))
-                : math_arg;
-            if(arg2.type().id() != ID_floatbv)
-              arg2 = safe_typecast(arg2, double_type());
-            exprt mag = math_arg.type().id() == ID_floatbv
-                          ? math_arg
-                          : safe_typecast(math_arg, double_type());
-            // IEEE-754 copysign: magnitude of `mag` with the sign BIT of
-            // `arg2`. Centralised in util/ieee_float so the negative-zero
-            // semantics (copysign(1.0, -0.0) == -1.0) live in one tested
-            // place rather than an ad-hoc `arg2 < 0` test here.
-            return ieee_copysign(mag, arg2);
-          }
-          if(func_name == "isclose")
-          {
-            exprt arg2 =
-              as_array(args).size() >= 2
-                ? convert_expression(*std::next(as_array(args).begin()))
-                : math_arg;
-            if(arg2.type().id() != ID_floatbv)
-              arg2 = safe_typecast(arg2, double_type());
-            ieee_floatt tol{
-              ieee_float_spect::double_precision(),
-              ieee_floatt::rounding_modet::ROUND_TO_EVEN};
-            tol.from_double(1e-9);
-            exprt diff = if_exprt{
-              binary_relation_exprt{
-                minus_exprt{math_arg, arg2}, ID_lt, safe_zero(double_type())},
-              unary_minus_exprt{minus_exprt{math_arg, arg2}},
-              minus_exprt{math_arg, arg2}};
-            return binary_relation_exprt{diff, ID_le, tol.to_expr()};
-          }
-          // PLR §math: degrees / radians for symbolic args —
-          // emit the closed-form expression directly so
-          // assertions like `assert math.isfinite(math.degrees(x))`
-          // can propagate from a finite x. The constant-fold
-          // path below handles concrete values.
-          if(func_name == "degrees" || func_name == "radians")
-          {
-            ieee_floatt c180{
-              ieee_float_spect::double_precision(),
-              ieee_floatt::rounding_modet::ROUND_TO_EVEN};
-            c180.from_double(180.0);
-            ieee_floatt cpi{
-              ieee_float_spect::double_precision(),
-              ieee_floatt::rounding_modet::ROUND_TO_EVEN};
-            cpi.from_double(M_PI);
-            if(func_name == "degrees")
-              return div_exprt{
-                mult_exprt{math_arg, c180.to_expr()}, cpi.to_expr()};
-            return div_exprt{
-              mult_exprt{math_arg, cpi.to_expr()}, c180.to_expr()};
-          }
-          // Option-4 domain check: raise ValueError for known-bad
-          // constant arguments, and emit a guarded ValueError for
-          // non-constant arguments. See math_function_domain() /
-          // emit_value_error() and doc/python-frontend-plans.md
-          // (module support).
-          {
-            auto domain_opt = math_function_domain(func_name, math_arg);
-            auto pre_eval = try_eval_double(math_arg);
-            if(pre_eval.has_value())
-            {
-              double val = pre_eval.value();
-              bool in_domain = true;
-              if(domain_opt.has_value())
-              {
-                if(func_name == "sqrt")
-                  in_domain = val >= 0;
-                else if(
-                  func_name == "log" || func_name == "log2" ||
-                  func_name == "log10")
-                  in_domain = val > 0;
-                else if(func_name == "log1p")
-                  in_domain = val > -1;
-                else if(func_name == "asin" || func_name == "acos")
-                  in_domain = val >= -1 && val <= 1;
-                else if(func_name == "atanh")
-                  in_domain = val > -1 && val < 1;
-                else if(func_name == "acosh")
-                  in_domain = val >= 1;
-              }
-              // (a nan argument is never outside the domain: f(nan) is
-              // nan, math_1)
-              if(!in_domain && !std::isnan(val))
-              {
-                emit_value_error(false_exprt{});
-                return side_effect_expr_nondett{
-                  double_type(), get_location(expr)};
-              }
-              // In-domain constant — fall through to the constant
-              // folding block below.
-            }
-            // (a non-constant argument: the domain is checked with the
-            // other errors by emit_math_intrinsic_nondet and math_sqrt)
-          }
-
-          // Constant evaluation (handle typecast from int→float), of a
-          // call with one argument (`log(x, base)` is not `log(x)`)
-          if(as_array(args).size() == 1)
-          {
-            auto eval_result = try_eval_double(math_arg);
-            if(eval_result.has_value())
-            {
-              double val = eval_result.value();
-              double res = 0;
-              bool computed = true;
-              if(func_name == "sqrt" && val >= 0)
-                res = std::sqrt(val);
-              else if(func_name == "sin")
-                res = std::sin(val);
-              else if(func_name == "cos")
-                res = std::cos(val);
-              else if(func_name == "tan")
-                res = std::tan(val);
-              else if(func_name == "asin" && val >= -1 && val <= 1)
-                res = std::asin(val);
-              else if(func_name == "acos" && val >= -1 && val <= 1)
-                res = std::acos(val);
-              else if(func_name == "atan")
-                res = std::atan(val);
-              else if(func_name == "log" && val > 0)
-                res = std::log(val);
-              else if(func_name == "log2" && val > 0)
-                res = std::log2(val);
-              else if(func_name == "log10" && val > 0)
-                res = std::log10(val);
-              else if(func_name == "exp")
-                res = std::exp(val);
-              else if(func_name == "exp2")
-                res = std::exp2(val);
-              else if(func_name == "floor")
-                res = std::floor(val);
-              else if(func_name == "ceil")
-                res = std::ceil(val);
-              else if(func_name == "fabs")
-                res = std::fabs(val);
-              else if(func_name == "degrees")
-                res = val * 180.0 / M_PI;
-              else if(func_name == "radians")
-                res = val * M_PI / 180.0;
-              else if(func_name == "sinh")
-                res = std::sinh(val);
-              else if(func_name == "cosh")
-                res = std::cosh(val);
-              else if(func_name == "tanh")
-                res = std::tanh(val);
-              else if(func_name == "asinh")
-                res = std::asinh(val);
-              else if(func_name == "acosh" && val >= 1)
-                res = std::acosh(val);
-              else if(func_name == "atanh" && val > -1 && val < 1)
-                res = std::atanh(val);
-              else if(func_name == "erf")
-                res = std::erf(val);
-              else if(func_name == "erfc")
-                res = std::erfc(val);
-              else if(func_name == "gamma" || func_name == "tgamma")
-                res = std::tgamma(val);
-              else if(func_name == "lgamma")
-                res = std::lgamma(val);
-              else if(func_name == "cbrt")
-                res = std::cbrt(val);
-              else if(func_name == "expm1")
-                res = std::expm1(val);
-              else if(func_name == "log1p" && val > -1)
-                res = std::log1p(val);
-              else if(func_name == "ulp")
-              {
-                // PLR: math.ulp(x) — unit in the last place.
-                // Equivalent to nextafter(|x|, +inf) - |x|;
-                // for x = 0 returns the smallest subnormal.
-                double ax = std::fabs(val);
-                if(std::isnan(ax) || std::isinf(ax))
-                  res = ax;
-                else if(ax == 0.0)
-                  res = std::numeric_limits<double>::denorm_min();
-                else
-                {
-                  double na =
-                    std::nextafter(ax, std::numeric_limits<double>::infinity());
-                  res = na - ax;
-                }
-              }
-              else
-                computed = false;
-              // math_1: a finite result, a nan from a nan argument, a
-              // non-nan result of an infinite argument raise nothing;
-              // another (an overflow, a nan of a non-nan argument) is the
-              // policy's (emit_math_intrinsic_nondet)
-              if(
-                computed && (std::isfinite(res) || std::isnan(val) ||
-                             (std::isinf(val) && !std::isnan(res))))
-                return double_to_floatbv(res);
-            }
-          }
-          // Two-arg constant evaluation. Delegates to the
-          // same fold table the @c_intrinsic decorator uses
-          // for bare-name calls, so math.X(a, b) and X(a, b)
-          // (after `from math import X`) share semantics.
-          //
-          // log(x, base) is the one attribute-only case not
-          // in the decorator's fold map (the bare-name log
-          // routes through its own single-arg fold): keep its
-          // inline handling below.
-          if(as_array(args).size() == 2)
-          {
-            exprt arg2 = convert_expression(*std::next(as_array(args).begin()));
+            const bool rounding = func_name == "floor" || func_name == "ceil" ||
+                                  func_name == "trunc";
+            std::vector<exprt> margs{rounding ? raw_math_arg : math_arg};
+            if(nargs == 2)
+              margs.push_back(
+                convert_expression(*std::next(as_array(args).begin())));
             if(
-              auto r = math_two_arguments(
-                func_name, math_arg, arg2, get_location(expr)))
+              auto r =
+                lower_math_function(func_name, margs, get_location(expr)))
               return *r;
           }
-          // Nondet with constraints. Look up domain= / range=
-          // from the decorator map (populated by the library's
-          // @c_intrinsic annotations in math.py) so the
-          // attribute-style form shares semantics with the
-          // bare-name form. Previously this had its own inline
-          // constraint logic duplicating the decorator path.
+          // a name the math module does not have: AttributeError
+          if(math_module_names().count(func_name) == 0)
           {
-            irep_idt math_id{"python::" + func_name};
-            auto di = c_intrinsic_domain_map.find(math_id);
-            auto ri = c_intrinsic_range_map.find(math_id);
-            std::string dom =
-              di != c_intrinsic_domain_map.end() ? di->second : std::string{};
-            std::string rng =
-              ri != c_intrinsic_range_map.end() ? ri->second : std::string{};
-            if(func_name == "sqrt")
-              return math_sqrt(math_arg, get_location(expr));
-            const bool one_arg = as_array(args).size() == 1;
-            return emit_math_intrinsic_nondet(
-              dom,
-              rng,
-              math_arg,
-              get_location(expr),
-              one_arg ? func_name : std::string{});
+            emit_conditional_exception(true_exprt{}, "AttributeError");
+            return side_effect_expr_nondett{double_type(), get_location(expr)};
           }
+          return emit_math_intrinsic_nondet(
+            "", "", math_arg, get_location(expr), std::string{});
         }
         // PLR §8.5: collections module — defaultdict / Counter
         // via module-qualified call, e.g. collections.defaultdict(int)
@@ -3016,6 +2823,15 @@ std::optional<exprt> python_convertert::try_method_call(
             python_int_type(), get_location(expr)};
         }
       }
+    }
+
+    // float methods (stdtypes: float.is_integer, hex, as_integer_ratio)
+    if(
+      obj_base_type.id() == ID_floatbv && args.is_array() &&
+      as_array(args).empty())
+    {
+      if(auto r = lower_float_method(method_name, obj, get_location(expr)))
+        return *r;
     }
 
     // Native SMT-String back-end (Plan A): smt_string is not a struct/

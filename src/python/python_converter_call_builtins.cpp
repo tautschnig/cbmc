@@ -1768,6 +1768,12 @@ std::optional<exprt> python_convertert::try_builtin_call_impl(
           return emit_int_parse(
             arg, parse_base, has_base_arg_nonconst, get_location(expr));
         }
+        // int of a float: truncated, exactly (also beyond 2^53)
+        if(arg.type().id() == ID_floatbv)
+          return float_to_python_int(
+            arg,
+            ieee_floatt::rounding_modet::ROUND_TO_ZERO,
+            get_location(expr));
         return safe_typecast(arg, python_int_type());
       }
     }
@@ -1778,6 +1784,20 @@ std::optional<exprt> python_convertert::try_builtin_call_impl(
     // PLR §2.4.8: float(x) converts x to floating-point
     if(args.is_array() && !as_array(args).empty())
     {
+      // an int literal: rounded to the nearest double here, also beyond
+      // the 64-bit int model
+      const jsont &a0 = *as_array(args).begin();
+      if(
+        is_node_type(a0, "Constant") && json_member(a0, "value").is_number() &&
+        json_member(a0, "value").value.find_first_of(".eEjJ") ==
+          std::string::npos)
+      {
+        ieee_floatt fv{
+          ieee_float_spect::double_precision(),
+          ieee_floatt::rounding_modet::ROUND_TO_EVEN};
+        fv.from_integer(string2integer(json_member(a0, "value").value));
+        return fv.to_expr();
+      }
       exprt arg = convert_expression(*as_array(args).begin());
       // float(None) raises TypeError
       if(is_python_none(arg, symbol_table))
@@ -4585,6 +4605,14 @@ std::optional<exprt> python_convertert::try_builtin_call_impl(
           symbol_table.add(ts);
           const symbol_exprt t = symbol_table.lookup_ref(id).symbol_expr();
           pending_checks.push_back(code_frontend_assignt{t, acc});
+          // CPython 3.12 (builtin_sum_impl): ints add exactly while the
+          // sum is an int; from the first float on (or a float start) the
+          // sum is a float, compensated (float_sum_state)
+          float_sum_statet fs = float_sum_state(get_location(expr));
+          pending_checks.push_back(code_frontend_assignt{
+            fs.active, python_value_is(t, python_type_tagt::FLOAT)});
+          pending_checks.push_back(
+            code_frontend_assignt{fs.hi, python_value_float(t)});
           for(std::size_t i = 0; i < PYTHON_MAX_LIST_LENGTH; i++)
           {
             const exprt idx = from_integer(i, signedbv_typet{64});
@@ -4593,17 +4621,44 @@ std::optional<exprt> python_convertert::try_builtin_call_impl(
               binary_relation_exprt{idx, ID_lt, length}};
             const index_exprt elem{data, idx};
             const std::size_t before = pending_checks.size();
+            const exprt is_float =
+              python_value_is(elem, python_type_tagt::FLOAT);
             emit_conditional_exception(
               not_exprt{or_exprt{
                 or_exprt{
                   python_value_is(elem, python_type_tagt::INT),
                   python_value_is(elem, python_type_tagt::BOOL)},
-                python_value_is(elem, python_type_tagt::FLOAT)}},
+                is_float}},
               "TypeError");
-            exprt v = tagged_arithmetic("Add", t, elem, expr);
-            pending_checks.push_back(code_frontend_assignt{t, v});
+            const exprt elem_double = if_exprt{
+              is_float,
+              python_value_float(elem),
+              typecast_exprt{
+                unwrap_value(elem, python_int_type()), double_type()}};
+            // the int sum and its first float: added plainly
+            code_blockt start_float;
+            start_float.add(code_frontend_assignt{
+              fs.hi,
+              plus_exprt{
+                typecast_exprt{
+                  unwrap_value(t, python_int_type()), double_type()},
+                python_value_float(elem)}});
+            start_float.add(code_frontend_assignt{fs.active, true_exprt{}});
+            code_blockt int_add;
+            int_add.add(code_frontend_assignt{
+              t, tagged_arithmetic("Add", t, elem, expr)});
+            pending_checks.push_back(code_ifthenelset{
+              fs.active,
+              float_sum_add(fs, elem_double),
+              code_ifthenelset{is_float, start_float, int_add}});
             guard_pending_checks(before, in_range);
           }
+          pending_checks.push_back(code_ifthenelset{
+            fs.active,
+            code_frontend_assignt{
+              t,
+              make_python_value(
+                python_type_tagt::FLOAT, float_sum_result(fs))}});
           if(sum_cursor)
             pending_checks.push_back(
               code_frontend_assignt{*sum_cursor, length});
@@ -4629,6 +4684,7 @@ std::optional<exprt> python_convertert::try_builtin_call_impl(
         // PLR: the accumulator seeds with the START argument (2nd
         // positional; default 0). Non-numeric start degrades to nondet.
         exprt seed = from_integer(0, acc_type);
+        bool start_is_float = false;
         if(as_array(args).size() >= 2)
         {
           exprt st = convert_expression(*std::next(as_array(args).begin()));
@@ -4640,9 +4696,23 @@ std::optional<exprt> python_convertert::try_builtin_call_impl(
             return side_effect_expr_nondett{
               python_int_type(), get_location(expr)};
           }
+          start_is_float = st.type().id() == ID_floatbv;
           seed = st.type() == acc_type ? st : safe_typecast(st, acc_type);
         }
+        // CPython 3.12 sums floats compensated (float_sum_state); an int
+        // start is added to the first float plainly
+        const bool float_sum = acc_type.id() == ID_floatbv;
+        const bool float_start = float_sum && start_is_float;
         pending_checks.push_back(code_frontend_assignt{tmp, std::move(seed)});
+        std::optional<float_sum_statet> fs;
+        if(float_sum)
+        {
+          fs = float_sum_state(get_location(expr));
+          pending_checks.push_back(code_frontend_assignt{
+            fs->active,
+            constant_exprt{float_start ? ID_true : ID_false, bool_typet{}}});
+          pending_checks.push_back(code_frontend_assignt{fs->hi, tmp});
+        }
         for(std::size_t i = 0; i < PYTHON_MAX_LIST_LENGTH; i++)
         {
           exprt idx = from_integer(i, signedbv_typet{64});
@@ -4651,12 +4721,26 @@ std::optional<exprt> python_convertert::try_builtin_call_impl(
             elem = unwrap_value(elem, acc_type);
           else if(elem.type() != acc_type)
             elem = safe_typecast(elem, acc_type);
-          pending_checks.push_back(code_ifthenelset{
-            and_exprt{
-              binary_relation_exprt{idx, ID_ge, sum_start},
-              binary_relation_exprt{idx, ID_lt, length}},
-            code_frontend_assignt{tmp, plus_exprt{tmp, elem}}});
+          const exprt in_range = and_exprt{
+            binary_relation_exprt{idx, ID_ge, sum_start},
+            binary_relation_exprt{idx, ID_lt, length}};
+          if(fs)
+          {
+            code_blockt first;
+            first.add(code_frontend_assignt{fs->hi, plus_exprt{fs->hi, elem}});
+            first.add(code_frontend_assignt{fs->active, true_exprt{}});
+            pending_checks.push_back(code_ifthenelset{
+              in_range,
+              code_ifthenelset{
+                fs->active, float_sum_add(*fs, elem), std::move(first)}});
+          }
+          else
+            pending_checks.push_back(code_ifthenelset{
+              in_range, code_frontend_assignt{tmp, plus_exprt{tmp, elem}}});
         }
+        if(fs)
+          pending_checks.push_back(
+            code_frontend_assignt{tmp, float_sum_result(*fs)});
         if(sum_cursor)
           pending_checks.push_back(code_frontend_assignt{*sum_cursor, length});
         return std::move(tmp);
@@ -4818,11 +4902,8 @@ std::optional<exprt> python_convertert::try_builtin_call_impl(
         // (an infinity raises OverflowError, a NaN ValueError).
         emit_conditional_exception(isinf_exprt{arg}, "OverflowError");
         emit_conditional_exception(isnan_exprt{arg}, "ValueError");
-        const exprt r = floatbv_round_to_integral_exprt{
-          arg,
-          from_integer(
-            ieee_floatt::rounding_modet::ROUND_TO_EVEN, signed_int_type())};
-        return typecast_exprt{r, python_int_type()};
+        return float_to_python_int(
+          arg, ieee_floatt::rounding_modet::ROUND_TO_EVEN, loc);
       }
       return side_effect_expr_nondett{double_type(), loc};
     }
@@ -4873,7 +4954,9 @@ std::optional<exprt> python_convertert::try_builtin_call_impl(
       // PLR §6.7: divmod(a, 0) raises ZeroDivisionError (mirrors a // 0 / a % 0,
       // which were already checked but divmod was not).
       emit_conditional_exception(
-        equal_exprt{b, safe_zero(b.type())}, "ZeroDivisionError");
+        is_float ? exprt{ieee_float_equal_exprt{b, safe_zero(b.type())}}
+                 : exprt{equal_exprt{b, safe_zero(b.type())}},
+        "ZeroDivisionError");
       struct_typet::componentst comps;
       comps.push_back(struct_typet::componentt{"_0", result_type});
       comps.push_back(struct_typet::componentt{"_1", result_type});
@@ -4882,20 +4965,9 @@ std::optional<exprt> python_convertert::try_builtin_call_impl(
       // PLR §6.7: divmod uses floor division and Python modulo
       if(result_type.id() == ID_floatbv)
       {
-        // Float divmod: quotient = floor(a/b), remainder = a - quotient*b
-        // Use typecast to int for floor
-        exprt q_raw = div_exprt{a, b};
-        exprt q_int = typecast_exprt{q_raw, python_int_type()};
-        exprt q_float = typecast_exprt{q_int, double_type()};
-        // Adjust for negative: if q_raw < q_float, subtract 1
-        exprt floor_q = minus_exprt{
-          q_float,
-          if_exprt{
-            binary_relation_exprt{q_float, ID_gt, q_raw},
-            typecast_exprt{from_integer(1, python_int_type()), double_type()},
-            typecast_exprt{from_integer(0, python_int_type()), double_type()}}};
-        exprt py_mod = minus_exprt{a, mult_exprt{floor_q, b}};
-        return struct_exprt{{floor_q, py_mod}, tuple_type};
+        // Float divmod: CPython's _float_div_mod
+        const auto qr = python_float_divmod(a, b, get_location(expr));
+        return struct_exprt{{qr.first, qr.second}, tuple_type};
       }
       exprt quotient = div_exprt{a, b};
       exprt remainder = mod_exprt{a, b};

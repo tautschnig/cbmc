@@ -109,7 +109,16 @@ exprt python_convertert::convert_constant(const jsont &expr)
     else
     {
       mp_integer int_val = string2integer(val_str);
-      return from_integer(int_val, python_int_type());
+      // a literal beyond the 64-bit int model: its model bound (it wrapped
+      // silently)
+      const typet t = python_int_type();
+      if(t.id() == ID_signedbv)
+      {
+        const mp_integer lim = power(2, to_signedbv_type(t).get_width() - 1);
+        if(int_val >= lim || int_val < -lim)
+          emit_int_overflow_guard(false_exprt{}, loc);
+      }
+      return from_integer(int_val, t);
     }
   }
   else if(value.is_string())

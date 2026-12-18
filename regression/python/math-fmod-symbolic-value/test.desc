@@ -1,0 +1,16 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+math.fmod of symbolic arguments: fmod_value is exact where
+x - trunc(x / y) * y is computed without rounding (its products and
+difference rounded down and up agree), else some value with fmod's
+properties (the solver's floatbv_mod computes x - (x/y)*y, which is not
+fmod). At 43e67a737c5 the front end used floatbv_mod and proved
+g(7.5, 2.0) != 1.5 (false proof). The inexact case is
+math-fmod-symbolic-inexact-knownbug.

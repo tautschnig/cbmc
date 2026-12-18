@@ -1,0 +1,17 @@
+KNOWNBUG
+main.py
+--python-unbounded-ints --z3
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+CBMC core: under --z3 (no FPA) the SMT conversion of an integer to a
+float goes through a 64-bit bit-vector (float_bv floatbv_typecast_s64),
+so float(2**70) is 0.0 and `f(2**70) == 0.0` is proven (twin). Correct
+with --cvc5 or --fpa. C reproducer for the CBMC developers: a
+__CPROVER_integer 2^70 converted to double, `assert(d == 0.0)` proven
+under --z3. Float value correctness: logged, not fixed here
+(2026-12-18). The front end's own int/float comparisons avoid the
+conversion (integer_float_relation).

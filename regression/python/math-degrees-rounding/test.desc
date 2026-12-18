@@ -1,0 +1,13 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+math.degrees(x) is x * (180 / pi) in CPython (mathmodule.c, radToDeg);
+the front end computed x * 180 / pi, which rounds differently for about
+a quarter of arguments (0.1 gave 5.729577951308232; a false proof of the
+negation, also at 43e67a737c5).

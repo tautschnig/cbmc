@@ -1,0 +1,18 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+One lowering of the math module's functions for both call forms,
+math.f(x) and f(x) after `from math import f` (lower_math_function):
+gamma and lgamma by CPython's m_tgamma and m_lgamma (their errors, the
+exact values of the integral table; glibc's tgamma differs from CPython's
+in 70 % of arguments, so other values are not folded), trunc of nan and
+inf raises, floor of an int is the int, fabs clears the sign bit, ulp of
+the largest float, degrees by x * (180 / pi) also for the bare form, an
+attribute the math module lacks raises AttributeError. At 43e67a737c5 the
+program does not verify (the bare symbolic floor called C's floor).

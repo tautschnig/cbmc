@@ -1,0 +1,15 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+x // y, x % y and divmod of floats by CPython's _float_div_mod over
+fmod (python_float_divmod; fmod_value exact where x - trunc(x / y) * y
+is computed exactly): -0.0 // 1.0 is -0.0, 1e300 // 1e-300 is inf, the
+quotient snapped, divmod(1.0, -0.0) raises. At 43e67a737c5 the negations
+of lines 20-25, 28, 29 and 35 were proven (false proofs): the floor went
+through an int64 and the remainder was x - floor(x / y) * y.

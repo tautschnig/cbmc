@@ -1,0 +1,16 @@
+CORE
+main.py
+--python-unbounded-ints --z3
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+round, int, math.floor and math.ceil of a symbolic float under
+--python-unbounded-ints, and comparisons of large ints with floats: the
+integer value of a double from its bits (float_to_python_int,
+integer_float_relation), since the SMT back end neither rounds a float
+to an integral one without FPA nor converts an integer beyond 64 bits to
+a float correctly. At 43e67a737c5 the program crashed
+(convert_floatbv_round_to_integral).

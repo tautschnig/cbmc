@@ -7,9 +7,11 @@
 #include <util/arith_tools.h>
 #include <util/bitvector_expr.h>
 #include <util/bitvector_types.h>
+#include <util/byte_operators.h>
 #include <util/c_types.h>
 #include <util/expr_util.h>
 #include <util/floatbv_expr.h>
+#include <util/ieee_float.h>
 #include <util/json.h>
 #include <util/pointer_expr.h>
 #include <util/simplify_expr.h>
@@ -1900,7 +1902,7 @@ exprt python_convertert::convert_compare(const jsont &expr)
       const auto is_int = [](const typet &t)
       {
         return t.id() == ID_signedbv || t.id() == ID_unsignedbv ||
-               t.id() == ID_bool;
+               t.id() == ID_bool || t.id() == ID_integer;
       };
       const exprt &lu = left_unpromoted;
       const exprt &ru = right_unpromoted;
@@ -4726,10 +4728,10 @@ std::optional<exprt> python_convertert::python_order_compare(
     const exprt fd = typecast_exprt::conditional_cast(f, double_type());
     if(i.type().id() == ID_integer)
     {
-      // Unbounded ints: through the double (exact up to 2^53).
-      const exprt id = typecast_exprt{i, double_type()};
-      return int_left ? exprt{binary_relation_exprt{id, rel, fd}}
-                      : exprt{binary_relation_exprt{fd, rel, id}};
+      // Unbounded ints: by the int's roundings to doubles
+      static const std::map<irep_idt, irep_idt> mirrored{
+        {ID_lt, ID_gt}, {ID_le, ID_ge}, {ID_gt, ID_lt}, {ID_ge, ID_le}};
+      return integer_float_relation(i, int_left ? rel : mirrored.at(rel), fd);
     }
     const signedbv_typet w{128};
     const exprt iw = widen_int(i, w);
@@ -4904,7 +4906,7 @@ std::optional<exprt> python_convertert::python_order_equal(
     const exprt &f = is_int_like_type(ta) ? b : a;
     const exprt fd = typecast_exprt::conditional_cast(f, double_type());
     if(i.type().id() == ID_integer)
-      return ieee_float_equal_exprt{typecast_exprt{i, double_type()}, fd};
+      return integer_float_relation(i, ID_equal, fd);
     const signedbv_typet w{128};
     const exprt iw = widen_int(i, w);
     return and_exprt{

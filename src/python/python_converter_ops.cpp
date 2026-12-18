@@ -2269,20 +2269,11 @@ exprt python_convertert::convert_scalar_bin_op(
     // zero via an int64 round-trip, then subtract 1 when the quotient is below
     // the truncation (i.e. it was negative and non-integral).
     if(left.type().id() == ID_floatbv || right.type().id() == ID_floatbv)
-    {
-      exprt fl = left, fr = right;
-      if(fl.type().id() != ID_floatbv)
-        fl = typecast_exprt{fl, double_type()};
-      if(fr.type().id() != ID_floatbv)
-        fr = typecast_exprt{fr, double_type()};
-      exprt quotient = div_exprt{fl, fr};
-      exprt truncated = typecast_exprt{
-        typecast_exprt{quotient, signedbv_typet{64}}, double_type()};
-      return if_exprt{
-        binary_relation_exprt{quotient, ID_lt, truncated},
-        minus_exprt{truncated, double_to_floatbv(1.0)},
-        truncated};
-    }
+      return python_float_divmod(
+               safe_typecast(left, double_type()),
+               safe_typecast(right, double_type()),
+               get_location(expr))
+        .first;
     return div_exprt{left, right};
   }
   else if(op == "Mod")
@@ -2330,25 +2321,13 @@ exprt python_convertert::convert_scalar_bin_op(
       return if_exprt{
         and_exprt{has_rem, diff_sign}, plus_exprt{c_mod, right}, c_mod};
     }
-    // Float modulo: x % y = x - floor(x/y) * y
+    // Float modulo: CPython's float_rem (fmod, then the divisor's sign)
     if(left.type().id() == ID_floatbv || right.type().id() == ID_floatbv)
-    {
-      exprt fl = left, fr = right;
-      if(fl.type().id() != ID_floatbv)
-        fl = typecast_exprt{fl, double_type()};
-      if(fr.type().id() != ID_floatbv)
-        fr = typecast_exprt{fr, double_type()};
-      // floor(x/y) * y
-      exprt quotient = div_exprt{fl, fr};
-      // Use if_exprt to implement floor for positive/negative
-      exprt truncated = typecast_exprt{
-        typecast_exprt{quotient, signedbv_typet{64}}, double_type()};
-      exprt floored = if_exprt{
-        binary_relation_exprt{quotient, ID_lt, truncated},
-        minus_exprt{truncated, double_to_floatbv(1.0)},
-        truncated};
-      return minus_exprt{fl, mult_exprt{floored, fr}};
-    }
+      return python_float_divmod(
+               safe_typecast(left, double_type()),
+               safe_typecast(right, double_type()),
+               get_location(expr))
+        .second;
     // Mathematical integers (--python-unbounded-ints): Python modulo
     // takes the DIVISOR's sign (PLR §6.7); SMT-LIB's Int mod is
     // Euclidean (always >= 0). Correct for a negative divisor:
@@ -2409,6 +2388,33 @@ exprt python_convertert::convert_scalar_bin_op(
         right.type().id() == ID_floatbv || exp_d < 0 ||
         exp_d != std::floor(exp_d))
       {
+        // float_pow: 0.0 to a negative power is ZeroDivisionError, an
+        // infinite result of finite operands OverflowError; a negative
+        // base to a fractional power is complex (not modelled)
+        if(base_d == 0 && exp_d < 0)
+        {
+          emit_conditional_exception(true_exprt{}, "ZeroDivisionError");
+          return side_effect_expr_nondett{double_type(), get_location(expr)};
+        }
+        if(
+          std::isfinite(base_d) && std::isfinite(exp_d) && base_d < 0 &&
+          exp_d != std::floor(exp_d))
+        {
+          source_locationt aloc = get_location(expr);
+          aloc.set_property_class("python-model-bound");
+          aloc.set_comment("complex result of ** (verifier model bound)");
+          code_assertt a{false_exprt{}};
+          a.add_source_location() = aloc;
+          pending_checks.push_back(std::move(a));
+          pending_checks.push_back(code_assumet{false_exprt{}});
+          return side_effect_expr_nondett{double_type(), get_location(expr)};
+        }
+        if(
+          std::isinf(result_d) && std::isfinite(base_d) && std::isfinite(exp_d))
+        {
+          emit_conditional_exception(true_exprt{}, "OverflowError");
+          return side_effect_expr_nondett{double_type(), get_location(expr)};
+        }
         return double_to_floatbv(result_d);
       }
       // Integer result. Compute EXACTLY with mp_integer when the base and

@@ -1,0 +1,11 @@
+CORE
+main.py
+--python-unbounded-ints --z3
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+Companion of int-literal-beyond-64-bits-model-bound: with unbounded ints
+the literal is exact and no model bound is reported.

@@ -1,0 +1,12 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+float.hex, is_integer, as_integer_ratio (lower_float_method). At
+43e67a737c5 x.hex() was some int, so `(1.5).hex() != "0x1.8..."` was
+proven (false proof).

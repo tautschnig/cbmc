@@ -1,0 +1,16 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+math.fsum by exact partials (Shewchuk, as math_fsum, with its
+OverflowError), math.prod by math_prod's rules (an int product stays an
+int, a float product is a float), math.hypot and math.dist faithfully
+rounded (one of the two doubles around the exact value), math.sumprod
+the exact value when it is a double. At 43e67a737c5 the negations of
+lines 3, 4, 10 and 11 were proven (false proofs: a naive sum; prod of
+floats an int).
