@@ -474,6 +474,14 @@ struct perf_pmaxt
   /// maximum, as `global:name` or `tag.member` (not written to the facts'
   /// JSON lines).
   std::string key;
+  /// For `configured-max` and `configured`: how the program sets the
+  /// variable apart from a constant default, if found: `table` (its address
+  /// is in an option or configuration table: a static initialiser, or an
+  /// assignment in set-up code), `option` (its address is passed to an
+  /// option or configuration function, or it is assigned a value read from
+  /// the command line or the environment: `optarg`, `argv`, `getenv`);
+  /// empty if neither (not written to the facts' JSON lines).
+  std::string set_by;
 };
 
 /// The lifetime class of an allocated object.

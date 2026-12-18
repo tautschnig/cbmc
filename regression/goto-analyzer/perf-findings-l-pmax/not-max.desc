@@ -1,0 +1,26 @@
+CORE
+not-max.c
+--perf-findings --perf-l-only --perf-show-small --perf-show-dropped
+^EXIT=0$
+^SIGNAL=0$
+^perf-findings: 4 findings, 0 dropped candidates
+^not-max.c:45: L \[proven\] in gateway_server: 1 allocation in gateway_server sized by the maximum stratum_max_threads \(configured-max\): 64 bytes per slot
+^not-max.c:90: L \[proven\] in tagerator_run: 1 allocation in tagerator_run sized by the maximum maxintervalwidth \(configured-max\): 64 bytes per slot
+^  trip count \(n\): one slot per unit of the maximum max_buffers \(configured-max\) in the count: 50 \(the initial value of max_buffers\), per process$
+^  trip count \(n\): one slot per unit of the maximum v_max \(configured-max\) in the count: 6 \(passed to create_view_server, assigned at not-max.c:\d+\), per process$
+--
+^not-max.c:\d+: L .* in (histogram_cover|puzzle_init|read_source|query_database|send_chain|init_indel_tables|add_event|vec_init|vec_push|parse_config|insert_cgroup):
+^warning
+--
+P-max takes a variable named for a maximum as a configured maximum only if
+it has a constant default (an initial value, also with a cast as in
+libwandio's `unsigned int max_buffers = 50`; a constant assigned; a
+constant that every caller passes to the parameter it is set from, as
+maqview's createViewServer(..., 6)) or is set from a configuration table
+(datum-gateway) or an option function (genometools' gt_option_new_uword).
+Not maxima: the longest input record (dascrubber, glam2), a parser's output
+parameter (tree-puzzle), a pointer (gas's buffer_limit), a retry count
+(freshclam's maxAttempts), a byte limit (nginx's sendfile_max_chunk), an
+initial capacity that grows by 1.6 on a realloc path (subread) or by the
+single-precision 1.5f (compared with 1 in its own format), or doubles
+through a pointer (libcgroup's `*max *= 2`).

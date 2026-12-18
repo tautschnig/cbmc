@@ -32,7 +32,12 @@ Author: Michael Tautschnig
 ///   a product in the size, or the bound of the loop that allocates one
 ///   slot per iteration), per process, thread or backend: memory for every
 ///   possible descriptor or connection, used or not. The sites of one
-///   function with the same maximum are one finding.
+///   function with the same maximum are one finding. A variable named for
+///   a maximum is a configured maximum only if it has a constant default
+///   (an initial value, a constant assigned, or a constant that the callers
+///   pass to the parameter it is set from) or is set from the command line,
+///   the environment or a configuration table; pointers, retry counts, byte
+///   limits and capacities that grow by a factor are not maxima.
 ///
 /// Ranking (the finding's score): the bytes saved per instance from the
 /// allocator model (perf_allocated_bytes) times a nominal instance count

@@ -14,11 +14,13 @@ Author: Michael Tautschnig
 #include <util/arith_tools.h>
 #include <util/c_types.h>
 #include <util/expr_util.h>
+#include <util/ieee_float.h>
 #include <util/json.h>
 #include <util/message.h>
 #include <util/namespace.h>
 #include <util/pointer_expr.h>
 #include <util/pointer_offset_size.h>
+#include <util/replace_expr.h>
 #include <util/simplify_expr.h>
 #include <util/std_code.h>
 #include <util/std_expr.h>
@@ -1874,6 +1876,10 @@ private:
   /// for the P-max provenance.
   std::map<std::string, std::vector<std::pair<irep_idt, exprt>>> assignments;
   std::set<irep_idt> address_in_initializers;
+  /// How each global and member (`global:name`, `tag.member`) is set
+  /// apart from its default (perf_pmaxt::set_by): `table` or `option`, for
+  /// the P-max provenance.
+  std::map<std::string, std::string> set_by_keys;
   std::map<std::string, std::vector<perf_pmaxt>> pmax_cache;
   std::set<std::string> pmax_in_progress;
   /// The instructions that define each local (assignments and call
@@ -2080,10 +2086,34 @@ private:
     const std::vector<evidence_entryt> &entries);
   std::vector<perf_pmaxt>
   provenance(const irep_idt &function, const exprt &expr, std::size_t depth);
+  /// \return the maxima whose value the global or member \p key (named \p
+  ///   name, of type \p type) holds: those of the values assigned to it,
+  ///   else the variable itself if its name or its structure says it is
+  ///   configured; none for pointers, retry counts, byte limits and
+  ///   capacities that grow
   std::vector<perf_pmaxt> variable_pmax(
     const std::string &key,
     const std::string &name,
+    const typet &type,
     std::size_t depth);
+  /// \return the P-max key of \p expr: `global:name` for a variable of
+  ///   static lifetime, `tag.member` for a member; empty otherwise
+  std::string variable_key(const exprt &expr) const;
+  /// Record that the variable whose address \p expr is (an integer global
+  /// or member) is set by an option or configuration table
+  /// (perf_pmaxt::set_by).
+  /// \param expr: an address, `&x` or `&s.m`
+  /// \param how: `table` or `option`
+  void note_set_by(const exprt &expr, const std::string &how);
+  /// \return true if \p expr, in \p function, reads `optarg` or `argv`, or
+  ///   a local defined from them or from `getenv` (up to three definitions
+  ///   deep, counting from \p depth)
+  bool
+  reads_options(const irep_idt &function, const exprt &expr, std::size_t depth);
+  /// \return true if the variable \p key is assigned a multiple of itself
+  ///   (`n *= 2`, `n = n * 1.6`) in a function that reallocates: a
+  ///   capacity that grows, not a maximum
+  bool grows_capacity(const std::string &key) const;
   void make_containers();
   /// \return the members of a struct type that hold the two ends of one
   ///   list (`h->head = h->tail = n`: two members of the same object that
@@ -2326,6 +2356,10 @@ void perf_memory_analysist::collect()
             {},
             callee.empty() ? std::optional<irep_idt>{}
                            : std::optional<irep_idt>{callee});
+          // a variable whose address an option or configuration function
+          // takes is set by it (`opt_add(..., &config->max_qps)`)
+          if(!callee.empty() && is_config_name(callee))
+            note_set_by(arguments[i], "option");
         }
       }
       else if(t->is_assign())
@@ -2366,6 +2400,7 @@ void perf_memory_analysist::collect()
           const exprt &o = perf_lhs_root(to_address_of_expr(*e).object());
           if(o.id() == ID_symbol && o.type().id() != ID_code)
             address_in_initializers.insert(to_symbol_expr(o).get_identifier());
+          note_set_by(*e, "table");
         }
         for(const auto &op : e->operands())
           work.push_back(&op);
@@ -2417,34 +2452,141 @@ void perf_memory_analysist::collect()
   {
     if(!f.second.body_available())
       continue;
+    const bool setup =
+      init_only.count(f.first) != 0 || configuration_only.count(f.first) != 0;
     for(const auto &t : f.second.body.instructions)
     {
       if(!t.is_assign())
         continue;
+      // the addresses of variables stored in set-up code: option and
+      // configuration tables built at run time
+      if(setup)
+      {
+        t.assign_rhs().visit_pre(
+          [this](const exprt &e)
+          {
+            if(e.id() == ID_address_of)
+              note_set_by(e, "table");
+          });
+      }
       const exprt &lhs = skip_typecast(t.assign_lhs());
-      std::string key;
-      if(lhs.id() == ID_symbol)
+      // the assigned variables, with the value as read through each
+      std::vector<std::pair<std::string, exprt>> keys;
+      if(lhs.id() == ID_dereference)
       {
-        const symbolt *s = lookup(to_symbol_expr(lhs).get_identifier());
-        if(s != nullptr && s->is_static_lifetime)
-          key = "global:" + id2string(s->name);
+        // `*p = ...` with `p = &x` in the function: an assignment to x
+        // (libcgroup's `*max *= 2` with `max = &MAX_CGROUPS`)
+        const exprt &p = skip_typecast(to_dereference_expr(lhs).pointer());
+        if(p.id() == ID_symbol && is_local_symbol(p))
+        {
+          for(const auto &d :
+              definitions_of(f.first, to_symbol_expr(p).get_identifier()))
+          {
+            if(!d->is_assign())
+              continue;
+            // `p = &x`, or `p = c ? &x : &y`
+            std::vector<const exprt *> work{&d->assign_rhs()};
+            std::vector<const exprt *> objects;
+            while(!work.empty())
+            {
+              const exprt &a = skip_typecast(*work.back());
+              work.pop_back();
+              if(a.id() == ID_address_of)
+                objects.push_back(&to_address_of_expr(a).object());
+              else if(a.id() == ID_if)
+              {
+                work.push_back(&to_if_expr(a).true_case());
+                work.push_back(&to_if_expr(a).false_case());
+              }
+            }
+            for(const exprt *object : objects)
+            {
+              const std::string k = variable_key(*object);
+              if(k.empty() || object->type() != lhs.type())
+                continue;
+              exprt value = t.assign_rhs();
+              replace_expr(lhs, *object, value);
+              keys.emplace_back(k, std::move(value));
+            }
+          }
+        }
       }
-      else if(
-        lhs.id() == ID_member &&
-        to_member_expr(lhs).compound().type().id() == ID_struct_tag)
+      else
       {
-        key = tag_name(to_struct_tag_type(to_member_expr(lhs).compound().type())
-                         .get_identifier()) +
-              "." + id2string(to_member_expr(lhs).get_component_name());
+        const std::string k = variable_key(lhs);
+        if(!k.empty())
+          keys.emplace_back(k, t.assign_rhs());
       }
-      if(!key.empty())
+      for(auto &key : keys)
       {
-        auto &list = assignments[key];
+        auto &list = assignments[key.first];
         if(list.size() < 16)
-          list.emplace_back(f.first, t.assign_rhs());
+          list.emplace_back(f.first, std::move(key.second));
+      }
+      // a struct assigned a struct expression (`struct args a = {x, y}`):
+      // its components are assigned the operands
+      const exprt &rhs = skip_typecast(t.assign_rhs());
+      if(
+        rhs.id() == ID_struct && lhs.type().id() == ID_struct_tag &&
+        (lhs.id() == ID_symbol || lhs.id() == ID_member))
+      {
+        const irep_idt &id = to_struct_tag_type(lhs.type()).get_identifier();
+        const struct_typet &st = ns.follow_tag(to_struct_tag_type(lhs.type()));
+        const auto &components = st.components();
+        for(std::size_t i = 0;
+            i < components.size() && i < rhs.operands().size();
+            ++i)
+        {
+          if(components[i].get_is_padding())
+            continue;
+          auto &list = assignments
+            [tag_name(id) + "." + id2string(components[i].get_name())];
+          if(list.size() < 16)
+            list.emplace_back(f.first, rhs.operands()[i]);
+        }
       }
     }
   }
+}
+
+std::string perf_memory_analysist::variable_key(const exprt &expr) const
+{
+  const exprt &e = skip_typecast(expr);
+  if(e.id() == ID_symbol)
+  {
+    const symbolt *s = lookup(to_symbol_expr(e).get_identifier());
+    if(s != nullptr && s->is_static_lifetime && s->type.id() != ID_code)
+      return "global:" + perf_aspace_display_name(s->name);
+  }
+  else if(
+    e.id() == ID_member &&
+    to_member_expr(e).compound().type().id() == ID_struct_tag)
+  {
+    return tag_name(to_struct_tag_type(to_member_expr(e).compound().type())
+                      .get_identifier()) +
+           "." + id2string(to_member_expr(e).get_component_name());
+  }
+  return {};
+}
+
+void perf_memory_analysist::note_set_by(
+  const exprt &expr,
+  const std::string &how)
+{
+  const exprt &e = skip_typecast(expr);
+  if(e.id() != ID_address_of)
+    return;
+  const exprt &object = to_address_of_expr(e).object();
+  // integers only: the addresses of buffers and structs are not settings
+  if(
+    object.type().id() != ID_signedbv && object.type().id() != ID_unsignedbv &&
+    object.type().id() != ID_c_enum_tag && object.type().id() != ID_c_bool)
+  {
+    return;
+  }
+  const std::string key = variable_key(object);
+  if(!key.empty())
+    set_by_keys.emplace(key, how);
 }
 
 void perf_memory_analysist::compute_init_only()
@@ -5986,16 +6128,208 @@ static void read_variables(const exprt &expr, std::vector<exprt> &variables)
     read_variables(op, variables);
 }
 
+/// \return true if the identifier \p name counts attempts or retries
+///   (freshclam's `maxAttempts`): a bound of repetitions, not of slots
+static bool is_retry_name(const std::string &name)
+{
+  for(const auto &w : perf_aspace_name_words(name))
+  {
+    if(
+      w == "attempt" || w == "attempts" || w == "retry" || w == "retries" ||
+      w == "tries" || w == "try")
+    {
+      return true;
+    }
+  }
+  return false;
+}
+
+/// \return true if the identifier \p name says it is a number of bytes
+///   (nginx's `sendfile_max_chunk`): a byte limit, not a count of slots
+static bool is_byte_name(const std::string &name)
+{
+  for(const auto &w : perf_aspace_name_words(name))
+  {
+    if(
+      w == "bytes" || w == "byte" || w == "chunk" || w == "octets" ||
+      w == "kb" || w == "kib" || w == "mb" || w == "mib")
+    {
+      return true;
+    }
+  }
+  return false;
+}
+
+/// \return true if \p expr, without type casts, is the variable \p key
+///   (keys as \p key_of gives them)
+static bool is_variable(
+  const exprt &expr,
+  const std::string &key,
+  const std::function<std::string(const exprt &)> &key_of)
+{
+  return key_of(skip_typecast(expr)) == key;
+}
+
+/// \return true if \p rhs, assigned to the variable \p key, is a multiple
+///   of its old value: `x * c` or `x << c` with c > 1, `x + x` or `x + x /
+///   c`, in either branch of a conditional (`x ? x * 2 : 16`)
+static bool multiplies(
+  const exprt &rhs,
+  const std::string &key,
+  const std::function<std::string(const exprt &)> &key_of)
+{
+  const exprt &e = skip_typecast(rhs);
+  if(e.id() == ID_if)
+  {
+    return multiplies(to_if_expr(e).true_case(), key, key_of) ||
+           multiplies(to_if_expr(e).false_case(), key, key_of);
+  }
+  if((e.id() == ID_mult || e.id() == ID_shl) && e.operands().size() == 2)
+  {
+    bool self = false, factor = false;
+    for(const auto &op : e.operands())
+    {
+      const exprt &o = skip_typecast(op);
+      if(is_variable(o, key, key_of))
+        self = true;
+      else if(o.is_constant())
+      {
+        if(o.type().id() == ID_floatbv)
+        {
+          // compared with 1 in the constant's own format: `n * 1.5f` is
+          // single precision, which to_double does not take
+          const ieee_float_valuet f{to_constant_expr(o)};
+          factor |=
+            f > ieee_floatt{f.spec, ieee_floatt::ROUND_TO_EVEN, mp_integer{1}};
+        }
+        else
+        {
+          const auto v = numeric_cast<mp_integer>(to_constant_expr(o));
+          factor |= v.has_value() && (e.id() == ID_shl ? *v > 0 : *v > 1);
+        }
+      }
+    }
+    return self && factor;
+  }
+  if(e.id() == ID_plus && e.operands().size() == 2)
+  {
+    std::size_t self = 0;
+    for(const auto &op : e.operands())
+    {
+      const exprt &o = skip_typecast(op);
+      if(is_variable(o, key, key_of))
+        ++self;
+      else if(
+        (o.id() == ID_div || o.id() == ID_shr) && o.operands().size() == 2 &&
+        is_variable(o.operands()[0], key, key_of))
+      {
+        ++self;
+      }
+    }
+    return self == 2;
+  }
+  return false;
+}
+
+bool perf_memory_analysist::grows_capacity(const std::string &key) const
+{
+  const auto a = assignments.find(key);
+  if(a == assignments.end())
+    return false;
+  const auto key_of = [this](const exprt &e) { return variable_key(e); };
+  for(const auto &entry : a->second)
+  {
+    if(!multiplies(entry.second, key, key_of))
+      continue;
+    // on a path that reallocates: the function calls realloc or a relative
+    const goto_functiont *body = body_of(entry.first);
+    if(body == nullptr)
+      continue;
+    for(const auto &t : body->body.instructions)
+    {
+      if(!t.is_function_call())
+        continue;
+      const std::string callee =
+        perf_aspace_display_name(perf_callee_name(t.call_function()));
+      if(callee.find("realloc") != std::string::npos)
+        return true;
+      const auto allocator = allocator_of(callee);
+      if(allocator.has_value() && allocator->resized.has_value())
+        return true;
+    }
+  }
+  return false;
+}
+
+bool perf_memory_analysist::reads_options(
+  const irep_idt &function,
+  const exprt &expr,
+  std::size_t depth)
+{
+  bool found = false;
+  std::vector<irep_idt> locals;
+  expr.visit_pre(
+    [&](const exprt &e)
+    {
+      if(found || e.id() != ID_symbol)
+        return;
+      const symbolt *s = lookup(to_symbol_expr(e).get_identifier());
+      if(s == nullptr)
+        return;
+      const std::string name = id2string(s->base_name);
+      if(name == "optarg" || (name == "argv" && s->is_parameter))
+        found = true;
+      else if(!s->is_static_lifetime && !s->is_parameter)
+        locals.push_back(s->name);
+    });
+  if(found || depth > 2)
+    return found;
+  // the definitions of the locals read: values parsed from an option
+  // (`n = atoi(optarg)`) or read from the environment
+  for(const auto &local : locals)
+  {
+    for(const auto &d : definitions_of(function, local))
+    {
+      if(d->is_assign() && reads_options(function, d->assign_rhs(), depth + 1))
+        return true;
+      if(!d->is_function_call())
+        continue;
+      const std::string callee =
+        perf_aspace_display_name(perf_callee_name(d->call_function()));
+      if(callee == "getenv" || callee == "secure_getenv")
+        return true;
+      for(const auto &arg : d->call_arguments())
+      {
+        if(reads_options(function, arg, depth + 1))
+          return true;
+      }
+    }
+  }
+  return false;
+}
+
 std::vector<perf_pmaxt> perf_memory_analysist::variable_pmax(
   const std::string &key,
   const std::string &name,
+  const typet &type,
   std::size_t depth)
 {
   const auto cached = pmax_cache.find(key);
   if(cached != pmax_cache.end())
     return cached->second;
-  if(!pmax_in_progress.insert(key).second || depth > 3)
+  if(depth > 7 || !pmax_in_progress.insert(key).second)
     return {};
+  // not maxima: pointers (gas's `buffer_limit`, the end of a buffer) and
+  // arrays, retry counts, byte limits, and capacities that grow by a
+  // factor on a path that reallocates (subread's `current_max_event_number
+  // *= 1.6`): an initial capacity, whatever its default
+  if(
+    type.id() == ID_pointer || type.id() == ID_array || is_retry_name(name) ||
+    is_byte_name(name) || grows_capacity(key))
+  {
+    pmax_in_progress.erase(key);
+    return pmax_cache[key] = {};
+  }
   std::vector<perf_pmaxt> result;
   const auto a = assignments.find(key);
   if(a != assignments.end())
@@ -6025,6 +6359,20 @@ std::vector<perf_pmaxt> perf_memory_analysist::variable_pmax(
     perf_pmaxt p;
     p.via = name;
     p.key = key;
+    const auto set = set_by_keys.find(key);
+    if(set != set_by_keys.end())
+      p.set_by = set->second;
+    else if(a != assignments.end())
+    {
+      for(const auto &entry : a->second)
+      {
+        if(reads_options(entry.first, entry.second, 0))
+        {
+          p.set_by = "option";
+          break;
+        }
+      }
+    }
     const auto dot = key.find('.');
     const std::string tag =
       key.rfind("global:", 0) == 0 || dot == std::string::npos
@@ -6093,7 +6441,7 @@ std::vector<perf_pmaxt> perf_memory_analysist::provenance(
   std::size_t depth)
 {
   std::vector<perf_pmaxt> result;
-  if(depth > 4)
+  if(depth > 8)
     return result;
   std::vector<exprt> variables;
   read_variables(expr, variables);
@@ -6136,7 +6484,10 @@ std::vector<perf_pmaxt> perf_memory_analysist::provenance(
         continue;
       }
       for(auto &p : variable_pmax(
-            tag + "." + id2string(component), id2string(component), depth))
+            tag + "." + id2string(component),
+            id2string(component),
+            m.type(),
+            depth))
       {
         if(p.via.find(id2string(component)) == std::string::npos)
           p.via = id2string(component) + " <- " + p.via;
@@ -6152,7 +6503,10 @@ std::vector<perf_pmaxt> perf_memory_analysist::provenance(
     if(s->is_static_lifetime)
     {
       for(auto &p : variable_pmax(
-            "global:" + perf_aspace_display_name(s->name), name, depth))
+            "global:" + perf_aspace_display_name(s->name),
+            name,
+            s->type,
+            depth))
       {
         if(p.via.find(name) == std::string::npos)
           p.via = name + " <- " + p.via;
@@ -6164,24 +6518,47 @@ std::vector<perf_pmaxt> perf_memory_analysist::provenance(
       continue;
     if(const auto k = parameter_index(function, id))
     {
-      // the arguments at the direct callers
-      const auto c = callers.find(function);
-      if(c != callers.end() && depth < 3)
+      // the arguments at the direct callers (memoised per parameter)
+      const std::string key =
+        "parameter:" + id2string(function) + "#" + std::to_string(*k);
+      const auto known = pmax_cache.find(key);
+      if(known != pmax_cache.end())
       {
-        std::size_t n = 0;
-        for(const auto &site : c->second)
+        for(const auto &p : known->second)
         {
-          if(++n > 8 || *k >= site.call->call_arguments().size())
-            continue;
-          for(auto &p : provenance(
-                site.caller, site.call->call_arguments()[*k], depth + 1))
-          {
-            p.via +=
-              " (argument of " + perf_aspace_display_name(site.caller) + ")";
-            if(result.size() < 4)
-              result.push_back(std::move(p));
-          }
+          if(result.size() < 4)
+            result.push_back(p);
         }
+        continue;
+      }
+      const auto c = callers.find(function);
+      if(
+        c == callers.end() || depth >= 6 ||
+        !pmax_in_progress.insert(key).second)
+      {
+        continue;
+      }
+      std::vector<perf_pmaxt> passed;
+      std::size_t n = 0;
+      for(const auto &site : c->second)
+      {
+        if(++n > 8 || *k >= site.call->call_arguments().size())
+          continue;
+        for(auto &p :
+            provenance(site.caller, site.call->call_arguments()[*k], depth + 1))
+        {
+          p.via +=
+            " (argument of " + perf_aspace_display_name(site.caller) + ")";
+          if(passed.size() < 4)
+            passed.push_back(std::move(p));
+        }
+      }
+      pmax_in_progress.erase(key);
+      pmax_cache[key] = passed;
+      for(auto &p : passed)
+      {
+        if(result.size() < 4)
+          result.push_back(std::move(p));
       }
       continue;
     }

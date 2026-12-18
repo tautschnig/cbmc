@@ -680,17 +680,31 @@ void layout_detectort::scan()
   const auto plausible = [](const std::optional<mp_integer> &v)
   { return v.has_value() && *v > 0 && *v < 0x7fffffff; };
   std::set<std::string> initialised;
+  // parameters stored into members and globals, by function: the
+  // constants that the callers pass are defaults too
+  struct passedt
+  {
+    std::string name;
+    std::size_t index;
+    std::string where;
+  };
+  std::map<irep_idt, std::vector<passedt>> passed;
   for(const auto &entry : goto_model.symbol_table.symbols)
   {
     const symbolt &s = entry.second;
     if(
-      !s.is_static_lifetime || s.is_type || s.value.id() != ID_constant ||
+      !s.is_static_lifetime || s.is_type || s.value.is_nil() ||
       (s.type.id() != ID_signedbv && s.type.id() != ID_unsignedbv &&
        s.type.id() != ID_c_enum_tag))
     {
       continue;
     }
-    const auto v = numeric_cast<mp_integer>(s.value);
+    // initial values may carry a cast (`unsigned int max_buffers = 50` is
+    // `(unsigned int)50`)
+    const exprt value = simplify_expr(s.value, ns);
+    if(!value.is_constant())
+      continue;
+    const auto v = numeric_cast<mp_integer>(to_constant_expr(value));
     if(plausible(v))
     {
       const std::string key = "global:" + perf_aspace_display_name(s.name);
@@ -732,7 +746,13 @@ void layout_detectort::scan()
       }
       // constants assigned to members and globals: their defaults
       const exprt &rhs = skip_typecast(t.assign_rhs());
-      if(rhs.id() != ID_constant)
+      const bool parameter =
+        rhs.id() == ID_symbol && std::find(
+                                   f.second.parameter_identifiers.begin(),
+                                   f.second.parameter_identifiers.end(),
+                                   to_symbol_expr(rhs).get_identifier()) !=
+                                   f.second.parameter_identifiers.end();
+      if(rhs.id() != ID_constant && !parameter)
         continue;
       std::string name;
       if(
@@ -757,6 +777,22 @@ void layout_detectort::scan()
       }
       if(name.empty() || initialised.count(name) != 0)
         continue;
+      if(parameter)
+      {
+        // a parameter: the constants that the callers pass (maqview's
+        // `server->v_max = max_conns` with `createViewServer(..., 6)`)
+        const auto &ids = f.second.parameter_identifiers;
+        const std::size_t k = static_cast<std::size_t>(
+          std::find(
+            ids.begin(), ids.end(), to_symbol_expr(rhs).get_identifier()) -
+          ids.begin());
+        passed[f.first].push_back(
+          {name,
+           k,
+           "passed to " + perf_aspace_display_name(f.first) + ", assigned at " +
+             perf_aspace_location_text(t.source_location())});
+        continue;
+      }
       const auto v = numeric_cast<mp_integer>(to_constant_expr(rhs));
       // a clamp (`if(x > C) x = C;`) is a ceiling, not a default
       if(v.has_value() && guard != nullptr && guard->is_goto())
@@ -787,7 +823,8 @@ void layout_detectort::scan()
       }
     }
   }
-  // the callers of each function, for the per-thread singletons
+  // the callers of each function, for the per-thread singletons, and the
+  // constants they pass to parameters that are stored as defaults
   for(const auto &f : goto_model.goto_functions.function_map)
   {
     if(!f.second.body_available())
@@ -796,8 +833,31 @@ void layout_detectort::scan()
     {
       if(t.is_function_call() && t.call_function().id() == ID_symbol)
       {
-        callers[to_symbol_expr(t.call_function()).get_identifier()].insert(
-          f.first);
+        const irep_idt &callee =
+          to_symbol_expr(t.call_function()).get_identifier();
+        callers[callee].insert(f.first);
+        const auto p = passed.find(callee);
+        if(p == passed.end())
+          continue;
+        for(const auto &x : p->second)
+        {
+          if(
+            x.index >= t.call_arguments().size() ||
+            initialised.count(x.name) != 0)
+          {
+            continue;
+          }
+          const exprt a = simplify_expr(t.call_arguments()[x.index], ns);
+          if(!a.is_constant())
+            continue;
+          const auto v = numeric_cast<mp_integer>(to_constant_expr(a));
+          if(plausible(v))
+          {
+            auto &d = defaults[x.name];
+            if(*v > d.first)
+              d = {*v, x.where};
+          }
+        }
       }
     }
   }
@@ -950,6 +1010,13 @@ layout_detectort::choose_pmax(const perf_allocation_sitet &s)
     const auto d = descriptor_limit(p.source) ? std::optional<mp_integer>{}
                                               : default_of(p.key, where);
     c.known = d.has_value();
+    // a variable is a configured maximum only if it has a constant default
+    // (an initial value, a constant assigned or passed) or is set from the
+    // command line, the environment or a configuration table: a variable
+    // named like a maximum that only takes values computed from the data
+    // (the longest read, a record count, a high-water mark) is not one
+    if(!descriptor_limit(p.source) && !c.known && p.set_by.empty())
+      continue;
     if(d.has_value())
     {
       c.value = d->to_ulong();
