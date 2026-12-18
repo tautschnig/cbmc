@@ -1430,35 +1430,66 @@ std::optional<exprt> python_convertert::math_two_arguments(
         rel(r, ID_ge, fabs_of(y))});
     return std::move(r);
   }
-  // pow (math_pow_impl): x ** 0 and 1 ** y are 1 (also for a nan); for
-  // finite arguments a nan result is a domain error, an infinite one an
-  // overflow (a domain error for x = 0)
+  // pow (math_pow_impl): x ** 0 and 1 ** y are 1 (also for a nan). For
+  // finite arguments the errors are decided by the arguments, since the
+  // result is not modelled: ValueError for 0 ** negative and for a
+  // negative x with a non-integral y; OverflowError where |x| ** y is
+  // beyond the largest float, certain or excluded by bounds of |x| and
+  // |y|, either outcome in between.
   const exprt one = fconst(1.0);
-  assume_when(or_exprt{feq(y, zero), feq(x, one)}, feq(r, one));
-  assume_when(
-    and_exprt{both_finite, rel(x, ID_gt, zero)},
-    and_exprt{not_exprt{isnan_exprt{r}}, rel(r, ID_ge, zero)});
-  assume_when(
-    and_exprt{both_finite, feq(x, zero), rel(y, ID_gt, zero)}, feq(r, zero));
-  assume_when(
-    and_exprt{both_finite, feq(x, zero), rel(y, ID_lt, zero)}, isinf_exprt{r});
+  const exprt ax = fabs_of(x), ay = fabs_of(y);
   const exprt y_integral = feq(
     floatbv_round_to_integral_exprt{
       y,
       from_integer(
         ieee_floatt::rounding_modet::ROUND_TO_ZERO, signed_int_type())},
     y);
+  const exprt domain_error = and_exprt{
+    both_finite,
+    or_exprt{
+      and_exprt{feq(x, zero), rel(y, ID_lt, zero)},
+      and_exprt{rel(x, ID_lt, zero), not_exprt{y_integral}}}};
+  // |x| in [1/b, b] and |y| <= l: |x| ** y is within [1e-300, 1e300]
+  auto bounded = [&](double b, double l)
+  {
+    return and_exprt{
+      rel(ax, ID_ge, fconst(1.0 / b)),
+      rel(ax, ID_le, fconst(b)),
+      rel(ay, ID_le, fconst(l))};
+  };
+  const exprt no_overflow = disjunction(
+    {bounded(2.0, 1000.0),
+     bounded(10.0, 300.0),
+     bounded(1e10, 30.0),
+     bounded(1e100, 3.0),
+     and_exprt{rel(ax, ID_le, one), rel(y, ID_ge, zero)},
+     and_exprt{rel(ax, ID_ge, one), rel(y, ID_le, zero)}});
+  const exprt x_nonzero = rel(ax, ID_gt, zero);
+  const exprt certain_overflow = disjunction(
+    {and_exprt{rel(ax, ID_ge, fconst(2.0)), rel(y, ID_ge, fconst(1025.0))},
+     and_exprt{rel(ax, ID_ge, fconst(10.0)), rel(y, ID_ge, fconst(309.0))},
+     and_exprt{
+       x_nonzero, rel(ax, ID_le, fconst(0.5)), rel(y, ID_le, fconst(-1025.0))},
+     and_exprt{
+       x_nonzero, rel(ax, ID_le, fconst(0.1)), rel(y, ID_le, fconst(-309.0))}});
+  const exprt overflow = evaluate_once(and_exprt{
+    both_finite,
+    not_exprt{domain_error},
+    or_exprt{
+      certain_overflow,
+      and_exprt{
+        not_exprt{no_overflow}, side_effect_expr_nondett{bool_typet{}, loc}}}});
+  emit_conditional_exception(domain_error, "ValueError");
+  emit_conditional_exception(overflow, "OverflowError");
+  assume_when(or_exprt{feq(y, zero), feq(x, one)}, feq(r, one));
+  // a used result of finite arguments is finite; of a positive x not
+  // negative; of 0 ** positive zero
   assume_when(
-    and_exprt{both_finite, rel(x, ID_lt, zero), not_exprt{y_integral}},
-    isnan_exprt{r});
-  emit_conditional_exception(
-    and_exprt{
-      both_finite,
-      or_exprt{isnan_exprt{r}, and_exprt{isinf_exprt{r}, feq(x, zero)}}},
-    "ValueError");
-  emit_conditional_exception(
-    and_exprt{both_finite, isinf_exprt{r}, not_exprt{feq(x, zero)}},
-    "OverflowError");
+    and_exprt{both_finite, not_exprt{domain_error}, not_exprt{overflow}},
+    finite(r));
+  assume_when(and_exprt{both_finite, rel(x, ID_gt, zero)}, rel(r, ID_ge, zero));
+  assume_when(
+    and_exprt{both_finite, feq(x, zero), rel(y, ID_gt, zero)}, feq(r, zero));
   return std::move(r);
 }
 
