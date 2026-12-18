@@ -1960,6 +1960,11 @@ private:
     const;
   /// Record the fates and container events of the call \p t.
   void analyse_call(const irep_idt &function, local_factst &l, targett t) const;
+  /// Record a pop of a list's head through the result of the call \p t
+  /// (`head = f(head)`, where f's summary frees its argument and returns
+  /// the node's own next link, xmotd's freeMessage) in \p l.
+  void pop_through_result(const irep_idt &function, local_factst &l, targett t)
+    const;
   std::set<valuet> eval(
     const irep_idt &function,
     const local_factst &l,
@@ -3864,6 +3869,7 @@ void perf_memory_analysist::analyse_call(
   }
   if(handled || allocator_of(name).has_value())
     return;
+  pop_through_result(function, l, t);
   // a call of a function named for removing that gets the address of a
   // member or global (`vertices_del(&ted->vertices, v)`, `rb_erase(&n->rb,
   // &m->io_events)`): a removal from the container held there, whatever
@@ -3946,6 +3952,70 @@ void perf_memory_analysist::analyse_call(
       }
       add_fate(l, v, fate);
     }
+  }
+}
+
+void perf_memory_analysist::pop_through_result(
+  const irep_idt &function,
+  local_factst &l,
+  targett t) const
+{
+  const exprt &lhs = skip_typecast(t->call_lhs());
+  if(
+    lhs.is_nil() || is_local_symbol(lhs) ||
+    t->call_function().id() != ID_symbol || l.removes.size() >= 256)
+  {
+    return;
+  }
+  const irep_idt callee = perf_callee_name(t->call_function());
+  const perf_memory_summaryt *summary = summary_of(callee);
+  if(summary == nullptr)
+    return;
+  const locationt head = location_of(function, l, lhs);
+  if(head.key.empty() || head.local)
+    return;
+  const auto &arguments = t->call_arguments();
+  for(const auto &load : summary->returned_loads)
+  {
+    if(load.second >= arguments.size())
+      continue;
+    // the callee returns the next link of the node it gets
+    const auto node = pointee_tag(arguments[load.second].type());
+    const std::string prefix =
+      node.has_value() ? tag_name(*node) + "." : std::string{};
+    if(
+      prefix.empty() || load.first.rfind(prefix, 0) != 0 ||
+      !is_self_member(
+        *node, load.first.substr(prefix.size()), goto_model.symbol_table))
+    {
+      continue;
+    }
+    // and frees that node
+    const auto fates = summary->parameter_fates.find(load.second);
+    if(
+      fates == summary->parameter_fates.end() ||
+      std::none_of(
+        fates->second.begin(),
+        fates->second.end(),
+        [](const perf_memory_fatet &f)
+        { return f.kind == perf_memory_fatet::kindt::FREE; }))
+    {
+      continue;
+    }
+    // and the node is the head that the result is stored into
+    bool same = false;
+    for(const auto &v : eval(function, l, arguments[load.second]))
+      same |= v.kind == valuet::kindt::LOAD && v.location.key == head.key;
+    if(!same)
+      continue;
+    container_eventt c;
+    c.location = head;
+    c.how = "pop";
+    c.at = t;
+    c.node = node;
+    c.via = perf_aspace_display_name(callee);
+    l.removes.push_back(c);
+    return;
   }
 }
 

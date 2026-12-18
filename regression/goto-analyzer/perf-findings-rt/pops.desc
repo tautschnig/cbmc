@@ -1,0 +1,24 @@
+CORE
+pops.c
+--perf-findings --perf-rt-only --perf-show-dropped
+^EXIT=0$
+^SIGNAL=0$
+^perf-findings: retention: 1 RT findings \(1 RT-ins, 0 RT-cache, 0 RT-pool, 0 RT-cap\), 2 dropped$
+^pops.c:44: RT \[proven\] in newMessage: insertion into global:history \(linked-list\) by linked-list$
+^  note: removals: none in the model or its summaries$
+^pops.c:40: dropped RT candidate in newMessage: insertion into global:msgslist
+^  reason: removed at per-request frequency: pop in next_button pops.c:50 via freeMessage \(request root next_button \(passed to XtAddCallback\)\)$
+^pops.c:70: dropped RT candidate in hash_put_node: insertion into hash_table.free_nodes
+^  reason: removed at event-loop frequency: unlink in hash_get_node pops.c:78
+--
+^pops.c:\d+: RT .*(msgslist|free_nodes)
+^warning
+--
+Pops of a list's head: through a function that frees its argument and
+returns the node's next link (xmotd's `msgslist = freeMessage(msgslist)`),
+a pop at the frequency of the caller; and through a local that holds the
+head (dovecot's hash table free list, `node = table->free_nodes;
+table->free_nodes = node->next`), which the facts already saw. Both lists
+are dropped. A list whose head is advanced by a function that does not
+free the node (a walk) is reported. The parent commit reported the
+message list.
