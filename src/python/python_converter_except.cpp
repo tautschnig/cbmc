@@ -2230,17 +2230,20 @@ void python_convertert::sequence_exceptions(codet &code)
   }
   else if(st == ID_for)
   {
-    // A for loop over a container: its condition (index < length) has no
-    // effects, so after an exception the loop runs out with its body
-    // skipped. Leaving it early instead (break) would give every iteration
-    // its own path to the loop exit, merged there with everything the
-    // later iterations modified.
-    codet &body = to_code_for(code).body();
-    sequence_exceptions(body);
-    if(code_may_raise(body))
+    // PLR 8.4: an exception leaves the loop. A for loop over a container
+    // leaves by its condition (index < length), evaluated only without an
+    // exception, as a while loop does: running out the iterations with the
+    // body skipped needed as many unwindings as the container has elements
+    // (a spurious unwinding failure where CPython leaves at the raise; user
+    // report 22).
+    auto &f = to_code_for(code);
+    sequence_exceptions(f.body());
+    if(code_may_raise(f.body()))
     {
-      code_ifthenelset guarded{not_exprt{exc}, std::move(body)};
-      body = std::move(guarded);
+      if(f.cond().is_nil())
+        f.cond() = not_exprt{exc};
+      else
+        f.cond() = and_exprt{not_exprt{exc}, f.cond()};
     }
   }
   else if(st == ID_while)

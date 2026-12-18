@@ -1,0 +1,11 @@
+CORE
+main.py
+--unwind 3 --unwinding-assertions
+^EXIT=10$
+^SIGNAL=0$
+^\[assertion\.\d+\] .* line 15 Python assertion: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+Twin of raise-leaves-for-loop.

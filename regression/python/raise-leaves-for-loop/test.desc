@@ -1,0 +1,15 @@
+CORE
+main.py
+--unwind 3 --unwinding-assertions
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 8.4: an exception leaves the loop. A for loop over a container ran
+out its iterations with the body skipped after a raise, so it needed as
+many unwindings as the list has elements (the unwinding assertion failed
+at --unwind 3 for a raise in the first iteration: spurious at
+43e67a737c5; user report 22). It leaves by its condition now, as a while
+loop does.
