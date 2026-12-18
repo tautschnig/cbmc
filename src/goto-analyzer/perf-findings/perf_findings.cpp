@@ -996,7 +996,8 @@ int perf_findings(
   // (and so has M1q, whose findings would otherwise change the size
   // categories of the other classes' findings in the same model)
   std::unique_ptr<perf_gatingt> m1q_gating;
-  // (and so has J-M, whose loops are the loops that store items)
+  // (and so has J-M, whose loops are the loops that store items, without
+  // the loop bound analysis)
   std::unique_ptr<perf_gatingt> jm_gating;
   std::optional<std::set<irep_idt>> exported;
   if(address_space || x1 || layout || rt || m1r)
@@ -1126,8 +1127,11 @@ int perf_findings(
     }
     if(jvm_model)
       gating_options.exported_functions = jvm_exported;
-    gating = std::make_unique<perf_gatingt>(
-      goto_model, ns, gating_options, message_handler);
+    if(loop_detectors || s1 || f9c_only || m1q)
+    {
+      gating = std::make_unique<perf_gatingt>(
+        goto_model, ns, gating_options, message_handler);
+    }
     if(s1 && (loop_detectors || f9c_only))
     {
       s1_gating = std::make_unique<perf_gatingt>(
@@ -1138,10 +1142,17 @@ int perf_findings(
       m1q_gating = std::make_unique<perf_gatingt>(
         goto_model, ns, gating_options, message_handler);
     }
-    if(jm && (loop_detectors || f9c_only || s1 || m1q))
+    if(jm)
     {
+      // J-M's trip counts come from the exit conditions of the loops only:
+      // the input dependence is what decides whether a loop stores items of
+      // the input, and the loop bound analysis can take minutes for single
+      // functions that no other class gates (464 s for one method of Apache
+      // POI 5.5.1, beyond its time budget)
+      perf_gating_optionst jm_options = gating_options;
+      jm_options.loop_bounds = false;
       jm_gating = std::make_unique<perf_gatingt>(
-        goto_model, ns, gating_options, message_handler);
+        goto_model, ns, jm_options, message_handler);
     }
   }
   std::unique_ptr<perf_small_iot> small_io;

@@ -6,18 +6,20 @@ Memory1
 ^large-saving candidates:$
 ^Memory1\.java:31: J-M \[proven\] in Memory1\.boxedKeys
 ^  score: 117\.60$
+^  trip count \(n\): until `i >= \(\(struct java::array\[reference\] \*\)ids\)->length`$
 ^findings of unknown size:$
 ^Memory1\.java:63: J-M \[proven\] in Memory1\.nested\(
 ^  size reason: the saving per value assumes that the inner collections stay small, which the analysis does not see$
 ^Memory1\.java:169: J-M \[proven\] in Memory1\.register\(
 ^  size reason: the item is stored once per call of an exported method: the items are its calls \(per request\), the repetition is in the callers$
-^small findings \(not reported by default\):$
 ^Memory1\.java:182: J-M \[proven\] in Memory1\.three\(java\.lang\.String\): put of a boxed Long key
-^  size reason: at most 3 iterations \(loop bounds\)$
+^  size reason: no exit depends on the input$
 --
+^small findings
 --
-With the size gating, J-M findings are categorised by the trip count of their
-loop (a loop over a parameter of a public method: large; three iterations:
-small); a site executed once per call of a public method is of unknown size;
-nested collections are of unknown size at most, as their inner sizes are not
-seen. The score is the bytes per item saved times 3 for a large loop.
+With the size gating, J-M findings are categorised by the exit conditions of
+their loop (a loop over a parameter of a public method: large; a loop whose
+exits do not depend on the input: unknown); J-M does not run the loop bound
+analysis. A site executed once per call of a public method is of unknown
+size; nested collections are of unknown size at most, as their inner sizes
+are not seen. The score is the bytes per item saved times 3 for a large loop.
