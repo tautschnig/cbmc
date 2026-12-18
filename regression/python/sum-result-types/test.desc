@@ -1,0 +1,19 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+sum() by builtin_sum_impl's types (PLR, library "Built-in Functions"):
+an int start (default 0) with int or bool items is an int (True + True
+is 2); a float start or the first float item makes a float; a float
+list summed from an int start is that int when empty (sum([]) of a
+list[float] is 0, not 0.0); a bool start takes the generic path (plain
+additions; the start itself when nothing is added). The negations of
+lines 9, 10, 12, 14, 15 and 18 were proven at 43e67a737c5, and of 9,
+10, 12, 13, 14, 15 and 17 before this change (false proofs: the start
+converted to the element type, the sum of floats a float when empty, a
+bool accumulator).

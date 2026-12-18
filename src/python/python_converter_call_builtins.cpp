@@ -4664,27 +4664,14 @@ std::optional<exprt> python_convertert::try_builtin_call_impl(
               code_frontend_assignt{*sum_cursor, length});
           return std::move(t);
         }
-        typet acc_type =
-          elem_is_value ? python_int_type() : data_type.element_type();
-
-        // Unrolled accumulation: result = sum of data[0..length-1]
-        static unsigned sum_counter = 0;
-        std::string tmp_name = "__sum_" + std::to_string(sum_counter++);
-        std::string tmp_qname = qualify_name(tmp_name);
-        irep_idt tmp_id{tmp_qname};
-        if(symbol_table.lookup(tmp_id) == nullptr)
-        {
-          symbolt tmp_sym{tmp_id, acc_type, "python"};
-          tmp_sym.base_name = tmp_name;
-          tmp_sym.is_lvalue = true;
-          tmp_sym.is_state_var = true;
-          symbol_table.add(tmp_sym);
-        }
-        symbol_exprt tmp = symbol_table.lookup_ref(tmp_id).symbol_expr();
-        // PLR: the accumulator seeds with the START argument (2nd
-        // positional; default 0). Non-numeric start degrades to nondet.
-        exprt seed = from_integer(0, acc_type);
-        bool start_is_float = false;
+        // builtin_sum_impl: start + e0 + e1 + ... by the operands' types.
+        // An int start (default 0) with int or bool items sums as an int
+        // (True + True is 2); a float start, or the first float item,
+        // makes the sum a float, compensated from there on (cs_add). A
+        // float list summed from an int start is that int when empty.
+        const typet &et = data_type.element_type();
+        const bool elem_float = et.id() == ID_floatbv;
+        exprt start = from_integer(0, python_int_type());
         if(as_array(args).size() >= 2)
         {
           exprt st = convert_expression(*std::next(as_array(args).begin()));
@@ -4696,54 +4683,148 @@ std::optional<exprt> python_convertert::try_builtin_call_impl(
             return side_effect_expr_nondett{
               python_int_type(), get_location(expr)};
           }
-          start_is_float = st.type().id() == ID_floatbv;
-          seed = st.type() == acc_type ? st : safe_typecast(st, acc_type);
+          start = st;
         }
-        // CPython 3.12 sums floats compensated (float_sum_state); an int
-        // start is added to the first float plainly
-        const bool float_sum = acc_type.id() == ID_floatbv;
-        const bool float_start = float_sum && start_is_float;
-        pending_checks.push_back(code_frontend_assignt{tmp, std::move(seed)});
-        std::optional<float_sum_statet> fs;
-        if(float_sum)
+        const bool start_float = start.type().id() == ID_floatbv;
+        // a start that is neither exactly an int nor a float (a bool) takes
+        // the generic path: plain additions, and the start itself when
+        // nothing is added
+        const bool start_generic = start.type().id() == ID_bool;
+        const exprt nonempty = simplify_expr(
+          binary_relation_exprt{length, ID_gt, sum_start},
+          namespacet{symbol_table});
+        auto start_or = [&](const exprt &sum) -> exprt
         {
-          fs = float_sum_state(get_location(expr));
-          pending_checks.push_back(code_frontend_assignt{
-            fs->active,
-            constant_exprt{float_start ? ID_true : ID_false, bool_typet{}}});
-          pending_checks.push_back(code_frontend_assignt{fs->hi, tmp});
-        }
-        for(std::size_t i = 0; i < PYTHON_MAX_LIST_LENGTH; i++)
+          if(!start_generic || nonempty.is_true())
+            return sum;
+          return if_exprt{
+            binary_relation_exprt{length, ID_gt, sum_start},
+            wrap_value(sum),
+            wrap_value(start)};
+        };
+        auto as_int = [&](const exprt &e) -> exprt
         {
-          exprt idx = from_integer(i, signedbv_typet{64});
-          exprt elem = index_exprt{data, idx};
-          if(elem_is_value)
-            elem = unwrap_value(elem, acc_type);
-          else if(elem.type() != acc_type)
-            elem = safe_typecast(elem, acc_type);
-          const exprt in_range = and_exprt{
+          if(e.type().id() == ID_bool)
+            return if_exprt{
+              e,
+              from_integer(1, python_int_type()),
+              from_integer(0, python_int_type())};
+          return typecast_exprt::conditional_cast(e, python_int_type());
+        };
+        auto fresh = [&](const typet &t)
+        {
+          static unsigned sum_counter = 0;
+          const std::string nm = "__sum_" + std::to_string(sum_counter++);
+          const irep_idt id{qualify_name(nm)};
+          symbolt ts{id, t, "python"};
+          ts.base_name = nm;
+          ts.is_lvalue = true;
+          ts.is_state_var = true;
+          ts.is_static_lifetime = current_function.empty();
+          symbol_table.add(ts);
+          return symbol_table.lookup_ref(id).symbol_expr();
+        };
+        auto in_range_at = [&](std::size_t i)
+        {
+          const exprt idx = from_integer(i, signedbv_typet{64});
+          return and_exprt{
             binary_relation_exprt{idx, ID_ge, sum_start},
             binary_relation_exprt{idx, ID_lt, length}};
-          if(fs)
+        };
+        auto item = [&](std::size_t i)
+        { return index_exprt{data, from_integer(i, signedbv_typet{64})}; };
+        const namespacet ns{symbol_table};
+        if(!elem_float && !start_float)
+        {
+          // An int sum. Constant items: computed here, with the model bound
+          // of the 64-bit int model.
+          const exprt len_c = simplify_expr(length, ns);
+          const exprt from_c = simplify_expr(sum_start, ns);
+          mp_integer n, from, acc;
+          bool folded = len_c.is_constant() && from_c.is_constant() &&
+                        !to_integer(to_constant_expr(len_c), n) &&
+                        !to_integer(to_constant_expr(from_c), from);
+          if(folded)
           {
-            code_blockt first;
-            first.add(code_frontend_assignt{fs->hi, plus_exprt{fs->hi, elem}});
-            first.add(code_frontend_assignt{fs->active, true_exprt{}});
-            pending_checks.push_back(code_ifthenelset{
-              in_range,
-              code_ifthenelset{
-                fs->active, float_sum_add(*fs, elem), std::move(first)}});
+            const exprt s0 = simplify_expr(as_int(start), ns);
+            folded = s0.is_constant() && !to_integer(to_constant_expr(s0), acc);
           }
-          else
+          for(mp_integer i = from; folded && i < n; ++i)
+          {
+            mp_integer v;
+            const exprt e = simplify_expr(
+              as_int(index_exprt{data, from_integer(i, signedbv_typet{64})}),
+              ns);
+            folded = e.is_constant() && !to_integer(to_constant_expr(e), v);
+            acc += v;
+          }
+          if(folded)
+          {
+            const typet t = python_int_type();
+            if(
+              t.id() == ID_signedbv &&
+              (acc >= power(2, 63) || acc < -power(2, 63)))
+            {
+              emit_int_overflow_guard(false_exprt{}, get_location(expr));
+              return side_effect_expr_nondett{t, get_location(expr)};
+            }
+            if(sum_cursor)
+              pending_checks.push_back(
+                code_frontend_assignt{*sum_cursor, length});
+            if(start_generic && n <= from)
+              return start;
+            return from_integer(acc, t);
+          }
+          const symbol_exprt tmp = fresh(python_int_type());
+          pending_checks.push_back(code_frontend_assignt{tmp, as_int(start)});
+          for(std::size_t i = 0; i < PYTHON_MAX_LIST_LENGTH; i++)
             pending_checks.push_back(code_ifthenelset{
-              in_range, code_frontend_assignt{tmp, plus_exprt{tmp, elem}}});
+              in_range_at(i),
+              code_frontend_assignt{tmp, plus_exprt{tmp, as_int(item(i))}}});
+          if(sum_cursor)
+            pending_checks.push_back(
+              code_frontend_assignt{*sum_cursor, length});
+          return start_or(tmp);
         }
-        if(fs)
-          pending_checks.push_back(
-            code_frontend_assignt{tmp, float_sum_result(*fs)});
+        // A float sum (float_sum_state); int items of a float start are
+        // converted to the nearest double (PyLong_AsDouble)
+        const float_sum_statet fs = float_sum_state(get_location(expr));
+        pending_checks.push_back(code_frontend_assignt{
+          fs.active,
+          constant_exprt{start_float ? ID_true : ID_false, bool_typet{}}});
+        pending_checks.push_back(code_frontend_assignt{
+          fs.hi,
+          start_float ? start
+                      : exprt{typecast_exprt{as_int(start), double_type()}}});
+        for(std::size_t i = 0; i < PYTHON_MAX_LIST_LENGTH; i++)
+        {
+          const exprt x =
+            elem_float ? exprt{item(i)}
+                       : exprt{typecast_exprt{as_int(item(i)), double_type()}};
+          code_blockt first;
+          first.add(code_frontend_assignt{fs.hi, plus_exprt{fs.hi, x}});
+          first.add(code_frontend_assignt{fs.active, true_exprt{}});
+          // (the generic path adds plainly)
+          codet next =
+            start_generic
+              ? codet{code_frontend_assignt{fs.hi, plus_exprt{fs.hi, x}}}
+              : float_sum_add(fs, x);
+          pending_checks.push_back(code_ifthenelset{
+            in_range_at(i),
+            code_ifthenelset{fs.active, std::move(next), std::move(first)}});
+        }
         if(sum_cursor)
           pending_checks.push_back(code_frontend_assignt{*sum_cursor, length});
-        return std::move(tmp);
+        const symbol_exprt tmp = fresh(double_type());
+        pending_checks.push_back(
+          code_frontend_assignt{tmp, float_sum_result(fs)});
+        // the int start of an empty float list (or the start itself)
+        if(start_float || nonempty.is_true())
+          return std::move(tmp);
+        return if_exprt{
+          fs.active,
+          wrap_value(tmp),
+          wrap_value(start_generic ? start : as_int(start))};
       }
     }
     return side_effect_expr_nondett{python_int_type(), get_location(expr)};
