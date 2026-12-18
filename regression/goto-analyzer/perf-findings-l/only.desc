@@ -1,0 +1,12 @@
+CORE
+union.c
+--perf-findings --perf-show-dropped --perf-show-small --perf-l-only
+^EXIT=0$
+^SIGNAL=0$
+^perf-findings: 1 findings, 0 dropped candidates
+^union.c:26: L \[proven\] in read_records: struct record: 56 -> 40 bytes
+--
+^union.c:\d+: (S1|F\d)
+^warning
+--
+--perf-l-only: only the L findings.

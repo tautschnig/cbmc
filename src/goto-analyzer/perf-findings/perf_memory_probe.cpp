@@ -762,6 +762,8 @@ struct string_fieldt
 {
   std::string type_text;
   irep_idt tag;
+  /// The member (for `T.c`) or the global's name.
+  irep_idt component;
   std::optional<mp_integer> array_size;
   std::map<std::string, std::size_t> formatted;
   std::vector<sitet> formatted_sites;
@@ -816,7 +818,17 @@ public:
 
   void run(std::ostream &out, messaget &log);
 
+  /// Run the scans of the model and \return the string members and globals
+  /// of class R (perf_memory_string_representations).
+  std::vector<perf_string_representationt> string_representations();
+
 private:
+  /// The scans that run() and string_representations() share.
+  void scan();
+  /// \return the sub-class of class R of \p f (`roundtrip`, `store-only`,
+  ///   `string-enum`), or empty
+  static std::string string_sub(const string_fieldt &f);
+
   const goto_modelt &goto_model;
   const namespacet &ns;
   const perf_function_pointerst &function_pointers;
@@ -1205,6 +1217,7 @@ string_fieldt &memory_probet::field(const keyt &key, const typet &type)
   {
     string_fieldt f;
     f.tag = key.tag;
+    f.component = key.kind == keyt::kindt::FIELD ? key.component : key.symbol;
     if(type.id() == ID_array)
     {
       f.array_size = numeric_cast<mp_integer>(to_array_type(type).size());
@@ -2409,24 +2422,8 @@ void memory_probet::output_strings(
   for(const auto &entry : fields)
   {
     const string_fieldt &f = entry.second;
-    std::size_t formatted = 0;
-    for(const auto &k : f.formatted)
-      formatted += k.second;
-    std::size_t parsed = 0;
-    for(const auto &k : f.parsed)
-      parsed += k.second;
-    std::string sub;
-    if(formatted != 0 && (parsed != 0 || f.compared != 0))
-      sub = "roundtrip";
-    else if(formatted != 0)
-      sub = "store-only";
-    else if(
-      f.literals.size() >= 2 && f.other_stores == 0 && f.compared != 0 &&
-      f.compared_with_literal != 0)
-    {
-      sub = "string-enum";
-    }
-    else
+    const std::string sub = string_sub(f);
+    if(sub.empty())
       continue;
     ++counts["R-" + sub];
     json_objectt j;
@@ -2492,6 +2489,27 @@ void memory_probet::output_strings(
     }
     out << one_line(j) << '\n';
   }
+}
+
+std::string memory_probet::string_sub(const string_fieldt &f)
+{
+  std::size_t formatted = 0;
+  for(const auto &k : f.formatted)
+    formatted += k.second;
+  std::size_t parsed = 0;
+  for(const auto &k : f.parsed)
+    parsed += k.second;
+  if(formatted != 0 && (parsed != 0 || f.compared != 0))
+    return "roundtrip";
+  if(formatted != 0)
+    return "store-only";
+  if(
+    f.literals.size() >= 2 && f.other_stores == 0 && f.compared != 0 &&
+    f.compared_with_literal != 0)
+  {
+    return "string-enum";
+  }
+  return {};
 }
 
 void memory_probet::output_retention(
@@ -2603,7 +2621,7 @@ void memory_probet::output_duplication(
   }
 }
 
-void memory_probet::run(std::ostream &out, messaget &log)
+void memory_probet::scan()
 {
   for(const auto &entry : goto_model.symbol_table.symbols)
   {
@@ -2642,6 +2660,47 @@ void memory_probet::run(std::ostream &out, messaget &log)
         *n;
     }
   }
+}
+
+std::vector<perf_string_representationt> memory_probet::string_representations()
+{
+  scan();
+  std::vector<perf_string_representationt> result;
+  for(const auto &entry : fields)
+  {
+    const string_fieldt &f = entry.second;
+    const std::string sub = string_sub(f);
+    if(sub.empty())
+      continue;
+    perf_string_representationt r;
+    r.tag = f.tag;
+    r.name = id2string(f.component);
+    r.type = f.type_text;
+    r.sub = sub;
+    for(const auto &k : f.formatted)
+      r.kinds.insert(k.first);
+    for(const auto &l : f.literals)
+    {
+      if(r.literals.size() < 12)
+        r.literals.push_back(l);
+    }
+    const std::vector<sitet> &sites =
+      f.formatted_sites.empty() ? f.compared_sites : f.formatted_sites;
+    if(!sites.empty())
+    {
+      r.where = plain(sites.front().function) + " " +
+                location(sites.front().at->source_location());
+    }
+    for(const auto &k : f.parsed)
+      r.parsers.insert(k.first);
+    result.push_back(std::move(r));
+  }
+  return result;
+}
+
+void memory_probet::run(std::ostream &out, messaget &log)
+{
+  scan();
   std::map<std::string, std::size_t> counts;
   output_layout(out, counts);
   output_granularity(out, counts);
@@ -2678,4 +2737,14 @@ void perf_memory_probe(
 {
   memory_probet probe{goto_model, ns, function_pointers, exported};
   probe.run(out, log);
+}
+
+std::vector<perf_string_representationt> perf_memory_string_representations(
+  const goto_modelt &goto_model,
+  const namespacet &ns,
+  const perf_function_pointerst &function_pointers,
+  const std::optional<std::set<irep_idt>> &exported)
+{
+  memory_probet probe{goto_model, ns, function_pointers, exported};
+  return probe.string_representations();
 }

@@ -3900,7 +3900,9 @@ void perf_memory_analysist::trip_count(
   const irep_idt &function,
   evidence_entryt &e)
 {
-  if(!e.header.has_value() || !options.loop_bounds)
+  // (make_sites calls this only with loop_bounds; compute_trip_count, for
+  // the candidates of a detector, also without)
+  if(!e.header.has_value())
     return;
   const auto id = std::make_pair(function, (*e.header)->location_number);
   const auto known = trip_cache.find(id);
@@ -4693,6 +4695,8 @@ void perf_memory_analysist::make_sites()
         site.bytes = perf_allocated_bytes(site.family, *site.size);
       if(count.has_value())
         site.count_text = text(f.first, *count);
+      site.size_expr = size_expr;
+      site.count_expr = count;
       // instances
       bool one_off = false;
       auto entries = evidence_of(f.first, v.at, one_off);

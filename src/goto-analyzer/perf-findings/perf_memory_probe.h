@@ -52,6 +52,8 @@ Author: Michael Tautschnig
 #include <iosfwd>
 #include <optional>
 #include <set>
+#include <string>
+#include <vector>
 
 class goto_modelt;
 class messaget;
@@ -74,5 +76,41 @@ void perf_memory_probe(
   const std::optional<std::set<irep_idt>> &exported,
   std::ostream &out,
   messaget &log);
+
+/// A string member or global of the probe's class R (representation).
+struct perf_string_representationt
+{
+  /// The struct tag of a member; empty for a global.
+  irep_idt tag;
+  /// The member's name, or the global's identifier.
+  std::string name;
+  /// `char[N]` or `char*`.
+  std::string type;
+  /// `roundtrip` (formatted from a fixed-width value, then parsed or
+  /// compared), `store-only` (formatted, not parsed) or `string-enum`
+  /// (only string literals stored, compared with literals).
+  std::string sub;
+  /// The kinds of the formatted values (`ip`, `number`, `time`, ...).
+  std::set<std::string> kinds;
+  /// The parsers it is passed to.
+  std::set<std::string> parsers;
+  /// For string enumerations: distinct literals stored (at most 12).
+  std::vector<std::string> literals;
+  /// The first formatting store or comparison: `function file:line`.
+  std::string where;
+};
+
+/// \return the string members and globals of \p goto_model that the
+///   probe's class R reports (the same rules as perf_memory_probe), for
+///   the notes of other detectors
+/// \param goto_model: the model
+/// \param ns: its namespace
+/// \param function_pointers: the candidates of calls through pointers
+/// \param exported: the functions the ELF file exports, if known
+std::vector<perf_string_representationt> perf_memory_string_representations(
+  const goto_modelt &goto_model,
+  const namespacet &ns,
+  const perf_function_pointerst &function_pointers,
+  const std::optional<std::set<irep_idt>> &exported);
 
 #endif // CPROVER_GOTO_ANALYZER_PERF_FINDINGS_PERF_MEMORY_PROBE_H

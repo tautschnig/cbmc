@@ -1,0 +1,27 @@
+CORE
+pad.c
+--perf-findings --perf-l-only --json - --perf-installed-headers installed.txt
+^EXIT=0$
+^SIGNAL=0$
+^      "class": "L",$
+^        "abi": "installed",$
+^        "bytesPerInstance": 64,$
+^        "instances": 10000,$
+^        "rankFactor": 0.1,$
+^        "savingPerInstance": 16,$
+^        "subRule": "L-pad",$
+^        "type": "record"$
+^        "type": "public_record"$
+^      "pattern": "L-chunk",$
+^      "score": 1280000.00,$
+^      "score": 16000.00,$
+^      "reason": "the allocator's size class absorbs the saving: pad.c:126 \(palloc: 40 bytes either way\)",$
+^  "small": \[$
+^      "L/proven": 8$
+--
+^warning
+--
+JSON: the L findings with the sub-rule as the pattern, the score and the
+details (bytes per instance before and after, the nominal instances, the
+ABI status and the rank factor); small findings and dropped candidates in
+their lists.

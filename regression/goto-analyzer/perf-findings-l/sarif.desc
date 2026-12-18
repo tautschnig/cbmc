@@ -1,0 +1,19 @@
+CORE
+cap.c
+--perf-findings --perf-l-only --sarif -
+^EXIT=0$
+^SIGNAL=0$
+^              "id": "L-cap",$
+^                "text": "Worst-case inline buffers per instance: 
+^              "id": "P-max",$
+^                "text": "Preallocation for a maximum: 
+^          "ruleId": "L-cap"$
+^                "text": "type declaration"$
+^              "subRule": "L-cap",$
+--
+^warning
+"ruleId": "L"$
+--
+SARIF: the L findings by their sub-rule (ruleId L-pad, L-chunk, L-cap or
+P-max), with the type's declaration as the related location and the score
+and details in the properties.

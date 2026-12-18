@@ -1,0 +1,14 @@
+CORE
+union.c
+--perf-findings --perf-show-dropped --perf-show-small --perf-l-only --perf-s1-only
+^EXIT=0$
+^SIGNAL=0$
+^perf-findings: 2 findings, 0 dropped candidates
+^union.c:26: L \[proven\] in read_records: struct record: 56 -> 40 bytes
+^union.c:37: S1 \[proven\] in reply: write\(client,
+--
+^union.c:\d+: F\d
+^warning
+--
+--perf-l-only with --perf-s1-only: the union of the L and the S1 findings;
+the loop detectors do not run.

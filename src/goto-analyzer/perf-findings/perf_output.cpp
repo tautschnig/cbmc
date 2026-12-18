@@ -198,6 +198,22 @@ static const char *class_description(const std::string &finding_class)
   if(finding_class == "S1")
     return "Small input/output per element: a system call that moves a few "
            "bytes, syncs or flushes once per iteration of a loop over data";
+  if(finding_class == "L-pad")
+    return "Struct padding per instance: sorting the members by alignment "
+           "removes padding holes and tail padding of a struct with many "
+           "instances";
+  if(finding_class == "L-chunk")
+    return "Allocator size class crossed: a reorder or a narrowing of "
+           "members brings the struct into the allocator's next smaller "
+           "size class";
+  if(finding_class == "L-cap")
+    return "Worst-case inline buffers per instance: character buffers of at "
+           "least 256 bytes inline, or reserved to a maximum, in a struct "
+           "with many instances";
+  if(finding_class == "P-max")
+    return "Preallocation for a maximum: memory allocated for every "
+           "possible descriptor or connection (the descriptor limit or a "
+           "configured maximum), used or not";
   return "Quadratic accumulation: each append costs time linear in the size "
          "accumulated so far";
 }
@@ -206,7 +222,22 @@ static jsont sarif_report(const std::vector<perf_findingt> &findings)
 {
   json_arrayt rules;
   const char *const ids[]{
-    "F1", "F2", "F4", "F6", "F7", "F8", "P1", "X1", "X1p", "X1b", "C1", "S1"};
+    "F1",
+    "F2",
+    "F4",
+    "F6",
+    "F7",
+    "F8",
+    "P1",
+    "X1",
+    "X1p",
+    "X1b",
+    "C1",
+    "S1",
+    "L-pad",
+    "L-chunk",
+    "L-cap",
+    "P-max"};
   for(const char *id : ids)
   {
     json_objectt rule;
@@ -236,7 +267,9 @@ static jsont sarif_report(const std::vector<perf_findingt> &findings)
     if(is_small(finding))
       continue;
     json_objectt result;
-    result["ruleId"] = json_stringt{finding.finding_class};
+    // the L findings by their sub-rule
+    result["ruleId"] = json_stringt{
+      finding.finding_class == "L" ? finding.pattern : finding.finding_class};
     result["level"] = json_stringt{
       is_assumed(finding) || is_low_confidence(finding) ||
           size_category(finding) != perf_size_categoryt::LARGE
@@ -262,7 +295,8 @@ static jsont sarif_report(const std::vector<perf_findingt> &findings)
     json_objectt loop;
     loop["physicalLocation"] = physical(finding.loop_location);
     json_objectt loop_message;
-    loop_message["text"] = json_stringt{"loop"};
+    loop_message["text"] =
+      json_stringt{finding.finding_class == "L" ? "type declaration" : "loop"};
     loop["message"] = std::move(loop_message);
     json_arrayt related;
     related.push_back(std::move(loop));
@@ -285,6 +319,13 @@ static jsont sarif_report(const std::vector<perf_findingt> &findings)
       for(const auto &note : finding.notes)
         notes.push_back(json_stringt{note});
       properties["notes"] = std::move(notes);
+    }
+    if(finding.finding_class == "L" && finding.details.is_object())
+    {
+      std::ostringstream score;
+      score << std::fixed << std::setprecision(2) << finding.score;
+      properties["score"] = json_numbert{score.str()};
+      properties["details"] = finding.details;
     }
     result["properties"] = std::move(properties);
     results.push_back(std::move(result));
@@ -438,6 +479,13 @@ static void text_finding(const perf_findingt &finding, std::ostream &out)
   {
     out << "\n  lock acquired at " << text_location(finding.loop_location)
         << "\n  score: " << std::fixed << std::setprecision(2) << finding.score
+        << std::defaultfloat;
+  }
+  else if(finding.finding_class == "L")
+  {
+    // L findings have no loop: the type's declaration, and the rank
+    out << "\n  type declared at " << text_location(finding.loop_location)
+        << "\n  score: " << std::fixed << std::setprecision(0) << finding.score
         << std::defaultfloat;
   }
   else

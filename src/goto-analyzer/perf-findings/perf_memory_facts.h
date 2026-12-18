@@ -494,6 +494,11 @@ struct perf_allocation_sitet
   /// constant.
   bool array = false;
   std::string count_text;
+  /// The size expression (the product of the allocator's size arguments;
+  /// nil if not known) and the count of an array allocation, as in the
+  /// site's function.
+  exprt size_expr;
+  std::optional<exprt> count_expr;
 
   /// Instance evidence, strongest first (at most four).
   std::vector<perf_instance_evidencet> evidence;

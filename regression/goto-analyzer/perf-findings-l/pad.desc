@@ -1,0 +1,51 @@
+CORE
+pad.c
+--perf-findings --perf-l-only --perf-show-small --perf-show-dropped --perf-installed-headers installed.txt
+^EXIT=0$
+^SIGNAL=0$
+^perf-findings: 8 findings, 3 dropped candidates
+^large-saving candidates:$
+^pad.c:132: L \[proven\] in read_records: struct tuple: 136 bytes, just over a size class of the allocator \(264 -> 136 allocated bytes\)$
+^  cost: 128 bytes per instance \(264 -> 136 with palloc, narrowing members by 8 bytes\) x 10,000 instances \(nominal\)$
+^  pattern: L-chunk$
+^pad.c:122: L \[proven\] in read_records: struct record: 56 -> 40 bytes with the members sorted by alignment \(21 bytes of padding: 7 after kind, 7 after flag, 7 after mark\)$
+^  cost: 16 bytes per instance \(64 -> 48 with glibc\) x 10,000 instances \(nominal\)$
+^  fix: order the members by decreasing alignment \(id, offset, length, next, kind, flag, mark\)$
+^  pattern: L-pad$
+^pad.c:157: L \[proven\] in accept_session: struct session: 96 -> 88 bytes
+^  cost: 16 bytes per instance \(112 -> 96 with glibc\) x 10,000 instances \(nominal\)$
+^  note: R: member peer \(char\[46\]\) keeps a formatted value \(ipv4\) as text \(formatted in accept_session pad.c:159\); it is parsed or compared back \(inet_pton\)
+^  note: R: member status \(char\[16\]\) is a string enumeration: only the literals "closed", "open" are stored
+^  trip count \(n\): per request or connection \(in the event loop of main at pad.c:\d+\)
+^pad.c:145: L \[proven\] in read_records: struct wire_entry: 56 -> 40 bytes
+^  note: generated or protocol header \(gen_ndr/wire.h\): .* \(ranked down\)$
+^pad.c:142: L \[proven\] in read_records: struct public_record: 56 -> 40 bytes
+^  note: public ABI: the struct is declared in the installed header public.h; the fix needs an ABI change
+^pad.c:148: L \[proven\] in read_records: struct disk_header: 32 -> 24 bytes
+^  note: read or written as raw bytes \(fwrite in read_records at pad.c:150\)
+^small findings \(not reported by default\):$
+^pad.c:135: L \[proven\] in read_records: struct scratch: 32 -> 24 bytes
+^  size reason: few instances: .*freed in the allocating function \(few live at once\)$
+^pad.c:175: L \[proven\] in main: struct settings: 32 -> 24 bytes
+^  size reason: few instances: one-off \(only set-up paths reach it\)$
+^pad.c:126: dropped L candidate in read_records: struct bound: 32 -> 24 bytes$
+^  reason: the allocator's size class absorbs the saving: pad.c:126 \(palloc: 40 bytes either way\)$
+^pad.c:129: dropped L candidate in read_records: struct span: 40 -> 32 bytes$
+^  reason: the allocator's size class absorbs the saving: pad.c:129 \(glibc: 48 bytes either way\)$
+^pad.c:139: dropped L candidate in read_records: struct counter$
+^  reason: aligned to 64 bytes: the padding is probably deliberate \(false sharing\)$
+--
+^pad.c:\d+: (F\d|S1|P1|X1|C1)
+^warning
+--
+L-pad and L-chunk: a record per input line whose reorder saves a glibc
+chunk size (L-pad); a connection object whose reorder crosses glibc's
+16-byte classes (L-chunk), with the R notes of its members (an address kept
+as text and parsed back, a state kept as a string); a 136-byte struct in
+PostgreSQL's AllocSet that 8 bytes of narrowing bring from 264 to 136
+allocated bytes (L-chunk); the ranked-down shapes (a generated header, an
+installed header, a struct written as raw bytes); few instances (freed in
+the loop, allocated once: small); and the dropped false shapes of the
+memory probe: a reorder inside the allocator's size class (AllocSet's 40
+bytes, the probe's PartitionRangeBound; glibc's 48 bytes) and a
+cache-line-aligned struct.

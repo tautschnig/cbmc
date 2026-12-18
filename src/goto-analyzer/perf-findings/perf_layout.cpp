@@ -1,0 +1,1951 @@
+/*******************************************************************\
+
+Module: Performance findings: layout with instance counts (L)
+
+Author: Michael Tautschnig
+
+\*******************************************************************/
+
+/// \file
+/// Performance findings: layout with instance counts (L): L-pad, L-chunk,
+/// L-cap and P-max on the memory facts (perf_memory_facts.h).
+
+#include "perf_layout.h"
+
+#include <util/arith_tools.h>
+#include <util/c_types.h>
+#include <util/expr_util.h>
+#include <util/json.h>
+#include <util/message.h>
+#include <util/namespace.h>
+#include <util/pointer_offset_size.h>
+#include <util/replace_expr.h>
+#include <util/simplify_expr.h>
+#include <util/std_expr.h>
+#include <util/symbol.h>
+
+#include <goto-programs/goto_model.h>
+
+#include <ansi-c/padding.h>
+
+#include "perf_address_space.h"
+#include "perf_findings.h"
+#include "perf_memory_facts.h"
+#include "perf_memory_probe.h"
+#include "perf_util.h"
+
+#include <algorithm>
+#include <map>
+#include <sstream>
+
+namespace
+{
+/// What writes a character buffer or a string member of a struct.
+struct member_writest
+{
+  /// Copies of strings that are not literals (strcpy, strlcpy, memcpy,
+  /// snprintf with `%s` or a format that is not a literal).
+  std::size_t string_copies = 0;
+  /// Copies of string literals and formats without conversions.
+  std::size_t literals = 0;
+  /// Formatters of fixed-width values (inet_ntop, strftime, printf with
+  /// only numeric conversions).
+  std::size_t formatted = 0;
+  /// Reads of input into it (read, recv, fread, fgets, ...).
+  std::size_t input = 0;
+  /// Passed as a writable pointer to another function.
+  std::size_t passed = 0;
+  /// Stores of elements (`b[i] = c`).
+  std::size_t element_stores = 0;
+  /// The first writers, as `callee in function at file:line`.
+  std::vector<std::string> where;
+
+  bool any() const
+  {
+    return string_copies + formatted + input + passed + element_stores != 0;
+  }
+
+  /// \return a description of the writers
+  std::string text() const
+  {
+    std::vector<std::string> parts;
+    const auto add = [&parts](std::size_t n, const char *what)
+    {
+      if(n != 0)
+        parts.push_back(std::to_string(n) + " " + what);
+    };
+    add(string_copies, "string copies");
+    add(formatted, "formatted stores");
+    add(input, "reads of input");
+    add(passed, "calls that may write it");
+    add(element_stores, "element stores");
+    add(literals, "copies of literals");
+    std::string result;
+    for(const auto &p : parts)
+      result += (result.empty() ? "" : ", ") + p;
+    if(result.empty())
+      result = "no writer found in the model";
+    if(!where.empty())
+    {
+      result += " (";
+      for(std::size_t i = 0; i < where.size(); ++i)
+        result += (i == 0 ? "" : "; ") + where[i];
+      result += ")";
+    }
+    return result;
+  }
+};
+
+/// A string copy: the destination and the source or format argument.
+struct copyt
+{
+  std::size_t destination;
+  std::size_t source;
+  /// The source is a printf format.
+  bool format;
+};
+
+const std::map<std::string, copyt> &copy_functions()
+{
+  static const std::map<std::string, copyt> table{
+    {"strcpy", {0, 1, false}},
+    {"strncpy", {0, 1, false}},
+    {"strlcpy", {0, 1, false}},
+    {"stpcpy", {0, 1, false}},
+    {"stpncpy", {0, 1, false}},
+    {"strcat", {0, 1, false}},
+    {"strncat", {0, 1, false}},
+    {"strlcat", {0, 1, false}},
+    {"memcpy", {0, 1, false}},
+    {"memmove", {0, 1, false}},
+    {"mempcpy", {0, 1, false}},
+    {"g_strlcpy", {0, 1, false}},
+    {"g_strlcat", {0, 1, false}},
+    {"apr_cpystrn", {0, 1, false}},
+    {"ngx_cpystrn", {0, 1, false}},
+    {"__builtin___strcpy_chk", {0, 1, false}},
+    {"__builtin___strncpy_chk", {0, 1, false}},
+    {"__builtin___stpcpy_chk", {0, 1, false}},
+    {"__builtin___stpncpy_chk", {0, 1, false}},
+    {"__builtin___strcat_chk", {0, 1, false}},
+    {"__builtin___strncat_chk", {0, 1, false}},
+    {"__builtin___memcpy_chk", {0, 1, false}},
+    {"__builtin___memmove_chk", {0, 1, false}},
+    {"__builtin___mempcpy_chk", {0, 1, false}},
+    {"__strcpy_chk", {0, 1, false}},
+    {"__strncpy_chk", {0, 1, false}},
+    {"__stpcpy_chk", {0, 1, false}},
+    {"__strcat_chk", {0, 1, false}},
+    {"__strncat_chk", {0, 1, false}},
+    {"__strlcpy_chk", {0, 1, false}},
+    {"__strlcat_chk", {0, 1, false}},
+    {"__memcpy_chk", {0, 1, false}},
+    {"__memmove_chk", {0, 1, false}},
+    {"__mempcpy_chk", {0, 1, false}},
+    {"sprintf", {0, 1, true}},
+    {"snprintf", {0, 2, true}},
+    {"vsprintf", {0, 1, true}},
+    {"vsnprintf", {0, 2, true}},
+    {"g_snprintf", {0, 2, true}},
+    {"apr_snprintf", {0, 2, true}},
+    {"__builtin___sprintf_chk", {0, 3, true}},
+    {"__builtin___snprintf_chk", {0, 4, true}},
+    {"__builtin___vsprintf_chk", {0, 3, true}},
+    {"__builtin___vsnprintf_chk", {0, 4, true}},
+    {"__sprintf_chk", {0, 3, true}},
+    {"__snprintf_chk", {0, 4, true}},
+    {"__vsprintf_chk", {0, 3, true}},
+    {"__vsnprintf_chk", {0, 4, true}}};
+  return table;
+}
+
+/// Formatters of fixed-width values into a buffer argument.
+const std::map<std::string, std::vector<std::size_t>> &formatters()
+{
+  static const std::map<std::string, std::vector<std::size_t>> table{
+    {"inet_ntop", {2}},
+    {"inet_net_ntop", {2}},
+    {"getnameinfo", {2, 4}},
+    {"strftime", {0}},
+    {"ether_ntoa_r", {1}},
+    {"uuid_unparse", {1}},
+    {"uuid_unparse_lower", {1}},
+    {"uuid_unparse_upper", {1}},
+    {"ctime_r", {1}},
+    {"asctime_r", {1}}};
+  return table;
+}
+
+/// Functions that read input into a buffer argument.
+const std::map<std::string, std::size_t> &input_functions()
+{
+  static const std::map<std::string, std::size_t> table{
+    {"read", 1},
+    {"pread", 1},
+    {"pread64", 1},
+    {"recv", 1},
+    {"recvfrom", 1},
+    {"fread", 0},
+    {"fread_unlocked", 0},
+    {"fgets", 0},
+    {"fgets_unlocked", 0},
+    {"SSL_read", 1},
+    {"BIO_read", 1},
+    {"gnutls_record_recv", 1},
+    {"gzread", 1},
+    {"readlink", 1},
+    {"gethostname", 0},
+    {"getcwd", 0},
+    {"realpath", 1},
+    {"getlogin_r", 0},
+    {"ttyname_r", 1},
+    {"__read_chk", 1},
+    {"__pread_chk", 1},
+    {"__pread64_chk", 1},
+    {"__recv_chk", 1},
+    {"__recvfrom_chk", 1},
+    {"__fread_chk", 0},
+    {"__fread_unlocked_chk", 0},
+    {"__fgets_chk", 0},
+    {"__fgets_unlocked_chk", 0},
+    {"__readlink_chk", 1},
+    {"__gethostname_chk", 0},
+    {"__getcwd_chk", 0},
+    {"__realpath_chk", 1},
+    {"__getlogin_r_chk", 0},
+    {"__ttyname_r_chk", 1}};
+  return table;
+}
+
+/// \return true if \p name reads its string arguments only
+bool reads_strings(const std::string &name)
+{
+  static const std::set<std::string> table{
+    "strlen",         "strnlen",       "strcmp",        "strncmp",
+    "strcasecmp",     "strncasecmp",   "strchr",        "strrchr",
+    "strstr",         "strcasestr",    "strspn",        "strcspn",
+    "strpbrk",        "memcmp",        "memchr",        "printf",
+    "fprintf",        "dprintf",       "vfprintf",      "vprintf",
+    "puts",           "fputs",         "write",         "send",
+    "sendto",         "syslog",        "vsyslog",       "strdup",
+    "strndup",        "atoi",          "atol",          "atoll",
+    "strtol",         "strtoul",       "strtoll",       "strtoull",
+    "strtod",         "sscanf",        "inet_pton",     "inet_aton",
+    "inet_addr",      "getaddrinfo",   "open",          "fopen",
+    "stat",           "lstat",         "access",        "unlink",
+    "fwrite",         "__printf_chk",  "__fprintf_chk", "__syslog_chk",
+    "__vfprintf_chk", "__vsyslog_chk", "__dprintf_chk", "free"};
+  return table.count(name) != 0;
+}
+
+/// Functions that move raw bytes of an object to or from a file or socket.
+bool raw_io_function(const std::string &name)
+{
+  static const std::set<std::string> table{
+    "write",
+    "fwrite",
+    "send",
+    "sendto",
+    "read",
+    "fread",
+    "recv",
+    "recvfrom",
+    "pread",
+    "pwrite",
+    "pread64",
+    "pwrite64",
+    "gzread",
+    "gzwrite",
+    "SSL_read",
+    "SSL_write",
+    "BIO_read",
+    "BIO_write",
+    "__read_chk",
+    "__fread_chk",
+    "__recv_chk",
+    "__recvfrom_chk",
+    "__pread_chk",
+    "__pread64_chk",
+    "fwrite_unlocked",
+    "fread_unlocked",
+    "__fread_unlocked_chk"};
+  return table.count(name) != 0;
+}
+
+/// \return the kind of the conversions of the printf format \p format:
+///   `string` if it has a `%s` conversion, `formatted` if it has only other
+///   conversions, `literal` if it has none
+std::string format_kind(const std::string &format)
+{
+  bool other = false;
+  for(std::size_t i = 0; i < format.size(); ++i)
+  {
+    if(format[i] != '%')
+      continue;
+    std::size_t j = i + 1;
+    if(j < format.size() && format[j] == '%')
+    {
+      i = j;
+      continue;
+    }
+    while(j < format.size() && std::string{"-+ #0123456789.*'hlLqjztI"}.find(
+                                 format[j]) != std::string::npos)
+    {
+      ++j;
+    }
+    if(j < format.size() && (format[j] == 's' || format[j] == 'm'))
+      return "string";
+    other = true;
+    i = j;
+  }
+  return other ? "formatted" : "literal";
+}
+
+/// A struct member: the struct tag and the member's name.
+using member_keyt = std::pair<irep_idt, irep_idt>;
+
+/// \return the struct member whose storage \p expr points into or is (a
+///   character array member, `&o->b[i]`, `o->b + n`), or whose value it is
+///   (a pointer member, `o->p`)
+std::optional<member_keyt> string_member(const exprt &expr)
+{
+  const exprt *e = &skip_typecast(expr);
+  for(int i = 0; i < 4 && (e->id() == ID_plus || e->id() == ID_minus); ++i)
+  {
+    const exprt *pointer = nullptr;
+    for(const auto &op : e->operands())
+    {
+      if(op.type().id() == ID_pointer)
+      {
+        pointer = &op;
+        break;
+      }
+    }
+    if(pointer == nullptr)
+      return {};
+    e = &skip_typecast(*pointer);
+  }
+  if(e->id() == ID_address_of)
+    e = &to_address_of_expr(*e).object();
+  while(e->id() == ID_index)
+    e = &to_index_expr(*e).array();
+  if(e->id() != ID_member)
+    return {};
+  const member_exprt &m = to_member_expr(*e);
+  if(m.compound().type().id() != ID_struct_tag)
+    return {};
+  return member_keyt{
+    to_struct_tag_type(m.compound().type()).get_identifier(),
+    m.get_component_name()};
+}
+
+/// \return the struct tags that \p expr takes the size of (`sizeof(T)`,
+///   `sizeof o` for an object of struct type)
+void sizeof_tags(const exprt &expr, std::set<irep_idt> &tags)
+{
+  const irept &t = expr.find(ID_C_c_sizeof_type);
+  if(t.is_not_nil() && static_cast<const typet &>(t).id() == ID_struct_tag)
+    tags.insert(
+      to_struct_tag_type(static_cast<const typet &>(t)).get_identifier());
+  for(const auto &op : expr.operands())
+    sizeof_tags(op, tags);
+}
+
+/// \return the base names of \p text's last variable: the part after the
+///   last ` <- `, without parenthesised additions
+std::string leaf_name(const std::string &text)
+{
+  std::string leaf = text;
+  const auto arrow = leaf.rfind(" <- ");
+  if(arrow != std::string::npos)
+    leaf = leaf.substr(arrow + 4);
+  const auto paren = leaf.find(" (");
+  if(paren != std::string::npos)
+    leaf = leaf.substr(0, paren);
+  const auto call = leaf.find('(');
+  if(call != std::string::npos)
+    leaf = leaf.substr(0, call);
+  const auto dot = leaf.rfind('.');
+  if(dot != std::string::npos)
+    leaf = leaf.substr(dot + 1);
+  return leaf;
+}
+
+/// \return true if \p source is a descriptor limit
+bool descriptor_limit(const std::string &source)
+{
+  return source == "RLIMIT_NOFILE" || source == "_SC_OPEN_MAX" ||
+         source == "getdtablesize";
+}
+
+/// \return true if \p name has a word that names a number of slots
+bool count_word(const std::string &name)
+{
+  static const std::set<std::string> words{
+    "num",     "number",   "max",      "maximum",  "count",     "cnt",
+    "limit",   "slots",    "slot",     "conns",    "conn",      "connections",
+    "clients", "workers",  "backends", "procs",    "processes", "threads",
+    "ports",   "fds",      "files",    "sessions", "entries",   "nr",
+    "size",    "capacity", "handlers", "peers",    "children",  "servers"};
+  for(const auto &w : perf_aspace_name_words(name))
+  {
+    if(words.count(w) != 0)
+      return true;
+  }
+  return false;
+}
+
+/// \return \p n with thousands separators
+std::string with_commas(const mp_integer &n)
+{
+  std::string digits = integer2string(n < 0 ? -n : n);
+  std::string result;
+  for(std::size_t i = 0; i < digits.size(); ++i)
+  {
+    if(i != 0 && (digits.size() - i) % 3 == 0)
+      result += ',';
+    result += digits[i];
+  }
+  return n < 0 ? "-" + result : result;
+}
+
+std::string with_commas(double n)
+{
+  return with_commas(mp_integer{static_cast<long long>(n + 0.5)});
+}
+
+/// A nominal number of live instances of an allocation site.
+struct instancest
+{
+  double count = 1;
+  std::string text;
+  /// The evidence grows with the input or a configuration value.
+  bool grows = false;
+  /// Few instances: one-off, set-up, a small loop, freed in place.
+  bool few = false;
+};
+
+/// A P-max entry chosen for a site: the maximum, its value and the bytes
+/// per slot.
+struct pmax_choicet
+{
+  perf_pmaxt pmax;
+  /// The variable whose value is the maximum (its base name).
+  std::string leaf;
+  /// The nominal value of the maximum, and how it was found.
+  double value = 1000;
+  std::string value_text;
+  /// Bytes per slot, if known.
+  std::optional<mp_integer> slot_bytes;
+  /// A descriptor limit or a variable named for a maximum.
+  bool strong = false;
+  /// The maximum counts slots (an array's count, a product in the size, the
+  /// bound of a loop that allocates per iteration), not bytes.
+  bool slots = false;
+  /// The value was found in the model (an initial value or a constant
+  /// assigned).
+  bool known = false;
+
+  /// \return the maximum as text: `the descriptor limit (via)` or `the
+  ///   maximum name (source)`
+  std::string text() const
+  {
+    return descriptor_limit(pmax.source)
+             ? "the descriptor limit (" + pmax.via + ")"
+             : "the maximum " + leaf + " (" + pmax.source + ")";
+  }
+};
+
+/// The L detector of one model.
+class layout_detectort
+{
+public:
+  layout_detectort(
+    const goto_modelt &goto_model,
+    const namespacet &ns,
+    perf_memory_factst &facts,
+    std::vector<perf_string_representationt> strings)
+    : goto_model{goto_model}, ns{ns}, facts{facts}, strings{std::move(strings)}
+  {
+  }
+
+  void operator()(
+    std::vector<perf_findingt> &findings,
+    std::vector<perf_findingt> &dropped);
+
+  std::size_t candidates = 0;
+  std::size_t trip_counts = 0;
+
+private:
+  const goto_modelt &goto_model;
+  const namespacet &ns;
+  perf_memory_factst &facts;
+  std::vector<perf_string_representationt> strings;
+
+  /// display name of a struct tag -> tag
+  std::map<std::string, irep_idt> tags_by_name;
+  /// the writers of character buffers and string members
+  std::map<member_keyt, member_writest> writes;
+  /// types read or written as raw bytes, with the first call
+  std::map<irep_idt, std::string> raw_io;
+  /// the largest constant assigned to a variable or member, by base name,
+  /// and where
+  std::map<std::string, std::pair<mp_integer, std::string>> defaults;
+  /// the trip counts computed, by site
+  std::set<std::size_t> computed;
+
+  void scan();
+  void scan_call(const irep_idt &function, const goto_programt::instructiont &);
+  void note_write(
+    const member_keyt &member,
+    std::size_t member_writest::*counter,
+    const std::string &callee,
+    const irep_idt &function,
+    const source_locationt &location);
+
+  const perf_allocation_sitet &site(std::size_t id);
+  instancest instances(std::size_t id, const std::optional<pmax_choicet> &pmax);
+  std::optional<pmax_choicet> choose_pmax(const perf_allocation_sitet &site);
+  std::optional<mp_integer> element_bytes(const perf_allocation_sitet &site);
+  std::optional<mp_integer>
+  default_of(const std::string &name, std::string &where);
+
+  std::vector<std::string>
+  type_notes(const perf_type_layoutt &layout, double &factor);
+  std::string member_order(const irep_idt &tag) const;
+
+  void layout_findings(
+    const perf_type_layoutt &layout,
+    std::vector<perf_findingt> &findings,
+    std::vector<perf_findingt> &dropped);
+  void reserve_findings(std::vector<perf_findingt> &findings);
+  void pmax_findings(std::vector<perf_findingt> &findings);
+};
+
+void layout_detectort::note_write(
+  const member_keyt &member,
+  std::size_t member_writest::*counter,
+  const std::string &callee,
+  const irep_idt &function,
+  const source_locationt &location)
+{
+  member_writest &w = writes[member];
+  ++(w.*counter);
+  if(w.where.size() < 2 && counter != &member_writest::literals)
+  {
+    w.where.push_back(
+      callee + " in " + perf_aspace_display_name(function) + " at " +
+      perf_aspace_location_text(location));
+  }
+}
+
+void layout_detectort::scan_call(
+  const irep_idt &function,
+  const goto_programt::instructiont &t)
+{
+  const std::string name =
+    perf_aspace_display_name(perf_callee_name(t.call_function()));
+  const auto &arguments = t.call_arguments();
+  if(raw_io_function(name))
+  {
+    std::set<irep_idt> tags;
+    for(const auto &a : arguments)
+      sizeof_tags(a, tags);
+    for(const auto &tag : tags)
+    {
+      raw_io.emplace(
+        tag,
+        name + " in " + perf_aspace_display_name(function) + " at " +
+          perf_aspace_location_text(t.source_location()));
+    }
+  }
+  const auto copy = copy_functions().find(name);
+  const auto formatter = formatters().find(name);
+  const auto input = input_functions().find(name);
+  const symbolt *callee = nullptr;
+  if(t.call_function().id() == ID_symbol)
+    callee = goto_model.symbol_table.lookup(
+      to_symbol_expr(t.call_function()).get_identifier());
+  for(std::size_t i = 0; i < arguments.size(); ++i)
+  {
+    const auto member = string_member(arguments[i]);
+    if(!member.has_value())
+      continue;
+    const source_locationt &location = t.source_location();
+    if(copy != copy_functions().end() && i == copy->second.destination)
+    {
+      if(copy->second.source >= arguments.size())
+        note_write(
+          *member, &member_writest::string_copies, name, function, location);
+      else
+      {
+        const auto literal =
+          perf_string_literal(arguments[copy->second.source]);
+        const std::string kind = !literal.has_value()  ? std::string{"string"}
+                                 : copy->second.format ? format_kind(*literal)
+                                                       : std::string{"literal"};
+        note_write(
+          *member,
+          kind == "string"      ? &member_writest::string_copies
+          : kind == "formatted" ? &member_writest::formatted
+                                : &member_writest::literals,
+          name,
+          function,
+          location);
+      }
+      continue;
+    }
+    if(
+      formatter != formatters().end() &&
+      std::find(formatter->second.begin(), formatter->second.end(), i) !=
+        formatter->second.end())
+    {
+      note_write(*member, &member_writest::formatted, name, function, location);
+      continue;
+    }
+    if(input != input_functions().end() && i == input->second)
+    {
+      note_write(*member, &member_writest::input, name, function, location);
+      continue;
+    }
+    if(
+      copy != copy_functions().end() || formatter != formatters().end() ||
+      input != input_functions().end() || reads_strings(name))
+    {
+      continue;
+    }
+    // another function: a writer if the parameter is not a pointer to const
+    bool writable = true;
+    if(callee != nullptr && callee->type.id() == ID_code)
+    {
+      const auto &parameters = to_code_type(callee->type).parameters();
+      if(i < parameters.size())
+      {
+        const typet &p = parameters[i].type();
+        writable = p.id() == ID_pointer &&
+                   !to_pointer_type(p).base_type().get_bool(ID_C_constant);
+      }
+    }
+    if(writable)
+      note_write(*member, &member_writest::passed, name, function, location);
+  }
+}
+
+void layout_detectort::scan()
+{
+  for(const auto &entry : facts.layouts())
+    tags_by_name.emplace(entry.second.name, entry.first);
+  for(const auto &entry : goto_model.symbol_table.symbols)
+  {
+    const symbolt &s = entry.second;
+    if(
+      !s.is_static_lifetime || s.is_type || s.value.id() != ID_constant ||
+      (s.type.id() != ID_signedbv && s.type.id() != ID_unsignedbv &&
+       s.type.id() != ID_c_enum_tag))
+    {
+      continue;
+    }
+    const auto v = numeric_cast<mp_integer>(s.value);
+    if(v.has_value() && *v > 0)
+    {
+      auto &d = defaults[id2string(s.base_name)];
+      if(*v > d.first)
+        d = {*v, "the initial value of " + id2string(s.base_name)};
+    }
+  }
+  for(const auto &f : goto_model.goto_functions.function_map)
+  {
+    if(!f.second.body_available())
+      continue;
+    if(id2string(f.first).rfind(CPROVER_PREFIX, 0) == 0)
+      continue;
+    for(const auto &t : f.second.body.instructions)
+    {
+      if(t.is_function_call())
+      {
+        scan_call(f.first, t);
+        continue;
+      }
+      if(!t.is_assign())
+        continue;
+      const exprt &lhs = t.assign_lhs();
+      // element stores into character buffers
+      if(lhs.id() == ID_index)
+      {
+        if(const auto member = string_member(lhs))
+        {
+          ++writes[*member].element_stores;
+          continue;
+        }
+      }
+      // constants assigned to members and globals: their defaults
+      const exprt &rhs = skip_typecast(t.assign_rhs());
+      if(rhs.id() != ID_constant)
+        continue;
+      std::string name;
+      if(lhs.id() == ID_member)
+        name = id2string(to_member_expr(lhs).get_component_name());
+      else if(lhs.id() == ID_symbol)
+      {
+        const symbolt *s =
+          goto_model.symbol_table.lookup(to_symbol_expr(lhs).get_identifier());
+        if(s != nullptr && s->is_static_lifetime)
+          name = id2string(s->base_name);
+      }
+      if(name.empty())
+        continue;
+      const auto v = numeric_cast<mp_integer>(to_constant_expr(rhs));
+      if(v.has_value() && *v > 0)
+      {
+        auto &d = defaults[name];
+        if(*v > d.first)
+        {
+          d = {
+            *v,
+            "assigned in " + perf_aspace_display_name(f.first) + " at " +
+              perf_aspace_location_text(t.source_location())};
+        }
+      }
+    }
+  }
+}
+
+const perf_allocation_sitet &layout_detectort::site(std::size_t id)
+{
+  return facts.sites()[id];
+}
+
+std::optional<mp_integer>
+layout_detectort::default_of(const std::string &name, std::string &where)
+{
+  const auto d = defaults.find(name);
+  if(d == defaults.end())
+    return {};
+  where = d->second.second;
+  return d->second.first;
+}
+
+std::optional<mp_integer>
+layout_detectort::element_bytes(const perf_allocation_sitet &s)
+{
+  if(s.size_expr.is_not_nil() && s.count_expr.has_value())
+  {
+    exprt e = s.size_expr;
+    replace_expr(
+      *s.count_expr,
+      typecast_exprt::conditional_cast(
+        from_integer(1, size_type()), s.count_expr->type()),
+      e);
+    const exprt simplified = simplify_expr(e, ns);
+    if(simplified.is_constant())
+    {
+      const auto v = numeric_cast<mp_integer>(to_constant_expr(simplified));
+      if(v.has_value() && *v > 0)
+        return v;
+    }
+  }
+  if(s.tag.has_value())
+  {
+    if(const perf_type_layoutt *l = facts.layout(*s.tag))
+      return l->size;
+  }
+  // a product of a variable and constants: the constants
+  const exprt &e = skip_typecast(s.size_expr);
+  if(e.id() == ID_mult)
+  {
+    mp_integer product = 1;
+    std::size_t variables = 0;
+    for(const auto &op : e.operands())
+    {
+      const exprt simplified = simplify_expr(op, ns);
+      if(simplified.is_constant())
+      {
+        const auto v = numeric_cast<mp_integer>(to_constant_expr(simplified));
+        if(v.has_value())
+          product *= *v;
+      }
+      else
+        ++variables;
+    }
+    if(variables == 1 && product > 0)
+      return product;
+  }
+  return {};
+}
+
+std::optional<pmax_choicet>
+layout_detectort::choose_pmax(const perf_allocation_sitet &s)
+{
+  std::optional<pmax_choicet> best;
+  const exprt &size = skip_typecast(s.size_expr);
+  const bool product = size.id() == ID_mult;
+  const bool preallocation =
+    s.one_off ||
+    (!s.evidence.empty() && (s.evidence.front().setup ||
+                             s.instance_kind() == perf_instance_kindt::NONE));
+  for(const auto &p : s.pmax)
+  {
+    pmax_choicet c;
+    c.pmax = p;
+    // the descriptor limits by their source, other maxima by the variable
+    c.leaf = descriptor_limit(p.source) ? p.source : leaf_name(p.via);
+    c.strong = descriptor_limit(p.source) || p.source == "configured-max";
+    const bool slots =
+      p.in == "count" || p.in == "loop-bound" || (p.in == "size" && product);
+    c.slots = slots;
+    if(!c.strong && (!slots || !count_word(c.leaf) || !preallocation))
+      continue;
+    if(!slots && !descriptor_limit(p.source))
+      continue;
+    // the value of the maximum
+    std::string where;
+    const auto d = descriptor_limit(p.source) ? std::optional<mp_integer>{}
+                                              : default_of(c.leaf, where);
+    c.known = d.has_value();
+    if(d.has_value())
+    {
+      c.value = d->to_ulong();
+      c.value_text = with_commas(*d) + " (" + where + ")";
+    }
+    else if(descriptor_limit(p.source))
+    {
+      c.value = 1024;
+      c.value_text =
+        "the descriptor limit, 1,024 by default (the soft "
+        "limit; 524,288 or more where the service raises it)";
+    }
+    else
+    {
+      c.value = 1000;
+      c.value_text = "not known (1,000 assumed)";
+    }
+    // bytes per slot
+    if(p.in == "loop-bound")
+    {
+      if(s.bytes.has_value())
+        c.slot_bytes = *s.bytes;
+      else
+      {
+        // a size from a configured value
+        for(const auto &q : s.pmax)
+        {
+          if(q.in != "size")
+            continue;
+          std::string w;
+          if(const auto v = default_of(leaf_name(q.via), w))
+          {
+            c.slot_bytes = perf_allocated_bytes(s.family, *v);
+            break;
+          }
+        }
+      }
+    }
+    else if(!slots)
+      c.slot_bytes = 1;
+    else
+      c.slot_bytes = element_bytes(s);
+    const auto rank = [](const pmax_choicet &x)
+    {
+      return std::make_tuple(
+        x.strong,
+        x.slot_bytes.has_value(),
+        x.value * (x.slot_bytes.has_value() ? x.slot_bytes->to_ulong() : 1));
+    };
+    if(!best.has_value() || rank(c) > rank(*best))
+      best = c;
+  }
+  return best;
+}
+
+instancest layout_detectort::instances(
+  std::size_t id,
+  const std::optional<pmax_choicet> &pmax)
+{
+  instancest r;
+  if(pmax.has_value() && pmax->strong && pmax->slots)
+  {
+    r.count = pmax->value;
+    r.grows = true;
+    r.text = "one per slot of the maximum " + pmax->leaf + " (" +
+             pmax->pmax.source + ", via " + pmax->pmax.via +
+             "): " + pmax->value_text;
+    return r;
+  }
+  // the trip count of the site's first loop, only for candidates
+  if(
+    computed.insert(id).second && !site(id).evidence.empty() &&
+    !site(id).evidence.front().trip.has_value() &&
+    (site(id).evidence.front().kind == perf_instance_kindt::LOOP ||
+     site(id).evidence.front().kind == perf_instance_kindt::EVENT_LOOP))
+  {
+    facts.compute_trip_count(id);
+    ++trip_counts;
+  }
+  const perf_allocation_sitet &s = site(id);
+  const perf_instance_evidencet *e =
+    s.evidence.empty() ? nullptr : &s.evidence.front();
+  const perf_instance_kindt kind = s.instance_kind();
+  std::optional<perf_size_categoryt> trip;
+  switch(kind)
+  {
+  case perf_instance_kindt::EVENT_LOOP:
+  case perf_instance_kindt::PER_REQUEST:
+    r.count = 1000;
+    r.grows = true;
+    r.text = "per request or connection (" + e->text + ")";
+    break;
+  case perf_instance_kindt::LOOP:
+    trip = e->trip;
+    if(trip == perf_size_categoryt::LARGE)
+    {
+      r.count = 10000;
+      r.grows = true;
+      r.text =
+        "per iteration of a loop whose trip count grows with the "
+        "input (" +
+        e->text + ": " + e->trip_text + ")";
+    }
+    else if(trip == perf_size_categoryt::SMALL)
+    {
+      r.count = 10;
+      r.few = true;
+      r.text =
+        "per iteration of a small loop (" + e->text + ": " + e->trip_text + ")";
+    }
+    else
+    {
+      r.count = 1000;
+      r.text =
+        "per iteration of a loop of unknown trip count (" + e->text + ")";
+    }
+    break;
+  case perf_instance_kindt::CLIENT_LOOP:
+    r.count = 1000;
+    r.text = "in a loop of client packages (" + e->text + ")";
+    break;
+  case perf_instance_kindt::CALLBACK:
+  case perf_instance_kindt::EXPORTED:
+    r.count = 100;
+    r.text = e->text;
+    break;
+  case perf_instance_kindt::ONE_OFF:
+  case perf_instance_kindt::NONE:
+    if(e != nullptr && e->setup)
+    {
+      r.count = 10;
+      r.text = "in a set-up loop (" + e->text + ")";
+    }
+    else
+    {
+      r.count = 1;
+      r.text = kind == perf_instance_kindt::ONE_OFF
+                 ? "one-off (only set-up paths reach it)"
+                 : "no instance evidence";
+    }
+    r.few = true;
+    break;
+  }
+  if(
+    s.per_element && trip != perf_size_categoryt::SMALL &&
+    (kind == perf_instance_kindt::LOOP ||
+     kind == perf_instance_kindt::EVENT_LOOP ||
+     kind == perf_instance_kindt::PER_REQUEST))
+  {
+    r.count = std::max(r.count, 10000.0);
+    r.grows = true;
+    r.text += "; an element of a container filled there";
+  }
+  if(s.lifetime == perf_lifetimet::TRANSIENT)
+  {
+    r.count = std::max(1.0, r.count / 100);
+    r.grows = false;
+    r.few = true;
+    r.text += "; freed in the allocating function (few live at once)";
+  }
+  if(s.array)
+  {
+    if(pmax.has_value() && pmax->pmax.in == "count")
+    {
+      r.count *= pmax->value;
+      r.text +=
+        "; " + pmax->value_text + " elements per array (" + pmax->leaf + ")";
+    }
+    else
+    {
+      r.count *= 10;
+      r.text += "; arrays of " + s.count_text + " elements (10 assumed)";
+    }
+  }
+  return r;
+}
+
+std::string layout_detectort::member_order(const irep_idt &tag) const
+{
+  const symbolt *s = goto_model.symbol_table.lookup(tag);
+  if(s == nullptr || s->type.id() != ID_struct)
+    return {};
+  struct membert
+  {
+    mp_integer align;
+    std::size_t index;
+    std::string name;
+  };
+  std::vector<membert> members;
+  const auto &components = to_struct_type(s->type).components();
+  for(std::size_t i = 0; i < components.size(); ++i)
+  {
+    const auto &c = components[i];
+    if(c.get_is_padding())
+      continue;
+    members.push_back(
+      {alignment(c.type(), ns).get(), i, id2string(c.get_name())});
+  }
+  std::stable_sort(
+    members.begin(),
+    members.end(),
+    [](const membert &a, const membert &b) { return a.align > b.align; });
+  std::string result;
+  for(std::size_t i = 0; i < members.size(); ++i)
+  {
+    if(i == 8)
+    {
+      result += ", ...";
+      break;
+    }
+    result += (i == 0 ? "" : ", ") + members[i].name;
+  }
+  return result;
+}
+
+std::vector<std::string>
+layout_detectort::type_notes(const perf_type_layoutt &layout, double &factor)
+{
+  std::vector<std::string> notes;
+  if(layout.abi == perf_abi_statust::INSTALLED)
+  {
+    notes.push_back(
+      "public ABI: the struct is declared in the installed header " +
+      layout.file +
+      "; the fix needs an ABI change (a new soname), so it is one for the "
+      "next ABI break (ranked down)");
+    factor /= 10;
+  }
+  else if(layout.abi == perf_abi_statust::UNKNOWN)
+  {
+    notes.push_back(
+      "ABI status unknown: no list of installed headers was given "
+      "(--perf-installed-headers); if " +
+      layout.file + " is installed, the fix needs an ABI change");
+  }
+  const std::string file = layout.file + " " + layout.tag_file;
+  static const char *const generated[]{
+    "gen_ndr",
+    "/gen-",
+    "_gen.",
+    "-gen.",
+    ".pb-c.",
+    ".pb.h",
+    "_asn1",
+    "asn1_",
+    "_xdr.",
+    "autogen",
+    "generated",
+    "/ndr_",
+    "protocol",
+    "_wire",
+    "wire_"};
+  for(const char *g : generated)
+  {
+    if(file.find(g) != std::string::npos)
+    {
+      notes.push_back(
+        "generated or protocol header (" + layout.file +
+        "): the member order may be fixed by a generator, an IDL or a wire "
+        "format (ranked down)");
+      factor /= 10;
+      break;
+    }
+  }
+  const auto raw = raw_io.find(layout.tag);
+  if(raw != raw_io.end())
+  {
+    notes.push_back(
+      "read or written as raw bytes (" + raw->second +
+      "): the member order may be a file or wire format (ranked down)");
+    factor /= 10;
+  }
+  for(const auto &r : strings)
+  {
+    if(r.tag != layout.tag)
+      continue;
+    std::string kinds;
+    for(const auto &k : r.kinds)
+      kinds += (kinds.empty() ? "" : ", ") + k;
+    if(r.sub == "string-enum")
+    {
+      std::string literals;
+      for(const auto &l : r.literals)
+        literals += (literals.empty() ? "\"" : ", \"") + l + "\"";
+      notes.push_back(
+        "R: member " + r.name + " (" + r.type +
+        ") is a string enumeration: only the literals " + literals +
+        " are stored and it is compared with literals" +
+        (r.where.empty() ? std::string{} : " (" + r.where + ")") +
+        "; an enum would take 1 to 4 bytes");
+    }
+    else
+    {
+      std::string parsers;
+      for(const auto &p : r.parsers)
+        parsers += (parsers.empty() ? "" : ", ") + p;
+      notes.push_back(
+        "R: member " + r.name + " (" + r.type + ") keeps a formatted value (" +
+        kinds + ") as text" +
+        (r.where.empty() ? std::string{} : " (formatted in " + r.where + ")") +
+        (r.sub == "roundtrip"
+           ? "; it is parsed or compared back" +
+               (parsers.empty() ? std::string{} : " (" + parsers + ")")
+           : std::string{}) +
+        "; the binary form is smaller");
+    }
+  }
+  return notes;
+}
+
+/// The parts of one finding being built.
+struct candidatet
+{
+  std::string pattern;
+  /// The site (if any) with the largest score.
+  std::optional<std::size_t> site;
+  mp_integer bytes_before = 0;
+  mp_integer bytes_after = 0;
+  mp_integer saving = 0;
+  instancest instances;
+  double score = 0;
+  std::vector<std::string> other_sites;
+  std::string allocator;
+  /// The site's location and instance evidence, for the notes of others.
+  std::string where;
+};
+
+/// \return the candidate of \p candidates with the largest score, with the
+///   locations of up to three others in its other_sites
+std::optional<candidatet> best_candidate(std::vector<candidatet> &candidates)
+{
+  if(candidates.empty())
+    return {};
+  std::stable_sort(
+    candidates.begin(),
+    candidates.end(),
+    [](const candidatet &a, const candidatet &b) { return a.score > b.score; });
+  candidatet best = candidates.front();
+  for(std::size_t i = 1; i < candidates.size() && i < 4; ++i)
+    best.other_sites.push_back(candidates[i].where);
+  return best;
+}
+
+/// \return the size category of a saving of \p saving bytes of
+///   \p allocated bytes per instance, with instance evidence \p instances
+perf_size_categoryt category_of(
+  const mp_integer &saving,
+  const mp_integer &allocated,
+  const instancest &instances)
+{
+  const bool material = saving >= 1024 || (saving >= 8 && allocated > 0 &&
+                                           saving * 10 >= allocated);
+  if(instances.few || !material)
+    return perf_size_categoryt::SMALL;
+  return instances.grows ? perf_size_categoryt::LARGE
+                         : perf_size_categoryt::UNKNOWN;
+}
+
+/// Fill \p finding from \p c and the type \p layout.
+void make_finding(
+  const perf_type_layoutt &layout,
+  const candidatet &c,
+  const perf_allocation_sitet *site,
+  const std::string &operation,
+  const std::string &fix,
+  std::vector<std::string> notes,
+  double factor,
+  json_objectt details,
+  perf_findingt &finding)
+{
+  finding.finding_class = "L";
+  finding.pattern = c.pattern;
+  source_locationt type_location;
+  type_location.set_file(layout.file);
+  type_location.set_line(layout.line);
+  finding.loop_location = type_location;
+  if(site != nullptr)
+  {
+    finding.function = site->function;
+    finding.site_location = site->at->source_location();
+  }
+  else
+    finding.site_location = type_location;
+  finding.operation = operation;
+  finding.fix = fix;
+  finding.evidence = perf_evidencet::PROVEN;
+  finding.size_expression =
+    with_commas(c.saving) + " bytes per instance (" +
+    with_commas(c.bytes_before) + " -> " + with_commas(c.bytes_after) +
+    (c.allocator.empty() ? std::string{} : " with " + c.allocator) + ") x " +
+    with_commas(c.instances.count) + " instances (nominal)";
+  for(const auto &s : c.other_sites)
+    notes.push_back("also allocated at " + s);
+  finding.notes = std::move(notes);
+  perf_size_gatet size;
+  size.category = category_of(c.saving, c.bytes_before, c.instances);
+  if(size.category == perf_size_categoryt::SMALL)
+  {
+    size.reason = c.instances.few ? "few instances: " + c.instances.text
+                                  : "the saving is under 10% of the "
+                                    "allocated bytes and under 1 KiB";
+  }
+  else if(size.category == perf_size_categoryt::UNKNOWN)
+    size.reason = "the number of instances is not known";
+  size.saving = with_commas(c.saving) + " bytes per instance";
+  size.trip_count = c.instances.text;
+  size.work = with_commas(c.bytes_before) + " bytes per instance";
+  finding.size = size;
+  finding.score =
+    static_cast<double>(c.saving.to_ulong()) * c.instances.count * factor;
+  details["subRule"] = json_stringt{c.pattern};
+  details["type"] = json_stringt{layout.name};
+  details["file"] = json_stringt{layout.file};
+  details["abi"] = json_stringt{as_string(layout.abi)};
+  details["size"] = json_numbert{integer2string(layout.size)};
+  details["bytesPerInstance"] = json_numbert{integer2string(c.bytes_before)};
+  details["bytesAfter"] = json_numbert{integer2string(c.bytes_after)};
+  details["savingPerInstance"] = json_numbert{integer2string(c.saving)};
+  details["instances"] = json_numbert{integer2string(
+    mp_integer{static_cast<long long>(c.instances.count + 0.5)})};
+  details["instanceEvidence"] = json_stringt{c.instances.text};
+  if(!c.allocator.empty())
+    details["allocator"] = json_stringt{c.allocator};
+  details["rankFactor"] = json_numbert{
+    factor >= 1      ? "1"
+    : factor >= 0.1  ? "0.1"
+    : factor >= 0.01 ? "0.01"
+                     : "0.001"};
+  finding.details = std::move(details);
+}
+
+void layout_detectort::layout_findings(
+  const perf_type_layoutt &layout,
+  std::vector<perf_findingt> &findings,
+  std::vector<perf_findingt> &dropped)
+{
+  if(layout.abi == perf_abi_statust::SYSTEM)
+    return;
+  const std::vector<const perf_allocation_sitet *> sites =
+    facts.sites_of(layout.tag);
+  const bool reorder = layout.best < layout.size;
+  std::vector<const perf_inline_buffert *> large;
+  mp_integer cap_bytes = 0;
+  for(const auto &b : layout.buffers)
+  {
+    if(b.bytes >= perf_layout_cap_bytes)
+    {
+      large.push_back(&b);
+      cap_bytes += b.bytes;
+    }
+  }
+  if(!reorder && large.empty())
+  {
+    // L-chunk by narrowing alone: coarse size classes only
+    bool coarse = false;
+    for(const auto *s : sites)
+      coarse |= !s->array && s->family == perf_allocatort::PALLOC;
+    if(!coarse)
+      return;
+  }
+  if(sites.empty() && layout.static_instances == 0)
+    return;
+  ++candidates;
+
+  double factor = 1;
+  std::vector<std::string> notes = type_notes(layout, factor);
+
+  // L-pad and L-chunk
+  std::vector<candidatet> pads;
+  bool absorbed = false;
+  std::vector<std::string> absorbed_text;
+  const mp_integer raw = layout.size - layout.best;
+  for(const auto *s : sites)
+  {
+    if(s->copy)
+      continue;
+    const auto pmax = choose_pmax(*s);
+    candidatet c;
+    c.allocator = as_string(s->family);
+    if(s->array || s->resize)
+    {
+      if(!reorder)
+        continue;
+      c.pattern = "L-pad";
+      c.bytes_before = layout.size;
+      c.bytes_after = layout.best;
+      c.saving = raw;
+      c.allocator.clear();
+    }
+    else
+    {
+      const mp_integer request =
+        s->size.has_value() && *s->size >= layout.size ? *s->size : layout.size;
+      const mp_integer before = perf_allocated_bytes(s->family, request);
+      const mp_integer after = perf_allocated_bytes(s->family, request - raw);
+      mp_integer saving = before - after;
+      std::string pattern = saving > raw ? "L-chunk" : "L-pad";
+      if(reorder && saving == 0)
+      {
+        absorbed = true;
+        if(absorbed_text.size() < 2)
+        {
+          absorbed_text.push_back(
+            s->location + " (" + as_string(s->family) + ": " +
+            with_commas(before) + " bytes either way)");
+        }
+      }
+      // narrowing by at most 8 bytes where the classes are coarse (the
+      // powers of two of PostgreSQL's AllocSet)
+      for(mp_integer d = 1;
+          s->family == perf_allocatort::PALLOC && d <= 8 && d < request;
+          ++d)
+      {
+        const mp_integer narrow =
+          before - perf_allocated_bytes(s->family, request - d);
+        if(narrow == 0)
+          continue;
+        if(narrow >= 4 * d && narrow > saving)
+        {
+          saving = narrow;
+          pattern = "L-chunk";
+          c.bytes_after = before - narrow;
+          c.allocator = as_string(s->family) + ", narrowing members by " +
+                        integer2string(d) + " bytes";
+        }
+        break;
+      }
+      if(saving == 0)
+        continue;
+      c.pattern = pattern;
+      c.bytes_before = before;
+      if(c.bytes_after == 0)
+        c.bytes_after = after;
+      c.saving = saving;
+    }
+    c.site = s->id;
+    c.instances = instances(s->id, pmax);
+    c.where = s->location + " (" + c.instances.text + ")";
+    c.score = static_cast<double>(c.saving.to_ulong()) * c.instances.count;
+    pads.push_back(std::move(c));
+  }
+  if(reorder && layout.static_instances > 0)
+  {
+    candidatet c;
+    c.pattern = "L-pad";
+    c.bytes_before = layout.size;
+    c.bytes_after = layout.best;
+    c.saving = raw;
+    c.instances.count = static_cast<double>(layout.static_instances.to_ulong());
+    c.instances.grows = layout.static_instances >= 1000;
+    c.instances.few = layout.static_instances < 100;
+    c.instances.text = "elements of static arrays (" +
+                       with_commas(layout.static_instances) + ")";
+    c.where =
+      "static arrays (" + with_commas(layout.static_instances) + " elements)";
+    c.score = static_cast<double>(raw.to_ulong()) * c.instances.count;
+    pads.push_back(std::move(c));
+  }
+  std::optional<candidatet> pad = best_candidate(pads);
+  if(pad.has_value() && layout.cache_aligned)
+  {
+    perf_findingt d;
+    d.finding_class = "L";
+    d.pattern = pad->pattern;
+    if(pad->site.has_value())
+    {
+      d.function = site(*pad->site).function;
+      d.site_location = site(*pad->site).at->source_location();
+    }
+    d.operation = "struct " + layout.name;
+    d.reason = "aligned to " + integer2string(layout.align) +
+               " bytes: the padding is probably deliberate (false sharing)";
+    dropped.push_back(std::move(d));
+    pad.reset();
+  }
+  if(pad.has_value())
+  {
+    json_objectt details;
+    details["best"] = json_numbert{integer2string(layout.best)};
+    details["padding"] = json_numbert{integer2string(layout.padding)};
+    json_arrayt holes;
+    for(const auto &h : layout.holes)
+    {
+      json_objectt j;
+      j["after"] = json_stringt{h.after};
+      j["bytes"] = json_numbert{integer2string(h.bytes)};
+      holes.push_back(std::move(j));
+    }
+    details["holes"] = std::move(holes);
+    const perf_allocation_sitet *s =
+      pad->site.has_value() ? &site(*pad->site) : nullptr;
+    std::string holes_text;
+    for(const auto &h : layout.holes)
+    {
+      if(holes_text.size() > 120)
+      {
+        holes_text += ", ...";
+        break;
+      }
+      holes_text += (holes_text.empty() ? "" : ", ") + integer2string(h.bytes) +
+                    (h.after.empty() ? std::string{" before the first member"}
+                                     : " after " + id2string(h.after));
+    }
+    const bool narrowing =
+      pad->allocator.find("narrowing") != std::string::npos;
+    const std::string operation =
+      narrowing ? "struct " + layout.name + ": " + with_commas(layout.size) +
+                    " bytes, just over a size class of the allocator (" +
+                    with_commas(pad->bytes_before) + " -> " +
+                    with_commas(pad->bytes_after) + " allocated bytes)"
+                : "struct " + layout.name + ": " + with_commas(layout.size) +
+                    " -> " + with_commas(layout.best) +
+                    " bytes with the members sorted by alignment (" +
+                    with_commas(layout.padding) +
+                    " bytes of padding: " + holes_text + ")";
+    std::string fix =
+      narrowing ? "narrow members (flags, counters, enums) by " +
+                    pad->allocator.substr(pad->allocator.rfind("by ") + 3) +
+                    " so that the struct fits the allocator's next "
+                    "smaller size class"
+                : "order the members by decreasing alignment (" +
+                    member_order(layout.tag) + ")";
+    perf_findingt finding;
+    make_finding(
+      layout,
+      *pad,
+      s,
+      operation,
+      fix,
+      notes,
+      factor,
+      std::move(details),
+      finding);
+    findings.push_back(std::move(finding));
+  }
+  else if(absorbed && !layout.cache_aligned && layout.static_instances == 0)
+  {
+    perf_findingt d;
+    d.finding_class = "L";
+    d.pattern = "L-pad";
+    d.function = sites.front()->function;
+    d.site_location = sites.front()->at->source_location();
+    d.operation = "struct " + layout.name + ": " + with_commas(layout.size) +
+                  " -> " + with_commas(layout.best) + " bytes";
+    std::string where;
+    for(const auto &t : absorbed_text)
+      where += (where.empty() ? "" : "; ") + t;
+    d.reason = "the allocator's size class absorbs the saving: " + where;
+    dropped.push_back(std::move(d));
+  }
+
+  // L-cap
+  if(large.empty())
+    return;
+  std::size_t written = 0;
+  std::size_t literal_only = 0;
+  std::string buffers_text;
+  json_arrayt buffers;
+  for(const auto *b : large)
+  {
+    const auto w = writes.find({layout.tag, b->member});
+    json_objectt j;
+    j["member"] = json_stringt{b->member};
+    j["bytes"] = json_numbert{integer2string(b->bytes)};
+    if(w != writes.end() && w->second.any())
+    {
+      ++written;
+      j["writers"] = json_stringt{w->second.text()};
+    }
+    else if(w != writes.end() && w->second.literals != 0)
+    {
+      ++literal_only;
+      j["writers"] = json_stringt{"only string literals"};
+    }
+    else
+      j["writers"] = json_stringt{"no writer found in the model"};
+    buffers.push_back(std::move(j));
+  }
+  std::vector<const perf_inline_buffert *> by_size = large;
+  std::stable_sort(
+    by_size.begin(),
+    by_size.end(),
+    [](const auto *a, const auto *b) { return a->bytes > b->bytes; });
+  for(std::size_t i = 0; i < by_size.size(); ++i)
+  {
+    if(i == 4)
+    {
+      buffers_text += ", ...";
+      break;
+    }
+    buffers_text += (i == 0 ? "" : ", ") + id2string(by_size[i]->member) + "[" +
+                    with_commas(by_size[i]->bytes) + "]";
+  }
+  const mp_integer replaced = cap_bytes - 8 * large.size();
+  std::vector<candidatet> caps;
+  for(const auto *s : sites)
+  {
+    if(s->copy)
+      continue;
+    const auto pmax = choose_pmax(*s);
+    candidatet c;
+    c.pattern = "L-cap";
+    c.allocator = as_string(s->family);
+    if(s->array || s->resize)
+    {
+      c.bytes_before = layout.size;
+      c.bytes_after = layout.size - replaced;
+      c.allocator.clear();
+    }
+    else
+    {
+      const mp_integer request =
+        s->size.has_value() && *s->size >= layout.size ? *s->size : layout.size;
+      c.bytes_before = perf_allocated_bytes(s->family, request);
+      c.bytes_after = perf_allocated_bytes(s->family, request - replaced);
+    }
+    c.saving = c.bytes_before - c.bytes_after;
+    if(c.saving <= 0)
+      continue;
+    c.site = s->id;
+    c.instances = instances(s->id, pmax);
+    c.where = s->location + " (" + c.instances.text + ")";
+    c.score = static_cast<double>(c.saving.to_ulong()) * c.instances.count;
+    caps.push_back(std::move(c));
+  }
+  if(layout.static_instances > 0)
+  {
+    candidatet c;
+    c.pattern = "L-cap";
+    c.bytes_before = layout.size;
+    c.bytes_after = layout.size - replaced;
+    c.saving = replaced;
+    c.instances.count = static_cast<double>(layout.static_instances.to_ulong());
+    c.instances.grows = layout.static_instances >= 1000;
+    c.instances.few = layout.static_instances < 100;
+    c.instances.text = "elements of static arrays (" +
+                       with_commas(layout.static_instances) + ")";
+    c.where =
+      "static arrays (" + with_commas(layout.static_instances) + " elements)";
+    c.score = static_cast<double>(replaced.to_ulong()) * c.instances.count;
+    caps.push_back(std::move(c));
+  }
+  std::optional<candidatet> cap = best_candidate(caps);
+  if(!cap.has_value())
+    return;
+  double cap_factor = factor;
+  std::vector<std::string> cap_notes = notes;
+  if(written == 0)
+  {
+    cap_notes.push_back(
+      literal_only != 0
+        ? "the buffers only get string literals: probably fixed texts "
+          "(ranked down)"
+        : "no writer of the buffers was found in the model (ranked down)");
+    cap_factor /= 10;
+  }
+  bool input_only = written != 0;
+  for(const auto *b : large)
+  {
+    const auto w = writes.find({layout.tag, b->member});
+    if(w != writes.end() && w->second.any())
+    {
+      input_only &= w->second.string_copies == 0 && w->second.formatted == 0;
+      cap_notes.push_back(
+        "buffer " + id2string(b->member) + "[" + with_commas(b->bytes) +
+        "]: " + w->second.text());
+    }
+  }
+  json_objectt details;
+  details["buffers"] = std::move(buffers);
+  details["bufferBytes"] = json_numbert{integer2string(cap_bytes)};
+  const perf_allocation_sitet *s =
+    cap->site.has_value() ? &site(*cap->site) : nullptr;
+  const std::string operation =
+    "struct " + layout.name + ": " + with_commas(cap_bytes) + " of " +
+    with_commas(layout.size) + " bytes in " + std::to_string(large.size()) +
+    " inline character buffers of at least " +
+    std::to_string(perf_layout_cap_bytes) + " bytes (" + buffers_text + ")";
+  const std::string fix =
+    input_only
+      ? "allocate the input buffers when a read needs them, or size them "
+        "to the expected input (the bound is up to " +
+          with_commas(cap->saving) + " bytes per instance)"
+      : "keep the strings in buffers allocated to fit (or a string pool) "
+        "instead of worst-case inline arrays; the saving is up to " +
+          with_commas(cap->saving) +
+          " bytes per instance minus the strings' own bytes";
+  perf_findingt finding;
+  make_finding(
+    layout,
+    *cap,
+    s,
+    operation,
+    fix,
+    cap_notes,
+    cap_factor,
+    std::move(details),
+    finding);
+  if(written == 0 && finding.size->category == perf_size_categoryt::LARGE)
+  {
+    finding.size->category = perf_size_categoryt::UNKNOWN;
+    finding.size->reason =
+      "no variable string or input is stored in the "
+      "buffers";
+  }
+  findings.push_back(std::move(finding));
+}
+
+void layout_detectort::reserve_findings(std::vector<perf_findingt> &findings)
+{
+  // a heap buffer of a maximum's size stored into a string member
+  std::map<member_keyt, candidatet> best;
+  std::map<member_keyt, std::string> sizes;
+  for(const auto &s0 : facts.sites())
+  {
+    if(s0.tag.has_value() || s0.copy || s0.array || s0.resize)
+      continue;
+    std::string size_text;
+    std::optional<mp_integer> request = s0.size;
+    if(request.has_value())
+    {
+      if(*request < perf_layout_reserve_bytes)
+        continue;
+      size_text = with_commas(*request) + " bytes";
+    }
+    else
+    {
+      for(const auto &p : s0.pmax)
+      {
+        if(p.in != "size" || p.source != "configured-max")
+          continue;
+        std::string w;
+        const auto v = default_of(leaf_name(p.via), w);
+        if(v.has_value() && *v >= perf_layout_reserve_bytes)
+        {
+          request = *v;
+          size_text = "the maximum " + leaf_name(p.via) + " (" +
+                      with_commas(*v) + " bytes, " + w + ")";
+          break;
+        }
+      }
+      if(!request.has_value())
+        continue;
+    }
+    for(const auto &store : s0.stores)
+    {
+      if(store.kind != perf_memory_fatet::kindt::STORE)
+        continue;
+      const auto dot = store.key.rfind('.');
+      if(dot == std::string::npos || store.key.rfind("global:", 0) == 0)
+        continue;
+      const auto tag = tags_by_name.find(store.key.substr(0, dot));
+      if(tag == tags_by_name.end())
+        continue;
+      const member_keyt key{tag->second, store.key.substr(dot + 1)};
+      const auto w = writes.find(key);
+      if(
+        w == writes.end() ||
+        (w->second.string_copies == 0 && w->second.formatted == 0))
+      {
+        continue;
+      }
+      ++candidates;
+      candidatet c;
+      c.pattern = "L-cap";
+      c.allocator = as_string(s0.family);
+      c.bytes_before = perf_allocated_bytes(s0.family, *request);
+      c.bytes_after = perf_allocated_bytes(s0.family, 32);
+      c.saving = c.bytes_before - c.bytes_after;
+      c.site = s0.id;
+      c.instances = instances(s0.id, {});
+      c.score = static_cast<double>(c.saving.to_ulong()) * c.instances.count;
+      auto entry = best.find(key);
+      if(entry == best.end() || c.score > entry->second.score)
+      {
+        best[key] = c;
+        sizes[key] = size_text;
+      }
+      break;
+    }
+  }
+  for(const auto &entry : best)
+  {
+    const perf_type_layoutt *layout = facts.layout(entry.first.first);
+    if(layout == nullptr)
+      continue;
+    double factor = 1;
+    std::vector<std::string> notes = type_notes(*layout, factor);
+    notes.push_back(
+      "member " + id2string(entry.first.second) + ": " +
+      writes[entry.first].text());
+    const perf_allocation_sitet &s = site(*entry.second.site);
+    const std::string operation = "reserve to maximum: " + sizes[entry.first] +
+                                  " allocated for the "
+                                  "string member " +
+                                  layout->name + "." +
+                                  id2string(entry.first.second);
+    const std::string fix =
+      "allocate the string to fit (strdup, or grow on demand) instead of "
+      "reserving the maximum; the saving assumes strings of 32 bytes";
+    json_objectt details;
+    details["member"] = json_stringt{entry.first.second};
+    details["reserve"] = json_stringt{sizes[entry.first]};
+    perf_findingt finding;
+    make_finding(
+      *layout,
+      entry.second,
+      &s,
+      operation,
+      fix,
+      notes,
+      factor,
+      std::move(details),
+      finding);
+    findings.push_back(std::move(finding));
+  }
+}
+
+void layout_detectort::pmax_findings(std::vector<perf_findingt> &findings)
+{
+  struct groupt
+  {
+    std::vector<std::size_t> sites;
+    pmax_choicet pmax;
+    mp_integer slot_bytes = 0;
+    bool unknown_bytes = false;
+  };
+  std::map<std::pair<irep_idt, std::string>, groupt> groups;
+  for(const auto &s : facts.sites())
+  {
+    if(s.pmax.empty())
+      continue;
+    const auto c = choose_pmax(s);
+    if(!c.has_value())
+      continue;
+    groupt &g = groups[{s.function, c->leaf}];
+    if(g.sites.empty() || (c->strong && !g.pmax.strong))
+      g.pmax = *c;
+    g.sites.push_back(s.id);
+    if(c->slot_bytes.has_value())
+      g.slot_bytes += *c->slot_bytes;
+    else
+      g.unknown_bytes = true;
+  }
+  for(auto &entry : groups)
+  {
+    groupt &g = entry.second;
+    ++candidates;
+    const perf_allocation_sitet &first = site(g.sites.front());
+    const pmax_choicet &p = g.pmax;
+    candidatet c;
+    c.pattern = "P-max";
+    c.site = first.id;
+    const mp_integer slot = g.slot_bytes > 0 ? g.slot_bytes : mp_integer{8};
+    c.bytes_before = slot;
+    c.bytes_after = 0;
+    c.saving = slot;
+    c.instances.count = p.value;
+    c.instances.grows = p.strong;
+    c.instances.text = "one slot per unit of " + p.text() + " in the " +
+                       p.pmax.in + ": " + p.value_text + ", per " +
+                       (first.scope.empty() ? "process" : first.scope);
+    const double total = static_cast<double>(slot.to_ulong()) * p.value;
+    perf_type_layoutt none;
+    if(first.tag.has_value())
+    {
+      if(const perf_type_layoutt *l = facts.layout(*first.tag))
+        none = *l;
+    }
+    if(none.file.empty())
+    {
+      none.file = id2string(first.at->source_location().get_file());
+      none.line = id2string(first.at->source_location().get_line());
+      none.name = first.tag.has_value()
+                    ? id2string(*first.tag)
+                    : perf_aspace_display_name(first.function);
+      none.abi = perf_abi_statust::SOURCE;
+    }
+    double factor = 1;
+    std::vector<std::string> notes;
+    for(std::size_t i = 1; i < g.sites.size() && i < 8; ++i)
+    {
+      const perf_allocation_sitet &o = site(g.sites[i]);
+      notes.push_back(
+        "also sized by " + p.text() + ": " + o.allocator + " at " + o.location +
+        (o.size_text.empty() ? std::string{} : " (" + o.size_text + ")"));
+    }
+    if(g.sites.size() > 8)
+    {
+      notes.push_back(
+        "and " + std::to_string(g.sites.size() - 8) + " more sites");
+    }
+    if(g.unknown_bytes)
+    {
+      notes.push_back(
+        "the bytes per slot of some sites are not known (8 assumed where "
+        "none is)");
+    }
+    if(first.scope == "thread")
+      notes.push_back("per thread: the memory is multiplied by the threads");
+    notes.push_back(
+      "in a process-per-connection server, per-process memory is per "
+      "connection, so the total grows with the connections times the "
+      "maximum");
+    if(
+      !first.one_off && !first.evidence.empty() &&
+      !first.evidence.front().setup)
+    {
+      notes.push_back(
+        "allocated after start-up as well (" + first.evidence.front().text +
+        ")");
+    }
+    perf_findingt finding;
+    json_objectt details;
+    details["maximum"] = json_stringt{p.leaf};
+    details["source"] = json_stringt{p.pmax.source};
+    details["in"] = json_stringt{p.pmax.in};
+    details["via"] = json_stringt{p.pmax.via};
+    details["scope"] = json_stringt{first.scope};
+    details["slotBytes"] = json_numbert{integer2string(slot)};
+    details["sites"] = json_numbert{std::to_string(g.sites.size())};
+    const std::string operation =
+      std::to_string(g.sites.size()) + " allocation" +
+      (g.sites.size() == 1 ? "" : "s") + " in " +
+      perf_aspace_display_name(first.function) + " sized by " + p.text() +
+      ": " + with_commas(slot) + " bytes per slot, " + with_commas(total) +
+      " bytes at " + with_commas(p.value) + " slots";
+    const std::string fix =
+      "allocate the per-slot state when a slot is used (on accept or "
+      "connect), or grow the table on demand, instead of preallocating it "
+      "for the maximum";
+    make_finding(
+      none,
+      c,
+      &first,
+      operation,
+      fix,
+      notes,
+      factor,
+      std::move(details),
+      finding);
+    // the size category of a preallocation: a maximum whose value is
+    // known (a default in the model) by the total at that value; a
+    // descriptor limit or a maximum of unknown value by the bytes per slot
+    perf_size_gatet &size = *finding.size;
+    if(p.strong && p.known)
+    {
+      size.category = total >= 1048576 ? perf_size_categoryt::LARGE
+                      : slot >= 64 || total >= 65536
+                        ? perf_size_categoryt::UNKNOWN
+                        : perf_size_categoryt::SMALL;
+      size.reason = size.category == perf_size_categoryt::LARGE
+                      ? ""
+                      : "under 1 MiB at the default " + with_commas(p.value) +
+                          " (larger where it is configured higher)";
+    }
+    else if(p.strong)
+    {
+      size.category =
+        slot >= 64 ? perf_size_categoryt::LARGE : perf_size_categoryt::UNKNOWN;
+      size.reason = size.category == perf_size_categoryt::LARGE
+                      ? ""
+                      : "under 64 bytes per slot: the total depends on the "
+                        "configured limit";
+    }
+    else
+    {
+      size.category = total >= 65536 ? perf_size_categoryt::UNKNOWN
+                                     : perf_size_categoryt::SMALL;
+      size.reason =
+        "a configured value, not a descriptor limit or a "
+        "variable named for a maximum";
+    }
+    finding.size_expression =
+      with_commas(slot) + " bytes per slot x " + with_commas(p.value) +
+      " slots (nominal) = " + with_commas(total) + " bytes per " +
+      (first.scope.empty() ? "process" : first.scope);
+    size.saving = "up to " + with_commas(slot) + " bytes per unused slot";
+    size.work = with_commas(slot) + " bytes per slot";
+    findings.push_back(std::move(finding));
+  }
+}
+
+void layout_detectort::operator()(
+  std::vector<perf_findingt> &findings,
+  std::vector<perf_findingt> &dropped)
+{
+  scan();
+  for(const auto &entry : facts.layouts())
+    layout_findings(entry.second, findings, dropped);
+  reserve_findings(findings);
+  pmax_findings(findings);
+}
+} // namespace
+
+void perf_layout_findings(
+  const goto_modelt &goto_model,
+  const namespacet &ns,
+  const perf_function_pointerst &function_pointers,
+  const perf_summary_databaset &database,
+  const std::optional<std::set<irep_idt>> &exported,
+  const perf_layout_optionst &options,
+  std::vector<perf_findingt> &findings,
+  std::vector<perf_findingt> &dropped,
+  messaget &log)
+{
+  perf_memory_facts_optionst memory_options;
+  memory_options.loop_bounds = false;
+  memory_options.trip_count_seconds = options.trip_count_seconds;
+  memory_options.client_loops_file = options.client_loops_file;
+  memory_options.installed_headers = options.installed_headers;
+  perf_memory_factst facts{
+    goto_model, ns, function_pointers, database, exported, memory_options, log};
+  layout_detectort detector{
+    goto_model,
+    ns,
+    facts,
+    perf_memory_string_representations(
+      goto_model, ns, function_pointers, exported)};
+  const std::size_t before = findings.size();
+  const std::size_t dropped_before = dropped.size();
+  detector(findings, dropped);
+  log.status() << "perf-findings: layout: " << facts.layouts().size()
+               << " struct types, " << facts.sites().size()
+               << " allocation sites, " << detector.candidates
+               << " candidates, " << detector.trip_counts << " trip counts, "
+               << findings.size() - before << " L findings, "
+               << dropped.size() - dropped_before << " dropped"
+               << messaget::eom;
+}
+
+void perf_layout_rank(std::vector<perf_findingt> &findings)
+{
+  std::stable_partition(
+    findings.begin(),
+    findings.end(),
+    [](const perf_findingt &f) { return f.finding_class != "L"; });
+  const auto first = std::find_if(
+    findings.begin(),
+    findings.end(),
+    [](const perf_findingt &f) { return f.finding_class == "L"; });
+  std::stable_sort(
+    first,
+    findings.end(),
+    [](const perf_findingt &a, const perf_findingt &b)
+    { return a.score > b.score; });
+}

@@ -53,6 +53,7 @@ Author: Michael Tautschnig
 #include "perf_detector.h"
 #include "perf_gating.h"
 #include "perf_jvm.h"
+#include "perf_layout.h"
 #include "perf_library.h"
 #include "perf_library_ops.h"
 #include "perf_memory_facts.h"
@@ -457,6 +458,8 @@ void perf_findings_options(const cmdlinet &cmdline, optionst &options)
     options.set_option("perf-s1-only", cmdline.isset("perf-s1-only"));
     options.set_option("perf-f9c-only", cmdline.isset("perf-f9c-only"));
     options.set_option("perf-j1-only", cmdline.isset("perf-j1-only"));
+    options.set_option("perf-l", cmdline.isset("perf-l"));
+    options.set_option("perf-l-only", cmdline.isset("perf-l-only"));
     if(cmdline.isset("perf-threaded-clients"))
     {
       options.set_option(
@@ -556,7 +559,12 @@ void perf_findings_options(const cmdlinet &cmdline, optionst &options)
   else
   {
     for(const char *option :
-        {"perf-x1-only", "perf-s1-only", "perf-f9c-only", "perf-j1-only"})
+        {"perf-x1-only",
+         "perf-s1-only",
+         "perf-f9c-only",
+         "perf-j1-only",
+         "perf-l",
+         "perf-l-only"})
     {
       if(cmdline.isset(option))
       {
@@ -609,8 +617,8 @@ int perf_findings(
     options.get_bool_option("perf-critical-sections");
   // The detector-only options select their classes; several select the
   // findings of each, together with the classes that --perf-address-space,
-  // --perf-critical-sections, --perf-x1 and --perf-s1 add. Without one, the
-  // loop detectors run (and J1).
+  // --perf-critical-sections, --perf-x1, --perf-s1 and --perf-l add.
+  // Without one, the loop detectors run (and J1).
   const bool address_space_only =
     options.get_bool_option("perf-address-space-only");
   const bool critical_sections_only =
@@ -619,12 +627,15 @@ int perf_findings(
   const bool s1_only = options.get_bool_option("perf-s1-only");
   const bool f9c_only = options.get_bool_option("perf-f9c-only");
   const bool j1_only = options.get_bool_option("perf-j1-only");
+  const bool l_only = options.get_bool_option("perf-l-only");
   const bool loop_detectors = !address_space_only && !critical_sections_only &&
-                              !x1_only && !s1_only && !f9c_only && !j1_only;
+                              !x1_only && !s1_only && !f9c_only && !j1_only &&
+                              !l_only;
   const bool address_space =
     address_space_only || options.get_bool_option("perf-address-space");
   const bool x1 = x1_only || options.get_bool_option("perf-x1");
   const bool s1 = s1_only || options.get_bool_option("perf-s1");
+  const bool layout = l_only || options.get_bool_option("perf-l");
   if(critical_sections)
   {
     perf_critical_section_optionst census_options;
@@ -636,7 +647,7 @@ int perf_findings(
       goto_model, census_options, message_handler, findings);
     if(
       critical_sections_only && !address_space && !x1 && !s1 && !f9c_only &&
-      !j1_only)
+      !j1_only && !layout)
     {
       const auto end = std::chrono::steady_clock::now();
       statistics.seconds = std::chrono::duration<double>(end - start).count();
@@ -953,7 +964,7 @@ int perf_findings(
   // other classes' findings need)
   std::unique_ptr<perf_gatingt> s1_gating;
   std::optional<std::set<irep_idt>> exported;
-  if(address_space || x1)
+  if(address_space || x1 || layout)
   {
     const auto files = options.get_list_option("perf-input-files");
     if(files.size() == 1 && !options.get_bool_option("perf-no-visibility"))
@@ -975,6 +986,23 @@ int perf_findings(
       dropped,
       log);
   }
+  if(layout)
+  {
+    perf_layout_optionst layout_options;
+    layout_options.installed_headers =
+      options.get_option("perf-installed-headers");
+    layout_options.client_loops_file = options.get_option("perf-client-loops");
+    perf_layout_findings(
+      goto_model,
+      ns,
+      function_pointers,
+      database,
+      exported,
+      layout_options,
+      findings,
+      dropped,
+      log);
+  }
   if(address_space)
   {
     perf_address_space_findings(
@@ -990,6 +1018,8 @@ int perf_findings(
   }
   if(!loop_detectors && !s1 && !f9c_only && !j1_only)
   {
+    if(layout)
+      perf_layout_rank(findings);
     const auto end = std::chrono::steady_clock::now();
     statistics.detectors_seconds =
       std::chrono::duration<double>(end - detectors_start).count();
@@ -1211,6 +1241,8 @@ int perf_findings(
     }
   }
 
+  if(layout)
+    perf_layout_rank(findings);
   if(small_io)
   {
     perf_small_io_rank(findings);

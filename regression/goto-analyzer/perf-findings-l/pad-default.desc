@@ -1,0 +1,18 @@
+CORE
+pad.c
+--perf-findings --perf-l-only
+^EXIT=0$
+^SIGNAL=0$
+^pad.c:122: L \[proven\] in read_records: struct record: 56 -> 40 bytes
+^pad.c:142: L \[proven\] in read_records: struct public_record: 56 -> 40 bytes
+^  note: ABI status unknown: no list of installed headers was given \(--perf-installed-headers\); if public.h is installed, the fix needs an ABI change$
+--
+^pad.c:\d+: .*struct (scratch|settings|bound|span|counter)
+^small findings
+^  note: public ABI
+^warning
+--
+Without --perf-show-small and --perf-show-dropped, the findings with few
+instances and the dropped candidates are not listed; without a list of
+installed headers, the ABI status of a header's struct is unknown (a note,
+no rank change).

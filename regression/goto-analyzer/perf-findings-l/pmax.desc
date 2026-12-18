@@ -1,0 +1,32 @@
+CORE
+pmax.c
+--perf-findings --perf-l-only --perf-show-small --perf-show-dropped
+^EXIT=0$
+^SIGNAL=0$
+^perf-findings: 5 findings, 0 dropped candidates
+^large-saving candidates:$
+^pmax.c:63: L \[proven\] in init: 2 allocations in init sized by the maximum max_clients \(configured-max\): 48 bytes per slot, 1,572,864 bytes at 32,768 slots$
+^  cost: 48 bytes per slot x 32,768 slots \(nominal\) = 1,572,864 bytes per process$
+^  pattern: P-max$
+^  note: also sized by the maximum max_clients \(configured-max\): calloc at pmax.c:64
+^  trip count \(n\): one slot per unit of the maximum max_clients \(configured-max\) in the count: 32,768 \(the initial value of max_clients\), per process$
+^pmax.c:59: L \[proven\] in init: 2 allocations in init sized by the descriptor limit \(getrlimit\(RLIMIT_NOFILE\).rlim_cur\): 152 bytes per slot, 155,648 bytes at 1,024 slots$
+^  note: also sized by the descriptor limit \(getrlimit\(RLIMIT_NOFILE\).rlim_cur\): malloc at pmax.c:61 \(\(size_t\)128\)$
+^findings of unknown size:$
+^pmax.c:52: L \[proven\] in init: 1 allocation in init sized by the descriptor limit \(getdtablesize\(\)\): 40 bytes per slot
+^  size reason: under 64 bytes per slot: the total depends on the configured limit$
+^pmax.c:55: L \[proven\] in init: 1 allocation in init sized by the descriptor limit \(sysconf\(_SC_OPEN_MAX\)\): 16 bytes per slot
+^small findings \(not reported by default\):$
+^pmax.c:65: L \[proven\] in init: 1 allocation in init sized by the maximum max_workers \(configured-max\): 24 bytes per slot, 384 bytes at 16 slots$
+^  size reason: under 1 MiB at the default 16
+--
+^pmax.c:7\d: L
+^pmax.c:\d+: L .*(scratch|schemes|argv)
+^warning
+--
+P-max: arrays sized by getdtablesize() and sysconf(_SC_OPEN_MAX), a loop
+that allocates a block per descriptor up to RLIMIT_NOFILE (with the array
+of pointers, one finding), two arrays of the same function sized by a
+configured maximum (one finding, the default from the initial value) and a
+small maximum (small). Negatives: a size from the command line and a loop
+over a list are not maxima.

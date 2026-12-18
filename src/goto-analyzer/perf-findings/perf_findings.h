@@ -37,6 +37,12 @@ Author: Michael Tautschnig
 /// - S1 small input/output system calls per element (with --perf-s1): a
 ///   system call that moves a few bytes, syncs or flushes once per
 ///   iteration of a loop over data (perf_small_io.h).
+/// - L layout with instance counts (with --perf-l): padding that a reorder
+///   removes (L-pad), allocator size classes that a reorder or narrowing
+///   avoids (L-chunk), worst-case inline buffers and buffers reserved to a
+///   maximum (L-cap), and preallocation for every possible descriptor or
+///   connection (P-max), ranked by the bytes saved per instance times the
+///   instance evidence (perf_layout.h).
 ///
 /// Each finding records the side conditions that make it valid and how they
 /// were established: by a sound static footprint analysis (`proven`), by a
@@ -79,6 +85,7 @@ class optionst;
   "(perf-x1)(perf-x1-only)" \
   "(perf-s1)(perf-s1-only)" \
   "(perf-f9c-only)(perf-j1-only)" \
+  "(perf-l)(perf-l-only)" \
   "(perf-threaded-clients):" \
   "(perf-summaries-meta):(perf-interface-out):(perf-callee-report):" \
   "(perf-critical-sections)(perf-critical-sections-only)" \
@@ -145,6 +152,15 @@ class optionst;
   " (fsync, fdatasync), a flush (fflush), or a byte of output to a stream" \
   " without a buffer, once per iteration of a loop over data\n" \
   " {y--perf-s1-only} \t report only the S1 findings\n" \
+  " {y--perf-l} \t also report L findings: struct padding that sorting" \
+  " the members by alignment removes (L-pad), allocator size classes that" \
+  " a reorder or a narrowing avoids (L-chunk), inline character buffers" \
+  " of at least 256 bytes and heap buffers reserved to a maximum for" \
+  " strings (L-cap), and allocations sized by the descriptor limit or a" \
+  " configured maximum (P-max), ranked by the bytes saved per instance" \
+  " times the instance evidence; with {y--perf-installed-headers}, structs" \
+  " of installed headers are ranked down (an ABI change)\n" \
+  " {y--perf-l-only} \t report only the L findings\n" \
   " {y--perf-f9c-only} \t report only the F9 findings of pattern F9c" \
   " (removals and insertions through callees, in GLib's collections, and" \
   " front consumption of a buffer by memmove), the same ones as without" \
@@ -153,10 +169,11 @@ class optionst;
   " bulk operations that search a list once per item); the detector-only" \
   " options {y--perf-address-space-only}," \
   " {y--perf-critical-sections-only}, {y--perf-x1-only}, {y--perf-s1-only}," \
-  " {y--perf-f9c-only} and {y--perf-j1-only} can be combined: the findings" \
-  " of each selected class are reported, and with one of them" \
-  " {y--perf-address-space}, {y--perf-critical-sections}, {y--perf-x1} and" \
-  " {y--perf-s1} select their classes as well\n" \
+  " {y--perf-f9c-only}, {y--perf-j1-only} and {y--perf-l-only} can be" \
+  " combined: the findings of each selected class are reported, and with" \
+  " one of them {y--perf-address-space}, {y--perf-critical-sections}," \
+  " {y--perf-x1}, {y--perf-s1} and {y--perf-l} select their classes as" \
+  " well\n" \
   " {y--perf-threaded-clients} {ufile} \t read, per function, the client" \
   " packages that start threads and call it (lines: function, count," \
   " packages separated by commas); a library's P1 finding needs that the" \
@@ -205,7 +222,7 @@ class optionst;
   " library functions come from their summaries\n" \
   " {y--perf-installed-headers} {ufile} \t the headers that the package" \
   " installs, for the ABI status of struct types in" \
-  " {y--perf-memory-facts}: a directory (such as a tree's" \
+  " {y--perf-memory-facts} and {y--perf-l}: a directory (such as a tree's" \
   " {yusr/include}) or a file with one header path or name per line\n" \
   " {y--perf-memory-facts-no-bounds} \t do not compute the trip counts of" \
   " the loops of the instance evidence in {y--perf-memory-facts}\n"
