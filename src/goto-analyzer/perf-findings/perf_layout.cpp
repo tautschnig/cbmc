@@ -866,9 +866,10 @@ private:
   /// the trip counts computed, by site
   std::set<std::size_t> computed;
   /// functions that call pthread_getspecific, and the direct callers
-  /// Functions of vendored code or of headers under /usr/include that the
-  /// model's own code does not reach (F-UNREACHED): their allocation sites
-  /// are not counted.
+  /// Functions of a vendored library renamed for its host package, and in
+  /// programs functions of headers under /usr/include, that the model's
+  /// own code does not reach (F-UNREACHED): their allocation sites are not
+  /// counted.
   std::set<irep_idt> unreached;
   void compute_unreached();
   std::set<irep_idt> per_thread;
@@ -1513,12 +1514,32 @@ void layout_detectort::compute_unreached()
     const symbolt *s = goto_model.symbol_table.lookup(f);
     return s == nullptr ? std::string{} : id2string(s->location.get_file());
   };
-  // only if some allocation site is in such code
+  // only if some allocation site is in such code: functions of a vendored
+  // library renamed for its host package (a prefix of the function's name
+  // is a directory of its path: vtkcgns_ in ThirdParty/cgns/vtkcgns/src),
+  // and, in programs, functions of headers under /usr/include; other
+  // vendored code may be called from code that the model lacks (C++
+  // sources that goto-cc did not build), so it is counted
   std::set<irep_idt> foreign;
   for(const auto &site : facts.sites())
   {
-    if(foreign_file(file_of(site.function)))
+    const std::string file = file_of(site.function);
+    if(!foreign_file(file))
+      continue;
+    if(file.rfind("/usr/include/", 0) == 0)
+    {
+      if(facts.program())
+        foreign.insert(site.function);
+      continue;
+    }
+    const std::string name = perf_aspace_display_name(site.function);
+    const auto underscore = name.find('_');
+    if(
+      underscore != std::string::npos && underscore != 0 &&
+      file.find("/" + name.substr(0, underscore) + "/") != std::string::npos)
+    {
       foreign.insert(site.function);
+    }
   }
   if(foreign.empty())
     return;

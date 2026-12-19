@@ -1,7 +1,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-#include "ThirdParty/cgns/cgns_internals.c"
+#include "3rdparty/libcam/audio_fx.c"
+#include "ThirdParty/cgns/vtkcgns/src/cgns_internals.c"
 
 struct cgns_link *links;
 
