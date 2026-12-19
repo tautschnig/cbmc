@@ -1,0 +1,22 @@
+CORE
+lazy.c
+--perf-findings --perf-l-only --perf-show-small --perf-show-dropped
+^EXIT=0$
+^SIGNAL=0$
+^perf-findings: 2 findings, 0 dropped candidates
+^lazy.c:52: L \[proven\] in on_request: struct parser: 40 -> 24 bytes
+^  size: large, saving 16 bytes per instance$
+^  trip count \(n\): .*; allocated only while connection.parser is null: one per instance of struct connection \(per request or connection
+^small findings \(not reported by default\):$
+^lazy.c:45: L \[proven\] in apply_echo: struct echo: 48 -> 40 bytes
+^  cost: 16 bytes per instance \(64 -> 48 with glibc\) x 1 instances \(nominal\)$
+^  size reason: few instances: .*; allocated only while audio_fx.ECHO is null: one per instance of struct audio_fx \(one-off
+--
+^warning
+--
+Singletons behind null checks (the L triage of the Debian broad run,
+guvcview's echo state, audio_fx.c:752-753): an allocation stored into a
+member or global that a test before it finds null is one per owner, not
+one per pass of the loop that reaches it. The echo state of an effects
+context allocated once is small; a parser state allocated on the first
+request of each connection stays one per connection.

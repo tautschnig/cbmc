@@ -949,6 +949,14 @@ private:
   full_use(const perf_type_layoutt &layout, const perf_inline_buffert &buffer);
   const perf_allocation_sitet &site(std::size_t id);
   instancest instances(std::size_t id, const std::optional<pmax_choicet> &pmax);
+  /// Sites whose owner instances are being computed (owner_instances).
+  std::set<std::size_t> owner_stack;
+  /// Set \p r to the instances of the owner of the lazily initialised
+  /// object of site \p s (perf_allocation_sitet::lazy): one in all for a
+  /// global, one per instance of the struct whose member it is stored
+  /// into (the most of that struct's allocation sites, else of its static
+  /// instances, else one).
+  void owner_instances(const perf_allocation_sitet &s, instancest &r);
   std::optional<pmax_choicet> choose_pmax(const perf_allocation_sitet &site);
   /// \return true if the object of \p site outlives the iteration of a loop
   ///   around its allocation: it is an element of an array or container,
@@ -2205,6 +2213,12 @@ instancest layout_detectort::instances(
     r.few = true;
     r.text += "; freed in the allocating function (few live at once)";
   }
+  else if(s.lazy && !s.per_element && !s.array)
+  {
+    // allocated only while the member or global it is stored into is null:
+    // one per owner, not one per pass (guvcview's echo state)
+    owner_instances(s, r);
+  }
   if(s.array)
   {
     if(pmax.has_value() && pmax->pmax.in == "count")
@@ -2355,6 +2369,73 @@ layout_detectort::narrowed(const perf_type_layoutt &layout)
   if(order.has_value() && order->size < result.first)
     result.first = order->size;
   return result;
+}
+
+void layout_detectort::owner_instances(
+  const perf_allocation_sitet &s,
+  instancest &r)
+{
+  std::string key;
+  for(const auto &store : s.stores)
+  {
+    if(store.kind == perf_memory_fatet::kindt::STORE && !store.key.empty())
+    {
+      key = store.key;
+      break;
+    }
+  }
+  if(key.empty())
+    return;
+  instancest owner;
+  owner.few = true;
+  std::string owner_name;
+  if(key.rfind("global:", 0) == 0)
+  {
+    owner_name = "the global " + key.substr(7);
+    owner.text = "one in all";
+  }
+  else
+  {
+    const auto dot = key.rfind('.');
+    const auto tag = dot == std::string::npos
+                       ? tags_by_name.end()
+                       : tags_by_name.find(key.substr(0, dot));
+    if(tag == tags_by_name.end())
+      return;
+    owner_name = "struct " + key.substr(0, dot);
+    owner.text = "no instance of the owner found";
+    if(owner_stack.insert(s.id).second)
+    {
+      for(const auto *o : facts.sites_of(tag->second))
+      {
+        if(o->id == s.id || owner_stack.count(o->id) != 0)
+          continue;
+        const instancest i = instances(o->id, choose_pmax(*o));
+        if(
+          owner.text == "no instance of the owner found" ||
+          i.count > owner.count)
+          owner = i;
+      }
+      owner_stack.erase(s.id);
+    }
+    if(
+      owner.text == "no instance of the owner found" &&
+      facts.layout(tag->second) != nullptr &&
+      facts.layout(tag->second)->static_instances > 0)
+    {
+      owner.count = static_cast<double>(
+        facts.layout(tag->second)->static_instances.to_ulong());
+      owner.text = "static instances";
+      owner.few = owner.count < 100;
+      owner.grows = owner.count >= 1000;
+    }
+  }
+  r.count = owner.count;
+  r.grows = owner.grows;
+  r.few = owner.few;
+  r.text += "; allocated only while " + key.substr(key.rfind(':') + 1) +
+            " is null: one per instance of " + owner_name + " (" + owner.text +
+            ")";
 }
 
 std::string layout_detectort::member_order(
