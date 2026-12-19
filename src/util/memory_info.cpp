@@ -31,6 +31,9 @@ Author: Daniel Kroening, kroening@kroening.com
 #else
 #  include <sys/resource.h>
 
+// Only this branch uses CHECK_RETURN. Keep the include inside it, as
+// include-what-you-use, which runs with glibc, asks to remove it when it is
+// outside the #else.
 #  include "invariant.h"
 #endif
 
