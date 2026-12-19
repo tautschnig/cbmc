@@ -198,7 +198,11 @@ bvt boolbvt::convert_overflow_result(const overflow_result_exprt &expr)
   {
     const bvt op_bv = convert_bv(expr.op0());
     bvt bv = bv_utils.negate(op_bv);
-    bv.push_back(bv_utils.overflow_negate(op_bv));
+    // the negation of any non-zero unsigned value is negative
+    if(can_cast_type<unsignedbv_typet>(expr.op0().type()))
+      bv.push_back(prop.lor(op_bv));
+    else
+      bv.push_back(bv_utils.overflow_negate(op_bv));
     CHECK_RETURN(bv.size() == width);
     return bv;
   }

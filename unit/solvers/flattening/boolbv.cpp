@@ -10,6 +10,7 @@ Author: Daniel Kroening
 /// Unit tests for boolbvt
 
 #include <util/arith_tools.h>
+#include <util/bitvector_expr.h>
 #include <util/bitvector_types.h>
 #include <util/byte_operators.h>
 #include <util/c_types.h>
@@ -108,6 +109,50 @@ SCENARIO("boolbvt floor_mod", "[core][solvers][flattening][boolbvt]")
       REQUIRE(holds(c(7), c(3), c(1)));
       REQUIRE(holds(c(250), c(7), c(5)));
       REQUIRE_FALSE(holds(c(7), c(3), c(2)));
+    }
+  }
+}
+
+SCENARIO(
+  "boolbvt overflow_result unary minus",
+  "[core][solvers][flattening][boolbvt]")
+{
+  console_message_handlert message_handler;
+  message_handler.set_verbosity(0);
+
+  // the overflow member of overflow_result_exprt{x, ID_unary_minus} equals
+  // expected_overflow for every value of x
+  auto overflow_is = [&](const symbol_exprt &x, const exprt &expected_overflow)
+  {
+    const overflow_result_exprt result{x, ID_unary_minus};
+    const auto &components = to_struct_type(result.type()).components();
+    REQUIRE(components.size() == 2);
+    const member_exprt overflow{result, components[1]};
+
+    satcheckt satcheck(message_handler);
+    boolbvt boolbv(empty_namespace, satcheck, message_handler);
+    boolbv << notequal_exprt{overflow, expected_overflow};
+    return boolbv() == decision_proceduret::resultt::D_UNSATISFIABLE;
+  };
+
+  GIVEN("an unsigned operand")
+  {
+    const symbol_exprt x{"x", unsignedbv_typet{8}};
+
+    THEN("negation overflows for every non-zero operand")
+    {
+      REQUIRE(overflow_is(x, notequal_exprt{x, from_integer(0, x.type())}));
+    }
+  }
+
+  GIVEN("a signed operand")
+  {
+    const signedbv_typet s8{8};
+    const symbol_exprt x{"x", s8};
+
+    THEN("negation overflows only for the smallest value")
+    {
+      REQUIRE(overflow_is(x, equal_exprt{x, s8.smallest_expr()}));
     }
   }
 }
