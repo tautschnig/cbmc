@@ -1,0 +1,24 @@
+CORE
+full.c
+--perf-findings --perf-l-only --perf-show-small --perf-show-dropped
+^EXIT=0$
+^SIGNAL=0$
+^perf-findings: 4 findings, 0 dropped candidates
+^full.c:\d+: L \[proven\] in init_col_pool: 1 allocation in init_col_pool sized by the maximum MaxFragSize \(configured-max\): 64 bytes per slot, 8,388,608 bytes at 131,072 slots$
+^full.c:\d+: L \[proven\] in proc_setup: 1 allocation in proc_setup sized by the descriptor limit
+^full.c:\d+: L \[proven\] in topen: 1 allocation in topen sized by the maximum mtbl_maxcol \(configured-max\): 64 bytes per slot, 262,144 bytes at 4,096 slots$
+--
+^full.c:\d+: L .* in (grow_abbrevs|kmp_free|get_new_cell|proc_watch|init_el_pool):
+^full.c:\d+: L .* in mem: 1 allocation
+^warning
+--
+P-max does not count sites that allocate when the slots are full: a table
+grown by a step (mairix's grow_abbrevs), a free list doubled when full
+(minimap2's kmp_free_rmq), a bank of cells or a memory block allocated when
+the current one is full (ncbi-tools6's s_CompressedListGetNewCell, f2c's
+mem; in loops bounded by a maximum), a realloc by 20 slots when no slot is
+free (inn's PROCwatch), the first block of a pool that its get function
+extends with a size from the pool (sprai's init_ElPool). Reported: the
+preallocations (sprai's init_colPool, whose pool is never extended; inn's
+PROCsetup; Montage's topen, whose realloc growth past the 4,096 columns is
+no longer added to the bytes per slot).

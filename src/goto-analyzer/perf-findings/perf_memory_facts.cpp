@@ -2140,6 +2140,16 @@ private:
   /// \return the start that the body of \p loop of \p function makes
   ///   (directly or in a function that it calls); empty if none
   std::string loop_start(const irep_idt &function, const range_loopt &loop);
+  /// \return why \p site allocates when slots are full rather than for a
+  ///   maximum, or empty: its capacity is grown from itself before it in
+  ///   the function (`n *= 2`, `n += 20`; anywhere in the function for a
+  ///   realloc); it runs under a condition whose
+  ///   compared variable the guarded block assigns (`if(used == CELLS) {
+  ///   ...; used = 0; }`, a new chunk when the current one is full); or it
+  ///   is the first block of a pool that a caller extends with a size taken
+  ///   from the pool's own struct (sprai's `init_ElPool(pool->ext,
+  ///   pool->size * 1.4)` in getEl)
+  std::string pmax_growth(const perf_allocation_sitet &site);
   /// The starts (perf_memory_analysist::starts) that each function makes
   /// itself.
   std::map<irep_idt, std::string> direct_starts;
@@ -7080,12 +7090,176 @@ std::vector<perf_pmaxt> perf_memory_analysist::provenance(
   return result;
 }
 
+/// Collect the variables, members and dereferences that \p expr reads.
+static void read_atoms(const exprt &expr, std::vector<exprt> &atoms)
+{
+  const exprt &e = skip_typecast(expr);
+  if(e.id() == ID_symbol || e.id() == ID_member || e.id() == ID_dereference)
+  {
+    atoms.push_back(e);
+    return;
+  }
+  for(const auto &op : e.operands())
+    read_atoms(op, atoms);
+}
+
+std::string perf_memory_analysist::pmax_growth(const perf_allocation_sitet &s)
+{
+  const goto_functiont *body = body_of(s.function);
+  if(body == nullptr)
+    return {};
+  const auto &instructions = body->body.instructions;
+  const exprt &counted = s.count_expr.has_value() ? *s.count_expr : s.size_expr;
+  if(counted.is_nil())
+    return {};
+  const auto same = [this](const exprt &a, const exprt &b)
+  {
+    const exprt &x = skip_typecast(a);
+    const exprt &y = skip_typecast(b);
+    const std::string k = variable_key(x);
+    if(!k.empty())
+      return k == variable_key(y);
+    return x == y;
+  };
+  std::vector<exprt> counted_atoms;
+  read_atoms(counted, counted_atoms);
+  const unsigned here = s.at->location_number;
+  // a capacity grown from itself before the site, or anywhere in the
+  // function for a realloc (inn's `RENEW(PROCtable, PROCESS, PROCtablesize
+  // + 20); ...; PROCtablesize += 20;`)
+  for(const auto &t : instructions)
+  {
+    if(t.location_number >= here && !s.resize)
+      break;
+    if(!t.is_assign())
+      continue;
+    const exprt &rhs = skip_typecast(t.assign_rhs());
+    if(rhs.id() == ID_symbol || rhs.id() == ID_member || rhs.is_constant())
+      continue;
+    for(const auto &a : counted_atoms)
+    {
+      if(!same(t.assign_lhs(), a))
+        continue;
+      std::vector<exprt> read;
+      read_atoms(rhs, read);
+      for(const auto &r : read)
+      {
+        if(same(r, a))
+        {
+          return "the capacity " + text(s.function, a) + " is grown at " +
+                 perf_aspace_location_text(t.source_location());
+        }
+      }
+    }
+  }
+  // the condition of the block: the nearest conditional jump before the
+  // site that jumps past it, unless it is the exit of a loop around it
+  std::size_t n = 0;
+  for(auto g = s.at; g != instructions.begin() && n < 64; ++n)
+  {
+    --g;
+    if(!g->is_goto() || g->condition().is_true() || g->targets.empty())
+      continue;
+    const unsigned target = g->get_target()->location_number;
+    if(target <= here)
+      continue;
+    bool exit = false;
+    for(const auto &loop : loops(s.function))
+    {
+      exit |= loop.contains(g) && !loop.contains(g->get_target());
+    }
+    if(exit)
+      break;
+    // the compared variables (not tests against zero or null)
+    std::vector<exprt> compared;
+    g->condition().visit_pre(
+      [&compared](const exprt &e)
+      {
+        if(
+          (e.id() != ID_equal && e.id() != ID_lt && e.id() != ID_le &&
+           e.id() != ID_gt && e.id() != ID_ge) ||
+          e.operands().size() != 2)
+        {
+          return;
+        }
+        const exprt &a = skip_typecast(e.operands()[0]);
+        const exprt &b = skip_typecast(e.operands()[1]);
+        if(
+          (a.is_constant() && (a.is_zero() || b.is_constant())) ||
+          (b.is_constant() && b.is_zero()))
+        {
+          return;
+        }
+        read_atoms(a, compared);
+        read_atoms(b, compared);
+      });
+    for(auto t = std::next(g);
+        t != instructions.end() && t->location_number < target;
+        ++t)
+    {
+      if(!t->is_assign())
+        continue;
+      for(const auto &c : compared)
+      {
+        if(same(t->assign_lhs(), c))
+        {
+          return "it runs when " + text(s.function, g->condition()) +
+                 " (not), which the block changes at " +
+                 perf_aspace_location_text(t->source_location());
+        }
+      }
+    }
+    break;
+  }
+  // the first block of a pool that a caller extends by its own size
+  std::set<std::string> holders;
+  for(const auto &store : s.stores)
+  {
+    if(store.kind == perf_memory_fatet::kindt::STORE && !store.key.empty())
+      holders.insert(store.key.substr(0, store.key.find('.')));
+  }
+  const auto c = callers.find(s.function);
+  if(holders.empty() || c == callers.end())
+    return {};
+  for(const auto &a : counted_atoms)
+  {
+    if(a.id() != ID_symbol)
+      continue;
+    const auto k =
+      parameter_index(s.function, to_symbol_expr(a).get_identifier());
+    if(!k.has_value())
+      continue;
+    for(const auto &site : c->second)
+    {
+      if(*k >= site.call->call_arguments().size())
+        continue;
+      std::vector<exprt> read;
+      read_atoms(site.call->call_arguments()[*k], read);
+      for(const auto &r : read)
+      {
+        const std::string key = variable_key(r);
+        if(holders.count(key.substr(0, key.find('.'))) != 0 && key != "")
+        {
+          return "the pool is extended by " +
+                 perf_aspace_display_name(site.caller) + " with " +
+                 text(site.caller, site.call->call_arguments()[*k]);
+        }
+      }
+    }
+  }
+  return {};
+}
+
 void perf_memory_analysist::compute_pmax(
   perf_allocation_sitet &site,
   const exprt &size,
   const std::optional<exprt> &count,
   const std::vector<evidence_entryt> &entries)
 {
+  // a site that allocates when the slots are full (a grown capacity, a new
+  // chunk, a pool's extension) is not sized for a maximum
+  if(!pmax_growth(site).empty())
+    return;
   std::set<std::pair<std::string, std::string>> seen;
   const auto add = [&](std::vector<perf_pmaxt> list, const std::string &in)
   {
