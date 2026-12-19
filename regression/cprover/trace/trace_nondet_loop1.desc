@@ -1,0 +1,16 @@
+CORE
+trace_nondet_loop1.c
+--no-safety --unwind 2 --trace
+^EXIT=10$
+^SIGNAL=0$
+^Trace for main\.assertion\.1:$
+^   8 main::1::a\[0\] := 1$
+^   8 main::1::a\[1\] := 2$
+--
+nondet::
+--
+The nondeterministic assignment is executed twice on the path to the
+violation, so the trace needs two different renamings of the one constraint
+that encodes it.  counterexample() must use the same renaming as propagate()
+did for each of the two steps; if it does not, the values are not resolved
+and the trace shows the name of a nondeterminism symbol instead.
