@@ -492,8 +492,13 @@ private:
   ///   a byte or a boolean, or bounded above (cached_bound) on every path to
   ///   the call in \p f
   bool cached(const functiont &f, const origint &o) const;
-  /// \return true if \p condition implies that \p value is at most a
-  ///   constant below 128 or the Java release of the runtime
+  /// \return \p expr with typecasts stripped, as a key for comparisons:
+  ///   a field of an object (`(*p).version`) and the result of a call of a
+  ///   getter of the model that returns that field (`p.version()`, a
+  ///   record's accessor) give the same key
+  exprt value_key(const functiont &f, const exprt &expr) const;
+  /// \return true if \p condition implies that \p value (a value_key) is
+  ///   at most a constant below 128 or the Java release of the runtime
   ///   (`Runtime.version().feature()`, `major()`, or a method named
   ///   `...RuntimeMajorVersion`, as Tomcat's JreCompat has)
   bool cached_bound(
@@ -1678,6 +1683,68 @@ bool jm_analysist::constant_item(
   return !all.empty();
 }
 
+exprt jm_analysist::value_key(const functiont &f, const exprt &expr) const
+{
+  const exprt &e = strip(expr);
+  // the key of a field of an object: the object and the field's name
+  auto field_key = [](const exprt &object, const irep_idt &member)
+  {
+    exprt key{"perf_jvm_memory_field"};
+    key.add_to_operands(strip(object));
+    key.set(ID_component_name, member);
+    return key;
+  };
+  if(e.id() == ID_member && to_member_expr(e).compound().id() == ID_dereference)
+  {
+    return field_key(
+      to_dereference_expr(to_member_expr(e).compound()).pointer(),
+      to_member_expr(e).get_component_name());
+  }
+  if(e.id() != ID_symbol)
+    return e;
+  const auto o = single_origin(f, e);
+  if(
+    !o.has_value() || o->kind != origint::kindt::CALL ||
+    o->call->call_arguments().size() != 1)
+  {
+    return e;
+  }
+  // a getter: its only result is a field of its object
+  const auto getter =
+    goto_model.goto_functions.function_map.find(callee_of(*o->call));
+  if(
+    getter == goto_model.goto_functions.function_map.end() ||
+    !getter->second.body_available() ||
+    getter->second.parameter_identifiers.size() != 1)
+  {
+    return e;
+  }
+  const irep_idt self = getter->second.parameter_identifiers.front();
+  std::optional<irep_idt> member;
+  forall_goto_program_instructions(it, getter->second.body)
+  {
+    if(!it->is_set_return_value())
+      continue;
+    const exprt &r = strip(it->return_value());
+    if(
+      r.id() != ID_member ||
+      to_member_expr(r).compound().id() != ID_dereference ||
+      strip(to_dereference_expr(to_member_expr(r).compound()).pointer()).id() !=
+        ID_symbol ||
+      to_symbol_expr(
+        strip(to_dereference_expr(to_member_expr(r).compound()).pointer()))
+          .identifier() != self ||
+      (member.has_value() && *member != to_member_expr(r).get_component_name()))
+    {
+      return e;
+    }
+    member = to_member_expr(r).get_component_name();
+  }
+  if(!member.has_value())
+    return e;
+  return field_key(o->call->call_arguments().front(), *member);
+}
+
 bool jm_analysist::cached_bound(
   const functiont &f,
   const exprt &condition,
@@ -1712,8 +1779,8 @@ bool jm_analysist::cached_bound(
   {
     return false;
   }
-  const exprt &lhs = strip(relation_expr->operands()[0]);
-  const exprt &rhs = strip(relation_expr->operands()[1]);
+  const exprt lhs = value_key(f, relation_expr->operands()[0]);
+  const exprt rhs = value_key(f, relation_expr->operands()[1]);
   const exprt *bound = nullptr;
   bool strict = false;
   if(lhs == value && (relation == ID_le || relation == ID_lt))
@@ -1760,20 +1827,21 @@ bool jm_analysist::cached(const functiont &f, const origint &o) const
   {
     return false;
   }
-  const exprt &value = strip(o.call->call_arguments().front());
-  if(value.is_constant())
+  const exprt &argument = strip(o.call->call_arguments().front());
+  if(argument.is_constant())
   {
-    const auto n = numeric_cast<mp_integer>(to_constant_expr(value));
+    const auto n = numeric_cast<mp_integer>(to_constant_expr(argument));
     return n.has_value() && *n >= -128 && *n <= 127;
   }
   // a byte or a boolean
   if(
-    value.type().id() == ID_bool || value.type().id() == ID_c_bool ||
-    (value.type().id() == ID_signedbv &&
-     to_signedbv_type(value.type()).get_width() <= 8))
+    argument.type().id() == ID_bool || argument.type().id() == ID_c_bool ||
+    (argument.type().id() == ID_signedbv &&
+     to_signedbv_type(argument.type()).get_width() <= 8))
   {
     return true;
   }
+  const exprt value = value_key(f, argument);
   // a guard that bounds the value on every path to the call: a forward
   // must-analysis over the edges of the function, where an edge whose
   // condition implies the bound establishes it and an assignment to a

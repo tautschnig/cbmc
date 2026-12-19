@@ -98,6 +98,21 @@ public class Cache1
       counts.add(Integer.valueOf(v));
     }
   }
+
+  // Negative: the release number read through an accessor (Tomcat
+  // 11.0.29's populateMrMap, where MultiReleaseInfo is a record)
+  public static Map<String, Integer> releases11(String[] names)
+  {
+    int targetVersion = Runtime.version().feature();
+    Map<String, Integer> mrVersions = new HashMap<>();
+    for(int i = 0; i < names.length; i++)
+    {
+      Release release = Release.parse(names[i]);
+      if(release != null && release.version() <= targetVersion)
+        mrVersions.put(release.name, Integer.valueOf(release.version()));
+    }
+    return mrVersions;
+  }
 }
 
 class Release
@@ -123,6 +138,11 @@ class Release
   boolean isValid()
   {
     return version > 8;
+  }
+
+  int version()
+  {
+    return version;
   }
 }
 
