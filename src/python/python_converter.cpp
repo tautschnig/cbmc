@@ -10440,54 +10440,29 @@ exprt python_convertert::convert_expression_impl(const jsont &expr)
   // Target must be a bare Name (that is what the grammar allows).
   else if(node_type == "NamedExpr")
   {
+    // PLR 6.12: `(name := value)` binds name as `name = value` does (a new
+    // type versions the variable, as an assignment's: the value was cast
+    // to the name's earlier type, `a = 1; (a := "s")` gave some int) and
+    // is the value
     const jsont &target = json_member(expr, "target");
-    const jsont &value = json_member(expr, "value");
-    exprt rhs = convert_expression(value);
-    if(!rhs.is_nil() && target.is_object() && is_node_type(target, "Name"))
+    if(target.is_object() && is_node_type(target, "Name"))
     {
-      std::string name = json_string(json_member(target, "id"));
-      irep_idt sym_id{qualify_name(name)};
-      // PLR §6.12: the walrus rebinds `name` -- invalidate its stale tracking
-      // like any reassignment, then re-establish the scalar constant when the
-      // value folds to one (keeps `(b := 2); t[b]` precise).
-      invalidate_reassigned_symbol(sym_id);
-      {
-        auto ev = try_eval_double(rhs);
-        if(ev.has_value())
-          float_constants[sym_id] = ev.value();
-      }
-      if(symbol_table.lookup(sym_id) == nullptr)
-      {
-        symbolt new_sym{sym_id, rhs.type(), "python"};
-        new_sym.base_name = name;
-        new_sym.is_lvalue = true;
-        new_sym.is_state_var = true;
-        new_sym.is_static_lifetime = current_function.empty();
-        symbol_table.add(new_sym);
-      }
-      const symbolt &target_sym = symbol_table.lookup_ref(sym_id);
-      exprt target_expr = target_sym.symbol_expr();
-      // PLR §6.12: `(m := l)` binds m to the SAME OBJECT as the mutable
-      // Name l; a value copy was a false proof (a later `m.append(x)` did
-      // not reach l -- ESBMC github_5955_alias_walrus_fail). Record the
-      // extraction alias so an in-place mutation of m havocs l (sound;
-      // mirrors the BoolOp shape in note_mutable_extraction).
-      if(
-        is_node_type(value, "Name") && rhs.id() == ID_symbol &&
-        (is_python_list_type(rhs.type()) || is_python_dict_type(rhs.type()) ||
-         is_python_set_type(rhs.type())))
-        extracted_container_alias[sym_id] = rhs;
-      // Harmonise types: if the target symbol exists with a different
-      // type we typecast the rhs rather than overwriting the symbol.
-      if(rhs.type() != target_expr.type())
-        rhs = safe_typecast(rhs, target_expr.type());
-      pending_checks.push_back(code_frontend_assignt{target_expr, rhs});
-      result = target_expr;
+      json_objectt asg = to_json_object(expr);
+      asg["_type"] = json_stringt{"Assign"};
+      json_arrayt targets;
+      targets.push_back(target);
+      asg["targets"] = targets;
+      asg["value"] = json_member(expr, "value");
+      synthetic_nodes.push_back(std::move(asg));
+      const jsont &an = synthetic_nodes.back();
+      codet c = convert_statement(an);
+      if(c.get_statement() != ID_skip)
+        pending_checks.push_back(std::move(c));
+      result =
+        convert_expression(*as_array(json_member(an, "targets")).begin());
     }
     else
-    {
-      result = rhs;
-    }
+      result = convert_expression(json_member(expr, "value"));
   }
   else if(node_type == "JoinedStr")
   {

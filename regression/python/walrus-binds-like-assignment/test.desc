@@ -1,0 +1,14 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 6.12: `(name := value)` binds the name as an assignment does: a
+value of another type versions the variable (the value was cast to the
+name's earlier type, so `a = 1; (a := "s")` gave some int: the negation
+of line 4 was proven at 43e67a737c5), and a mutable value is the same
+object (line 8).
