@@ -9,6 +9,8 @@ Author: Daniel Kroening, kroening@kroening.com
 #ifndef CPROVER_UTIL_EXPR_H
 #define CPROVER_UTIL_EXPR_H
 
+// forall_operands expands to as_const
+#include "as_const.h" // IWYU pragma: keep
 #include "deprecate.h"
 #include "type.h"
 #include "validate_expressions.h"

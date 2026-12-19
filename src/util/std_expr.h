@@ -13,6 +13,7 @@ Author: Daniel Kroening, kroening@kroening.com
 /// \file util/std_expr.h
 /// API to expression classes
 
+#include "as_const.h"
 #include "deprecate.h"
 #include "expr_cast.h"
 #include "invariant.h"
