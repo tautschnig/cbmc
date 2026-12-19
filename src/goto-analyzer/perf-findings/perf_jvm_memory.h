@@ -43,6 +43,9 @@ Author: Michael Tautschnig
 /// number-text sites of one function that store into the same collection,
 /// in one loop or outside loops, are reported once, with the number of
 /// sites.
+/// A finding in a loop whose exit compares with a count read by
+/// `readUnsignedShort` (or `readUnsignedByte`) states that the loop holds at
+/// most 65,535 (255) items and the bytes that saves at most.
 /// The bytes per item that each fix saves are those of OpenJDK 21 on a
 /// 64-bit VM with compressed references and class pointers and 8-byte
 /// alignment, measured with JOL 0.17 (`GraphLayout`, one million items; the

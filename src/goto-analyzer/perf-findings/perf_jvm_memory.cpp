@@ -563,6 +563,24 @@ private:
   void linked_lists();
   /// The rule per-object.
   void per_object();
+  /// A bound on the items of a loop that the input format sets.
+  struct input_boundt
+  {
+    /// The largest trip count: 65,535 or 255.
+    std::size_t items;
+    /// The read, `readUnsignedShort at C.java:10`.
+    std::string read;
+  };
+  /// \return the bound of the innermost loop of \p site in \p f, if an
+  ///   exit condition of the loop compares with a local or a field whose
+  ///   values in \p f all come from `readUnsignedShort` (at most 65,535) or
+  ///   `readUnsignedByte` (255) calls
+  std::optional<input_boundt>
+  input_bound(functiont &f, goto_programt::const_targett site);
+  /// \return the bound of \p read, a value read by `readUnsignedShort`
+  ///   or `readUnsignedByte` in \p f, if it is one
+  std::optional<input_boundt>
+  unsigned_read(const functiont &f, const exprt &read) const;
   /// \return how a holder keeps one object per iteration of the innermost
   ///   loop of \p allocation in \p f, the allocation of the local
   ///   \p object, if one does: in that loop, the object (or a copy) is
@@ -1343,6 +1361,24 @@ perf_jm_candidatet jm_analysist::make_candidate(
   }
   else
     record.notes.push_back("the collection is " + *retained.kept);
+  // a count of a binary format bounds the items of the loop
+  if(const auto bound = c.in_loop ? input_bound(f, at) : std::nullopt)
+  {
+    const double saved =
+      static_cast<double>(bound->items) * (bytes - alternative);
+    std::ostringstream text;
+    text << "the loop runs at most " << bound->items
+         << " times: its trip count is an unsigned value read from the "
+            "input ("
+         << bound->read << "), so the structure holds at most " << bound->items
+         << " items of this site, " << std::fixed << std::setprecision(1)
+         << (saved >= 1e6 ? saved / 1e6 : saved / 1e3)
+         << (saved >= 1e6 ? " MB" : " KB") << " saved at most";
+    record.notes.push_back(text.str());
+    json_objectt &d = to_json_object(record.details);
+    d["maxItems"] = json_numbert{std::to_string(bound->items)};
+    d["maxBytesSaved"] = number(saved);
+  }
   return c;
 }
 
@@ -2686,6 +2722,74 @@ void jm_analysist::per_object()
       add(f, std::move(candidate));
     }
   }
+}
+
+std::optional<jm_analysist::input_boundt>
+jm_analysist::unsigned_read(const functiont &f, const exprt &read) const
+{
+  std::vector<origint> all;
+  if(read.id() == ID_symbol)
+    origins(f, read, 0, all);
+  else if(read.id() == ID_member)
+  {
+    // a field: the values that the function stores into it
+    forall_goto_program_instructions(it, *f.body)
+    {
+      if(it->is_assign() && it->assign_lhs() == read)
+        origins(f, it->assign_rhs(), 0, all);
+    }
+  }
+  std::optional<input_boundt> result;
+  for(const auto &o : all)
+  {
+    const auto method = o.kind == origint::kindt::CALL
+                          ? split_method(id2string(callee_of(*o.call)))
+                          : std::nullopt;
+    if(
+      !method.has_value() || (method->name != "readUnsignedShort" &&
+                              method->name != "readUnsignedByte"))
+    {
+      return {};
+    }
+    const std::size_t items = method->name == "readUnsignedShort" ? 65535 : 255;
+    if(!result.has_value() || result->items < items)
+      result =
+        input_boundt{items, method->name + " at " + location_text(o.call)};
+  }
+  return result;
+}
+
+std::optional<jm_analysist::input_boundt>
+jm_analysist::input_bound(functiont &f, goto_programt::const_targett site)
+{
+  const auto header = innermost(f, site);
+  if(!header.has_value())
+    return {};
+  const auto &loop = f.loops->loop_map.at(*header);
+  for(const auto &t : loop)
+  {
+    if(!t->is_goto())
+      continue;
+    // an exit: a jump out of the loop, or a conditional jump whose next
+    // instruction is out of the loop
+    bool exits = false;
+    for(const auto &target : t->targets)
+      exits |= !loop.contains(target);
+    const auto next = std::next(t);
+    exits |= !t->condition().is_true() && next != f.body->instructions.end() &&
+             !loop.contains(next);
+    if(!exits)
+      continue;
+    const exprt &condition = t->condition();
+    for(auto e = condition.depth_cbegin(); e != condition.depth_cend(); ++e)
+    {
+      if(e->id() != ID_symbol && e->id() != ID_member)
+        continue;
+      if(const auto bound = unsigned_read(f, *e))
+        return bound;
+    }
+  }
+  return {};
 }
 
 std::optional<std::string> jm_analysist::per_iteration_holder(

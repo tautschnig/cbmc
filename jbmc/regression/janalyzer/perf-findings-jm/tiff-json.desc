@@ -1,0 +1,11 @@
+CORE
+Tiff1
+--no-lazy-methods --perf-findings --perf-jm-only --json - -cp target/classes
+^EXIT=0$
+^SIGNAL=0$
+"maxItems": 65535
+"maxBytesSaved": 3643746\.0
+"maxBytesSaved": 2595186\.0
+--
+--
+The JSON details carry the bound on the items and the bytes saved at most.

@@ -1,0 +1,18 @@
+CORE
+Tiff1
+--no-lazy-methods --perf-findings --perf-jm-only --perf-show-small -cp target/classes
+^EXIT=0$
+^SIGNAL=0$
+^Tiff1\.java:25: J-M \[proven\] in Tiff1\.initialize\(java\.io\.DataInput\): put of a boxed Integer key
+^  note: the loop runs at most 65535 times: its trip count is an unsigned value read from the input \(readUnsignedShort at Tiff1\.java:21\), so the structure holds at most 65535 items of this site, 3\.6 MB saved at most$
+^Tiff1\.java:34: J-M \[proven\] in Tiff1\.names\(java\.io\.DataInput\): put of a boxed Integer key
+^  note: the loop runs at most 65535 times: its trip count is an unsigned value read from the input \(readUnsignedShort at Tiff1\.java:32\), so the structure holds at most 65535 items of this site, 2\.6 MB saved at most$
+^Tiff1\.java:42: J-M \[proven\] in Tiff1\.records\(java\.io\.DataInput\): put of a boxed Integer key
+--
+^  note: the loop runs at most 65535 times: its trip count is an unsigned value read from the input \(readUnsignedShort at Tiff1\.java:4[0-9]
+--
+A loop whose exit compares with a count read by readUnsignedShort (from a
+local, or from a field that the method sets, as the IFD entry count of
+xmlgraphics-commons' TIFFDirectory.initialize) holds at most 65,535 items:
+the finding states the bound and the bytes it saves at most (65,535 times
+the saving per item). A count read by readInt is not bounded.
