@@ -17,7 +17,9 @@ Author: Michael Tautschnig
 /// The rules below find such shapes in a JVM model lowered by perf_jvm_lower
 /// (perf_jvm.h), at a site that is executed once per item:
 /// - `box`: a boxed number (`Integer.valueOf`, `Long.valueOf`, ...) stored as
-///   an element, key or value of a collection;
+///   an element, key or value of a collection, unless the value is provably
+///   one of the cached boxes of -128 to 127 (a constant, a byte, a value
+///   bounded by a constant below 128 or by the runtime's Java release);
 /// - `nested`: a collection created per key of a map (`Map<K, Set<V>>` built
 ///   by `computeIfAbsent(k, ...).add(v)` or by putting a new collection),
 ///   whose fixed cost becomes a cost per value when the inner collections

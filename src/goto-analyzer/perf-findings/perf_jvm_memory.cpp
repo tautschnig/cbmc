@@ -486,6 +486,20 @@ private:
   ///   nesting of calls followed
   bool
   constant_item(const functiont &f, const exprt &expr, std::size_t depth) const;
+  /// \return true if the box \p o (an origin of rule box) is provably one of
+  ///   the cached boxes of `Integer.valueOf`, `Short.valueOf` or
+  ///   `Long.valueOf` (-128 to 127): its value is a constant in that range,
+  ///   a byte or a boolean, or bounded above (cached_bound) on every path to
+  ///   the call in \p f
+  bool cached(const functiont &f, const origint &o) const;
+  /// \return true if \p condition implies that \p value is at most a
+  ///   constant below 128 or the Java release of the runtime
+  ///   (`Runtime.version().feature()`, `major()`, or a method named
+  ///   `...RuntimeMajorVersion`, as Tomcat's JreCompat has)
+  bool cached_bound(
+    const functiont &f,
+    const exprt &condition,
+    const exprt &value) const;
   /// The uses of the values for which \p is_root holds in \p f, following
   /// copies into locals.
   std::vector<use_recordt> uses(
@@ -1619,6 +1633,225 @@ bool jm_analysist::constant_item(
   return !all.empty();
 }
 
+bool jm_analysist::cached_bound(
+  const functiont &f,
+  const exprt &condition,
+  const exprt &value) const
+{
+  if(condition.id() == ID_and)
+  {
+    for(const auto &operand : condition.operands())
+    {
+      if(cached_bound(f, operand, value))
+        return true;
+    }
+    return false;
+  }
+  irep_idt relation = condition.id();
+  const exprt *relation_expr = &condition;
+  if(condition.id() == ID_not)
+  {
+    // the negation of a comparison is the opposite comparison
+    relation_expr = &to_not_expr(condition).op();
+    const irep_idt &negated = relation_expr->id();
+    relation = negated == ID_gt   ? ID_le
+               : negated == ID_ge ? ID_lt
+               : negated == ID_lt ? ID_ge
+               : negated == ID_le ? ID_gt
+                                  : irep_idt{};
+  }
+  if(
+    (relation != ID_le && relation != ID_lt && relation != ID_ge &&
+     relation != ID_gt) ||
+    relation_expr->operands().size() != 2)
+  {
+    return false;
+  }
+  const exprt &lhs = strip(relation_expr->operands()[0]);
+  const exprt &rhs = strip(relation_expr->operands()[1]);
+  const exprt *bound = nullptr;
+  bool strict = false;
+  if(lhs == value && (relation == ID_le || relation == ID_lt))
+  {
+    bound = &rhs;
+    strict = relation == ID_lt;
+  }
+  else if(rhs == value && (relation == ID_ge || relation == ID_gt))
+  {
+    bound = &lhs;
+    strict = relation == ID_gt;
+  }
+  if(bound == nullptr)
+    return false;
+  if(bound->is_constant())
+  {
+    const auto n = numeric_cast<mp_integer>(to_constant_expr(*bound));
+    return n.has_value() && (strict ? *n - 1 : *n) <= 127;
+  }
+  // the Java release of the runtime (at most 26 in 2026)
+  const auto o = single_origin(f, *bound);
+  if(!o.has_value() || o->kind != origint::kindt::CALL)
+    return false;
+  const auto method = split_method(id2string(callee_of(*o->call)));
+  return method.has_value() &&
+         ((method->class_name == "java.lang.Runtime$Version" &&
+           (method->name == "feature" || method->name == "major")) ||
+          (method->name.size() >= 19 &&
+           method->name.compare(
+             method->name.size() - 19, 19, "RuntimeMajorVersion") == 0));
+}
+
+bool jm_analysist::cached(const functiont &f, const origint &o) const
+{
+  if(o.kind != origint::kindt::CALL || o.call->call_arguments().size() != 1)
+    return false;
+  const auto method = split_method(id2string(callee_of(*o.call)));
+  if(
+    !method.has_value() || method->name != "valueOf" ||
+    (method->class_name != "java.lang.Integer" &&
+     method->class_name != "java.lang.Short" &&
+     method->class_name != "java.lang.Long") ||
+    method->parameters == "(Ljava/lang/String;)")
+  {
+    return false;
+  }
+  const exprt &value = strip(o.call->call_arguments().front());
+  if(value.is_constant())
+  {
+    const auto n = numeric_cast<mp_integer>(to_constant_expr(value));
+    return n.has_value() && *n >= -128 && *n <= 127;
+  }
+  // a byte or a boolean
+  if(
+    value.type().id() == ID_bool || value.type().id() == ID_c_bool ||
+    (value.type().id() == ID_signedbv &&
+     to_signedbv_type(value.type()).get_width() <= 8))
+  {
+    return true;
+  }
+  // a guard that bounds the value on every path to the call: a forward
+  // must-analysis over the edges of the function, where an edge whose
+  // condition implies the bound establishes it and an assignment to a
+  // symbol of the value removes it
+  std::set<irep_idt> symbols;
+  for(auto e = value.depth_cbegin(); e != value.depth_cend(); ++e)
+  {
+    if(e->id() == ID_symbol)
+      symbols.insert(to_symbol_expr(*e).identifier());
+  }
+  bool guarded = false;
+  forall_goto_program_instructions(it, *f.body)
+  {
+    guarded |= it->is_goto() && !it->condition().is_true() &&
+               (cached_bound(f, it->condition(), value) ||
+                cached_bound(f, not_exprt{it->condition()}, value));
+  }
+  if(!guarded)
+    return false;
+  std::vector<goto_programt::const_targett> order;
+  std::map<
+    goto_programt::const_targett,
+    std::size_t,
+    goto_programt::target_less_than>
+    index;
+  forall_goto_program_instructions(it, *f.body)
+  {
+    index[it] = order.size();
+    order.push_back(it);
+  }
+  // the predecessors of each instruction, with what the edge establishes
+  std::vector<std::vector<std::pair<std::size_t, bool>>> predecessors(
+    order.size());
+  for(std::size_t i = 0; i < order.size(); ++i)
+  {
+    const auto t = order[i];
+    if(t->is_end_function() || t->is_throw())
+      continue;
+    const bool next = i + 1 < order.size() &&
+                      !(t->is_goto() && t->condition().is_true()) &&
+                      !(t->is_assume() && t->condition().is_false());
+    if(t->is_goto())
+    {
+      for(const auto &target : t->targets)
+      {
+        const auto j = index.find(target);
+        if(j == index.end())
+          continue;
+        // (a jump to the next instruction establishes nothing)
+        predecessors[j->second].emplace_back(
+          i, j->second != i + 1 && cached_bound(f, t->condition(), value));
+      }
+      if(next)
+      {
+        predecessors[i + 1].emplace_back(
+          i, cached_bound(f, not_exprt{t->condition()}, value));
+      }
+    }
+    else if(next)
+      predecessors[i + 1].emplace_back(i, false);
+  }
+  auto kills = [&symbols](goto_programt::const_targett t)
+  {
+    const exprt *lhs = t->is_assign()          ? &t->assign_lhs()
+                       : t->is_function_call() ? &t->call_lhs()
+                                               : nullptr;
+    return lhs != nullptr && lhs->id() == ID_symbol &&
+           symbols.count(to_symbol_expr(*lhs).identifier()) != 0;
+  };
+  // the instructions reachable from the entry along these edges (handlers
+  // that exceptions reach are not: a call there is not bounded)
+  std::vector<std::vector<std::size_t>> successors(order.size());
+  for(std::size_t i = 0; i < order.size(); ++i)
+  {
+    for(const auto &p : predecessors[i])
+      successors[p.first].push_back(i);
+  }
+  std::vector<char> reachable(order.size(), 0);
+  std::vector<std::size_t> work{0};
+  reachable[0] = 1;
+  while(!work.empty())
+  {
+    const std::size_t i = work.back();
+    work.pop_back();
+    for(const std::size_t j : successors[i])
+    {
+      if(reachable[j] == 0)
+      {
+        reachable[j] = 1;
+        work.push_back(j);
+      }
+    }
+  }
+  const auto call = index.find(o.call);
+  if(call == index.end() || reachable[call->second] == 0)
+    return false;
+  // 1: the bound holds on every path from the entry
+  std::vector<char> holds(order.size(), 1);
+  holds[0] = 0;
+  bool changed = true;
+  for(std::size_t round = 0; changed && round < 32; ++round)
+  {
+    changed = false;
+    for(std::size_t i = 1; i < order.size(); ++i)
+    {
+      if(holds[i] == 0 || reachable[i] == 0)
+        continue;
+      for(const auto &p : predecessors[i])
+      {
+        const bool out = reachable[p.first] == 0 || p.second ||
+                         (holds[p.first] != 0 && !kills(order[p.first]));
+        if(!out)
+        {
+          holds[i] = 0;
+          changed = true;
+          break;
+        }
+      }
+    }
+  }
+  return !changed && holds[call->second] != 0;
+}
+
 void jm_analysist::item_rules(sitet &site)
 {
   functiont &f = *site.function;
@@ -1660,6 +1893,9 @@ void jm_analysist::item_rules(sitet &site)
     // box: a boxed number per item
     if(const auto box = o.has_value() ? boxed(*o) : std::nullopt)
     {
+      // a value in the cache is a shared box, not one per item
+      if(cached(f, *o))
+        continue;
       const double b = static_cast<double>(box_bytes(*box));
       boxed_roles.push_back(
         "a boxed " + *box + " " + role + " (" +

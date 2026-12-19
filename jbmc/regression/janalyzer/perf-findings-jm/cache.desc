@@ -1,0 +1,23 @@
+CORE
+Cache1
+--no-lazy-methods --perf-findings --perf-jm-only --perf-no-gating -cp target/classes
+^EXIT=0$
+^SIGNAL=0$
+^perf-findings: 2 findings, 0 dropped candidates
+^Cache1\.java:86: J-M \[proven\] in Cache1\.large\(int\[\]\): add of a boxed Integer element
+^Cache1\.java:98: J-M \[proven\] in Cache1\.unguarded\(int\[\]\): add of a boxed Integer element
+--
+in Cache1\.releases
+in Cache1\.releases9
+in Cache1\.bytes
+in Cache1\.small
+in Cache1\.level
+--
+Integer.valueOf, Short.valueOf and Long.valueOf return shared boxes for -128
+to 127, so the box rule does not report values that are provably in that
+range: Java release numbers bounded by the runtime's (releases, as Tomcat
+10.1's AbstractInputStreamJar.populateMrMap with Runtime.version().feature(),
+and releases9, as Tomcat 9's with JreCompat.jarFileRuntimeMajorVersion()),
+bytes, values bounded by a constant below 128 and constants in the range.
+Values bounded by 1000 (large) and boxes outside the guarded block
+(unguarded) are reported.
