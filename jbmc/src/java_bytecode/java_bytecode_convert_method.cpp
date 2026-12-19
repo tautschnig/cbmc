@@ -1003,14 +1003,47 @@ static std::size_t get_bytecode_type_width(const typet &ty)
   return to_bitvector_type(ty).get_width();
 }
 
-/// According to JLS 15.19 Shift Operators
-/// a mask 0b11111 is applied for int and 0b111111 for long.
-static exprt
-mask_shift_distance(const irep_idt &statement, const exprt &distance)
+/// Mask the distance of a JVM shift instruction. The JVM only uses the low 5
+/// bits of the distance when shifting an int, and the low 6 bits when shifting
+/// a long (JVMS 6.5, instructions ishl, lshl, ishr, lshr, iushr, lushr; JLS
+/// 15.19).
+/// \param width: width in bits of the value to be shifted, 32 or 64
+/// \param distance: the shift distance found on the operand stack
+/// \return \p distance restricted to the bits that the JVM uses
+static exprt mask_shift_distance(std::size_t width, const exprt &distance)
 {
-  const typet type = java_type_from_char(statement[0]);
-  const std::size_t width = get_bytecode_type_width(type);
-  return bitand_exprt(distance, from_integer(width - 1, distance.type()));
+  PRECONDITION(width == 32 || width == 64);
+  return bitand_exprt{distance, from_integer(width - 1, distance.type())};
+}
+
+/// Convert one of the JVM shift instructions ishl, lshl, ishr, lshr, iushr and
+/// lushr.
+/// \param id: ID_shl, ID_ashr or ID_lshr
+/// \param type_char: type character of the shift instruction, 'i' or 'l'
+/// \param value: the value to be shifted
+/// \param distance: the shift distance found on the operand stack
+/// \return the shift expression, of the type of \p value
+static exprt convert_shift(
+  const irep_idt &id,
+  char type_char,
+  const exprt &value,
+  const exprt &distance)
+{
+  PRECONDITION(type_char == 'i' || type_char == 'l');
+  const std::size_t width =
+    get_bytecode_type_width(java_type_from_char(type_char));
+  const exprt masked_distance = mask_shift_distance(width, distance);
+
+  if(id != ID_lshr)
+    return shift_exprt{value, id, masked_distance};
+
+  // The operands on the stack are signed: shift the unsigned value instead.
+  const unsignedbv_typet unsigned_type{width};
+  return typecast_exprt::conditional_cast(
+    lshr_exprt{
+      typecast_exprt::conditional_cast(value, unsigned_type),
+      typecast_exprt::conditional_cast(masked_distance, unsigned_type)},
+    value.type());
 }
 
 code_blockt java_bytecode_convert_methodt::convert_parameter_annotations(
@@ -1523,17 +1556,17 @@ java_bytecode_convert_methodt::convert_instructions(const methodt &method)
     else if(bytecode == patternt("?shl"))
     {
       PRECONDITION(op.size() == 2 && results.size() == 1);
-      results[0] = shl_exprt(op[0], mask_shift_distance(statement, op[1]));
+      results[0] = convert_shift(ID_shl, statement[0], op[0], op[1]);
     }
     else if(bytecode == patternt("?shr"))
     {
       PRECONDITION(op.size() == 2 && results.size() == 1);
-      results[0] = ashr_exprt(op[0], mask_shift_distance(statement, op[1]));
+      results[0] = convert_shift(ID_ashr, statement[0], op[0], op[1]);
     }
     else if(bytecode == patternt("?ushr"))
     {
       PRECONDITION(op.size() == 2 && results.size() == 1);
-      results = convert_ushr(statement, op, results);
+      results[0] = convert_shift(ID_lshr, statement[0], op[0], op[1]);
     }
     else if(bytecode == patternt("?add"))
     {
@@ -2791,26 +2824,6 @@ exprt::operandst &java_bytecode_convert_methodt::convert_cmp(
 
   results[0] = if_exprt(
     binary_relation_exprt(op[0], ID_equal, op[1]), from_integer(0, t), greater);
-  return results;
-}
-
-exprt::operandst &java_bytecode_convert_methodt::convert_ushr(
-  const irep_idt &statement,
-  const exprt::operandst &op,
-  exprt::operandst &results) const
-{
-  const typet type = java_type_from_char(statement[0]);
-
-  const std::size_t width = get_bytecode_type_width(type);
-  typet target = unsignedbv_typet(width);
-
-  exprt lhs = typecast_exprt::conditional_cast(op[0], target);
-  exprt rhs = typecast_exprt::conditional_cast(
-    mask_shift_distance(statement, op[1]), target);
-
-  results[0] =
-    typecast_exprt::conditional_cast(lshr_exprt(lhs, rhs), op[0].type());
-
   return results;
 }
 
