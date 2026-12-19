@@ -15,7 +15,7 @@ pad.c
 ^      "pattern": "L-chunk",$
 ^      "score": 1280000.00,$
 ^      "score": 16000.00,$
-^      "reason": "the allocator's size class absorbs the saving: pad.c:126 \(palloc: 40 bytes either way\)",$
+^      "reason": "the allocator's size class absorbs the saving: pad.c:130 \(palloc: 40 bytes either way\)",$
 ^  "small": \[$
 ^      "L/proven": 8$
 --

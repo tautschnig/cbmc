@@ -1,0 +1,21 @@
+CORE
+narrow.c
+--perf-findings --perf-l-only --perf-show-small --perf-show-dropped
+^EXIT=0$
+^SIGNAL=0$
+^perf-findings: 1 findings, 0 dropped candidates
+^narrow.c:88: L \[proven\] in read_values: struct Const: 40 bytes, just over a size class of the allocator \(72 -> 40 allocated bytes\)$
+^  fix: narrow members \(flags, counters, enums\) by 8 bytes so that the struct fits the allocator's next smaller size class \(constlen to 16 bits, with the members reordered\)$
+--
+^narrow.c:\d+: L .*struct ArrayExpr
+^narrow.c:\d+: L .*struct AlterSubscriptionStmt
+^narrow.c:\d+: L .*struct StackElem
+^warning
+--
+L-chunk by narrowing in PostgreSQL's AllocSet (F-NARROW of the L triage
+of the Debian broad run) only where members can give up the bytes:
+PostgreSQL's Const reaches 32 bytes with constlen as 16 bits and a
+reorder; ArrayExpr (Oids, a Boolean and ParseLocs after its Expr),
+AlterSubscriptionStmt (an enum that shares 8 bytes with the leading
+NodeTag before four pointers) and pgpool2's StackElem (five pointers)
+cannot be narrowed.

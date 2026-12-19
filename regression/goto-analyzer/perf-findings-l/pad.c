@@ -38,11 +38,15 @@ struct session
 };
 
 // L-chunk by narrowing: 136 bytes take 264 in PostgreSQL's AllocSet, 128
-// bytes would take 136
+// bytes would take 136 (the four int counters as 16 bits)
 struct tuple
 {
   struct tuple *next;
-  long values[16];
+  long values[14];
+  int natts;
+  int nulls;
+  int width;
+  int flags;
 };
 
 // the size class absorbs the reorder: 32 -> 24 bytes, both 40 in an

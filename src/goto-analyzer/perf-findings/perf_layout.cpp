@@ -928,6 +928,18 @@ private:
   bool variable_tail(
     const perf_allocation_sitet &s,
     const perf_type_layoutt &layout) const;
+  /// The size of a struct with the members that can be narrowed narrowed,
+  /// and reordered, and those members as text (narrowed()).
+  std::map<irep_idt, std::pair<mp_integer, std::string>> narrowed_sizes;
+  /// \return the size of the struct of \p layout with its members that
+  ///   can be narrowed narrowed (F-NARROW: enums to 8 bits, int-sized
+  ///   Booleans to 8 bits, other 32-bit integers to 16 bits; never the
+  ///   first member, which is a NodeTag, an Expr or a base struct,
+  ///   pointers, Oids, typmods, ParseLoc or locations), in the order of
+  ///   perf_member_order, and the narrowed members as text
+  const std::pair<mp_integer, std::string> &
+  narrowed(const perf_type_layoutt &layout);
+
   /// \return the fix text of a reorder: the members in the proposed order
   ///   of \p layout (perf_type_layoutt::best_order)
   std::string member_order(const perf_type_layoutt &layout) const;
@@ -2112,6 +2124,82 @@ bool layout_detectort::variable_tail(
   return type_size && variable;
 }
 
+const std::pair<mp_integer, std::string> &
+layout_detectort::narrowed(const perf_type_layoutt &layout)
+{
+  const auto known = narrowed_sizes.find(layout.tag);
+  if(known != narrowed_sizes.end())
+    return known->second;
+  auto &result = narrowed_sizes[layout.tag];
+  result = {layout.best, std::string{}};
+  const symbolt *symbol = goto_model.symbol_table.lookup(layout.tag);
+  if(
+    symbol == nullptr || symbol->type.id() != ID_struct || layout.bitfields ||
+    layout.packed || layout.flexible)
+  {
+    return result;
+  }
+  struct_typet st = to_struct_type(symbol->type);
+  static const std::set<std::string> booleans{
+    "gboolean", "BOOL", "bool", "boolean", "Bool", "BOOLEAN"};
+  static const std::set<std::string> never{
+    "Oid", "ParseLoc", "RegProcedure", "TransactionId", "AttrNumber"};
+  mp_integer members_align = 1;
+  mp_integer narrowed_align = 1;
+  bool first = true;
+  for(auto &c : st.components())
+  {
+    if(c.get_is_padding())
+      continue;
+    members_align = std::max(members_align, alignment(c.type(), ns).get());
+    const bool leading = first;
+    first = false;
+    const std::string name = id2string(c.get_name());
+    const std::string typedef_name = id2string(c.type().get(ID_C_typedef));
+    const auto ends_with = [&name](const std::string &suffix)
+    {
+      return name.size() >= suffix.size() &&
+             name.compare(name.size() - suffix.size(), suffix.size(), suffix) ==
+               0;
+    };
+    std::optional<std::size_t> width;
+    if(
+      !leading && never.count(typedef_name) == 0 && !ends_with("typmod") &&
+      !ends_with("location"))
+    {
+      if(
+        c.type().id() == ID_c_enum_tag &&
+        ns.follow_tag(to_c_enum_tag_type(c.type())).members().size() <= 256)
+      {
+        width = 8;
+      }
+      else if(
+        (c.type().id() == ID_signedbv || c.type().id() == ID_unsignedbv) &&
+        to_bitvector_type(c.type()).get_width() == 32)
+      {
+        width = booleans.count(typedef_name) != 0 ? 8 : 16;
+      }
+    }
+    if(width.has_value())
+    {
+      result.second += (result.second.empty() ? "" : ", ") + name + " to " +
+                       std::to_string(*width) + " bits";
+      if(c.type().id() == ID_signedbv)
+        c.type() = signedbv_typet{*width};
+      else
+        c.type() = unsignedbv_typet{*width};
+    }
+    narrowed_align = std::max(narrowed_align, alignment(c.type(), ns).get());
+  }
+  // an alignment of the struct beyond its members' stays
+  const mp_integer align =
+    layout.align > members_align ? layout.align : narrowed_align;
+  const auto order = perf_member_order(st, align, ns);
+  if(order.has_value() && order->size < result.first)
+    result.first = order->size;
+  return result;
+}
+
 std::string
 layout_detectort::member_order(const perf_type_layoutt &layout) const
 {
@@ -2261,6 +2349,8 @@ struct candidatet
   std::string allocator;
   /// The site's location and instance evidence, for the notes of others.
   std::string where;
+  /// For L-chunk by narrowing: the members to narrow.
+  std::string narrowing;
 };
 
 /// \return the candidate of \p candidates with the largest score, with the
@@ -2450,6 +2540,8 @@ void layout_detectort::layout_findings(
       // powers of two of PostgreSQL's AllocSet)
       // (not for objects with data after the struct, whose size is not the
       // struct's: varlena, flexible array members)
+      // (and only if the members that can be narrowed, with a reorder,
+      // give up d bytes: F-NARROW)
       for(mp_integer d = 1;
           family_of(*s) == perf_allocatort::PALLOC && request == layout.size &&
           !layout.flexible && d <= 8 && d < request;
@@ -2459,8 +2551,11 @@ void layout_detectort::layout_findings(
           before - perf_allocated_bytes(family_of(*s), request - d);
         if(narrow == 0)
           continue;
-        if(narrow >= 4 * d && narrow > saving)
+        if(
+          narrow >= 4 * d && narrow > saving &&
+          narrowed(layout).first <= request - d)
         {
+          c.narrowing = narrowed(layout).second;
           saving = narrow;
           pattern = "L-chunk";
           c.bytes_after = before - narrow;
@@ -2561,7 +2656,8 @@ void layout_detectort::layout_findings(
       narrowing ? "narrow members (flags, counters, enums) by " +
                     pad->allocator.substr(pad->allocator.rfind("by ") + 3) +
                     " so that the struct fits the allocator's next "
-                    "smaller size class"
+                    "smaller size class (" +
+                    pad->narrowing + ", with the members reordered)"
                 : member_order(layout);
     perf_findingt finding;
     make_finding(
