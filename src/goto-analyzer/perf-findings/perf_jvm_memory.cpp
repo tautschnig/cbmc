@@ -549,6 +549,18 @@ private:
   void linked_lists();
   /// The rule per-object.
   void per_object();
+  /// \return how a holder keeps one object per iteration of the innermost
+  ///   loop of \p allocation in \p f, the allocation of the local
+  ///   \p object, if one does: in that loop, the object (or a copy) is
+  ///   inserted into a collection, stored into an array, stored into a field
+  ///   of an object allocated in the same loop, or passed to a method that
+  ///   may keep it; not if it is only assigned to locals, stored into fields
+  ///   of other objects or static fields (overwritten in each iteration),
+  ///   returned or used otherwise
+  std::optional<std::string> per_iteration_holder(
+    functiont &f,
+    goto_programt::const_targett allocation,
+    const irep_idt &object);
 
   /// \return a candidate of rule \p rule at \p at in \p f, for a
   ///   collection with origins \p receiver, with \p bytes per item against
@@ -2365,6 +2377,11 @@ void jm_analysist::per_object()
       }
       if(fields.empty() || !in_loop(f, it))
         continue;
+      // one object per item only if a holder keeps one per iteration
+      const auto holder = per_iteration_holder(
+        f, it, to_symbol_expr(it->assign_lhs()).identifier());
+      if(!holder.has_value())
+        continue;
       double bytes = 0;
       double alternative = 0;
       std::string list;
@@ -2426,37 +2443,77 @@ void jm_analysist::per_object()
       {
         r.low_confidence = *escaped + ": code outside the model may fill it";
       }
-      // the object is kept if it is stored, returned or passed on
-      const irep_idt symbol = to_symbol_expr(it->assign_lhs()).identifier();
-      auto records = uses(
-        f,
-        [&symbol](const exprt &e) {
-          return e.id() == ID_symbol &&
-                 to_symbol_expr(e).identifier() == symbol;
-        });
-      records.erase(
-        std::remove_if(
-          records.begin(),
-          records.end(),
-          [](const use_recordt &u)
-          {
-            const auto m = split_method(id2string(u.name));
-            return u.kind == uset::ARGUMENT && m.has_value() &&
-                   m->name == "<init>";
-          }),
-        records.end());
-      const auto kept = escape(f, records);
       json_objectt &details = to_json_object(r.details);
-      details["retained"] =
-        json_stringt{kept.has_value() ? "the object is " + *kept : ""};
+      details["retained"] = json_stringt{"the object is " + *holder};
       r.notes.erase(r.notes.begin());
-      r.notes.insert(
-        r.notes.begin(),
-        kept.has_value() ? "the object is " + *kept
-                         : "the object does not outlive " + pretty(f.id));
+      r.notes.insert(r.notes.begin(), "the object is " + *holder);
       add(f, std::move(candidate));
     }
   }
+}
+
+std::optional<std::string> jm_analysist::per_iteration_holder(
+  functiont &f,
+  goto_programt::const_targett allocation,
+  const irep_idt &object)
+{
+  const auto header = innermost(f, allocation);
+  if(!header.has_value())
+    return {};
+  const auto &loop = f.loops->loop_map.at(*header);
+  const std::string each = " in each iteration";
+  const auto records = uses(
+    f,
+    [&object](const exprt &e) {
+      return e.id() == ID_symbol && to_symbol_expr(e).identifier() == object;
+    });
+  for(const auto &record : records)
+  {
+    if(!loop.contains(record.at))
+      continue;
+    const std::string where = " (" + location_text(record.at) + ")";
+    if(record.kind == uset::ARGUMENT)
+    {
+      if(const auto call = table_call(*record.at, ns))
+      {
+        if(
+          call->operation.kind == perf_rust_opt::PUSH ||
+          call->operation.kind == perf_rust_opt::INSERT)
+        {
+          return "stored into " + article(call->kind) + " (" + call->method +
+                 ", " + location_text(record.at) + ")" + each;
+        }
+        continue;
+      }
+      return "passed to " + pretty(record.name) + where + each;
+    }
+    if(record.kind != uset::STORE)
+      continue;
+    const exprt &lhs = record.at->assign_lhs();
+    if(lhs.id() == ID_dereference || lhs.id() == ID_index)
+      return "stored into an array by " + pretty(f.id) + where + each;
+    if(
+      lhs.id() != ID_member ||
+      to_member_expr(lhs).compound().id() != ID_dereference)
+    {
+      continue;
+    }
+    // a field of an object allocated in the same loop (a node of a list)
+    const auto owner = single_origin(
+      f, to_dereference_expr(to_member_expr(lhs).compound()).pointer());
+    if(
+      owner.has_value() && owner->kind == origint::kindt::ALLOCATION &&
+      f.definitions.count(owner->symbol) != 0 &&
+      std::all_of(
+        f.definitions.at(owner->symbol).begin(),
+        f.definitions.at(owner->symbol).end(),
+        [&loop](goto_programt::const_targett d) { return loop.contains(d); }))
+    {
+      return "stored into a field of a new " + short_name(owner->name) + where +
+             each;
+    }
+  }
+  return {};
 }
 
 std::map<irep_idt, std::vector<perf_jm_candidatet>> jm_analysist::operator()()

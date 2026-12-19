@@ -28,8 +28,10 @@ Author: Michael Tautschnig
 /// - `linked-list`: a `LinkedList` whose only operations are appends and
 ///   iteration (a node per element against a slot of an `ArrayList`);
 /// - `per-object`: a collection allocated with its default capacity in the
-///   constructor of a class that is instantiated per item, and filled only
-///   by the constructor (a few entries) or not at all;
+///   constructor of a class that is instantiated per item (in a loop whose
+///   iterations each keep one object: a collection insertion, an array
+///   store, a field of an object of the same iteration, a call that may keep
+///   it), and filled only by the constructor (a few entries) or not at all;
 /// - `number-text`: a number formatted as a String (`String.valueOf(int)`,
 ///   `Long.toString`, a concatenation of one number, `UUID.toString()`)
 ///   stored in a collection.
