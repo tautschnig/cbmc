@@ -81,6 +81,7 @@ void memory_info(std::ostream &out)
   struct rusage r_usage;
   int result = getrusage(RUSAGE_SELF, &r_usage);
   CHECK_RETURN(result == 0);
-  out << "  maximum resident set size [bytes]: " << r_usage.ru_maxrss << '\n';
+  out << "  maximum resident set size [kilobytes]: " << r_usage.ru_maxrss
+      << '\n';
 #endif
 }
