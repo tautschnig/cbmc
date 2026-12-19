@@ -919,7 +919,9 @@ private:
 
   std::vector<std::string>
   type_notes(const perf_type_layoutt &layout, double &factor);
-  std::string member_order(const irep_idt &tag) const;
+  /// \return the fix text of a reorder: the members in the proposed order
+  ///   of \p layout (perf_type_layoutt::best_order)
+  std::string member_order(const perf_type_layoutt &layout) const;
 
   void layout_findings(
     const perf_type_layoutt &layout,
@@ -2042,42 +2044,43 @@ instancest layout_detectort::instances(
   return r;
 }
 
-std::string layout_detectort::member_order(const irep_idt &tag) const
+std::string
+layout_detectort::member_order(const perf_type_layoutt &layout) const
 {
-  const symbolt *s = goto_model.symbol_table.lookup(tag);
-  if(s == nullptr || s->type.id() != ID_struct)
-    return {};
-  struct membert
+  // the members sorted by decreasing alignment: the fix's wording when
+  // the proposed order (perf_member_order) is that order
+  std::vector<irep_idt> sorted;
+  const symbolt *s = goto_model.symbol_table.lookup(layout.tag);
+  if(s != nullptr && s->type.id() == ID_struct)
   {
-    mp_integer align;
-    std::size_t index;
-    std::string name;
-  };
-  std::vector<membert> members;
-  const auto &components = to_struct_type(s->type).components();
-  for(std::size_t i = 0; i < components.size(); ++i)
-  {
-    const auto &c = components[i];
-    if(c.get_is_padding())
-      continue;
-    members.push_back(
-      {alignment(c.type(), ns).get(), i, id2string(c.get_name())});
+    std::vector<std::pair<mp_integer, irep_idt>> members;
+    for(const auto &c : to_struct_type(s->type).components())
+    {
+      if(!c.get_is_padding())
+        members.emplace_back(alignment(c.type(), ns).get(), c.get_name());
+    }
+    std::stable_sort(
+      members.begin(),
+      members.end(),
+      [](const auto &a, const auto &b) { return a.first > b.first; });
+    for(const auto &m : members)
+      sorted.push_back(m.second);
   }
-  std::stable_sort(
-    members.begin(),
-    members.end(),
-    [](const membert &a, const membert &b) { return a.align > b.align; });
   std::string result;
-  for(std::size_t i = 0; i < members.size(); ++i)
+  for(std::size_t i = 0; i < layout.best_order.size(); ++i)
   {
     if(i == 8)
     {
       result += ", ...";
       break;
     }
-    result += (i == 0 ? "" : ", ") + members[i].name;
+    result += (i == 0 ? "" : ", ") + id2string(layout.best_order[i]);
   }
-  return result;
+  return (sorted == layout.best_order
+            ? "order the members by decreasing alignment ("
+            : "order the members by decreasing alignment, with smaller ones "
+              "in the holes after members aligned beyond their size (") +
+         result + ")";
 }
 
 std::vector<std::string>
@@ -2489,8 +2492,7 @@ void layout_detectort::layout_findings(
                     pad->allocator.substr(pad->allocator.rfind("by ") + 3) +
                     " so that the struct fits the allocator's next "
                     "smaller size class"
-                : "order the members by decreasing alignment (" +
-                    member_order(layout.tag) + ")";
+                : member_order(layout);
     perf_findingt finding;
     make_finding(
       layout,

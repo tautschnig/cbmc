@@ -1285,6 +1285,91 @@ static bool is_header_file(const std::string &file)
          ext == "inc" || ext == "H";
 }
 
+std::optional<perf_member_ordert> perf_member_order(
+  const struct_typet &st,
+  const mp_integer &align,
+  const namespacet &ns,
+  std::size_t fixed)
+{
+  struct membert
+  {
+    std::size_t index;
+    mp_integer size;
+    mp_integer align;
+  };
+  std::vector<membert> members;
+  const auto &components = st.components();
+  for(std::size_t i = 0; i < components.size(); ++i)
+  {
+    const auto &c = components[i];
+    if(c.get_is_padding())
+      continue;
+    if(c.type().id() == ID_c_bit_field)
+      return {};
+    const auto bits = pointer_offset_bits(c.type(), ns);
+    if(!bits.has_value() || bits->get() % 8 != 0)
+      return {};
+    if(
+      c.type().id() == ID_array && i + 1 == components.size() &&
+      bits->get() == 0)
+      return {};
+    members.push_back(
+      {i,
+       bits->get() / 8,
+       std::max(alignment(c.type(), ns).get(), mp_integer{1})});
+  }
+  fixed = std::min(fixed, members.size());
+  std::stable_sort(
+    members.begin() + fixed,
+    members.end(),
+    [](const membert &a, const membert &b) { return a.align > b.align; });
+  // free gaps [begin, end) before the end of the layout, lowest first
+  std::vector<std::pair<mp_integer, mp_integer>> holes;
+  std::vector<std::pair<mp_integer, std::size_t>> placed;
+  mp_integer end = 0;
+  for(std::size_t k = 0; k < members.size(); ++k)
+  {
+    const membert &m = members[k];
+    bool done = false;
+    for(auto h = holes.begin(); k >= fixed && h != holes.end(); ++h)
+    {
+      const mp_integer offset = round_up(h->first, m.align);
+      if(offset + m.size > h->second)
+        continue;
+      placed.emplace_back(offset, m.index);
+      const std::pair<mp_integer, mp_integer> after{offset + m.size, h->second};
+      const bool before = offset > h->first;
+      if(before)
+        h->second = offset;
+      else
+        h = holes.erase(h);
+      if(after.first < after.second)
+        holes.insert(before ? std::next(h) : h, after);
+      done = true;
+      break;
+    }
+    if(done)
+      continue;
+    const mp_integer offset = round_up(end, m.align);
+    if(offset > end)
+      holes.emplace_back(end, offset);
+    placed.emplace_back(offset, m.index);
+    end = offset + m.size;
+  }
+  std::stable_sort(
+    placed.begin(),
+    placed.end(),
+    [](
+      const std::pair<mp_integer, std::size_t> &a,
+      const std::pair<mp_integer, std::size_t> &b)
+    { return a.first < b.first; });
+  perf_member_ordert result;
+  for(const auto &p : placed)
+    result.components.push_back(p.second);
+  result.size = round_up(end, std::max(align, mp_integer{1}));
+  return result;
+}
+
 std::optional<perf_type_layoutt> perf_type_layout(
   const symbolt &symbol,
   const namespacet &ns,
@@ -1307,7 +1392,6 @@ std::optional<perf_type_layoutt> perf_type_layout(
   layout.align = alignment(tag_type, ns).get();
   layout.packed = st.get_bool(ID_C_packed);
   layout.tag_file = id2string(symbol.location.get_file());
-  mp_integer sum = 0;
   irep_idt previous;
   mp_integer end_of_last = 0;
   const auto &components = st.components();
@@ -1354,8 +1438,6 @@ std::optional<perf_type_layoutt> perf_type_layout(
     previous = c.get_name();
     if(c.type().id() == ID_c_bit_field)
       layout.bitfields = true;
-    else
-      sum += bits->get() / 8;
     if(offset.has_value())
       end_of_last = (offset->get() + bits->get() + 7) / 8;
     if(is_char_array(c.type()) && offset.has_value())
@@ -1381,9 +1463,13 @@ std::optional<perf_type_layoutt> perf_type_layout(
   if(
     !layout.bitfields && !layout.packed && !layout.flexible && layout.align > 0)
   {
-    layout.best = round_up(sum, layout.align);
-    if(layout.best > layout.size)
-      layout.best = layout.size;
+    const auto order = perf_member_order(st, layout.align, ns);
+    if(order.has_value() && order->size < layout.size)
+    {
+      layout.best = order->size;
+      for(const std::size_t i : order->components)
+        layout.best_order.push_back(components[i].get_name());
+    }
   }
   layout.cache_aligned = layout.align >= 64;
   if(is_system_file(layout.file))

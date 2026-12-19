@@ -1,0 +1,22 @@
+CORE
+aligned.c
+--perf-findings --perf-l-only --perf-show-small --perf-show-dropped
+^EXIT=0$
+^SIGNAL=0$
+^perf-findings: 2 findings, 0 dropped candidates
+^aligned.c:44: L \[proven\] in main: struct text_object: 624 -> 608 bytes with the members sorted by alignment
+^  cost: 16 bytes per instance \(640 -> 624 with glibc\) x 1 instances \(nominal\)$
+^  fix: order the members by decreasing alignment, with smaller ones in the holes after members aligned beyond their size \(height, tex_id, quad_id, is_3D, quad_w, obj3D_id, ppspline3D, quad_h, \.\.\.\)$
+--
+^aligned.c:\d+: L .*struct pair
+^aligned.c:\d+: L .*-> 560 bytes
+^warning
+--
+L-pad's best size with each member's real alignment (F-LAYOUT of the L
+triage of the Debian broad run): foobillardplus' text object has 4-byte
+floats aligned to 16 bytes (VMfloat with VMATH_SINGLE_PRECISION). The size
+of the proposed order, laid out with each member's alignment and the
+smaller members in the holes after the aligned floats, is 608 bytes (as
+GCC lays out that order), not the 560 of the member sizes rounded up; a
+struct of two aligned floats and an int takes 32 bytes in every order and
+is no finding.

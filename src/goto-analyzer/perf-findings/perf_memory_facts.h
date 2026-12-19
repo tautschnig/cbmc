@@ -105,6 +105,7 @@ class messaget;
 class namespacet;
 class perf_function_pointerst;
 class perf_summary_databaset;
+class struct_typet;
 class symbolt;
 struct function_summaryt;
 enum class perf_size_categoryt;
@@ -253,9 +254,14 @@ struct perf_type_layoutt
   mp_integer padding = 0;
   mp_integer tail_padding = 0;
   std::vector<perf_holet> holes;
-  /// The size with the members sorted by decreasing alignment (equal to
-  /// size for bit-fields, packed structs and flexible array members).
+  /// The size with the members in the order of perf_member_order (each
+  /// member at its own alignment, holes filled), if that is smaller;
+  /// equal to size for bit-fields, packed structs and flexible array
+  /// members.
   mp_integer best = 0;
+  /// The members in the order that gives `best` (perf_member_order), if
+  /// it is smaller than size.
+  std::vector<irep_idt> best_order;
   std::vector<perf_inline_buffert> buffers;
   mp_integer buffer_bytes = 0;
   bool bitfields = false;
@@ -279,6 +285,37 @@ std::optional<perf_type_layoutt> perf_type_layout(
   const namespacet &ns,
   const perf_installed_headerst &installed,
   const std::string &name);
+
+/// A proposed order of the members of a struct and the size it gives.
+struct perf_member_ordert
+{
+  /// The indices of the struct's components (padding members excluded) in
+  /// the proposed order.
+  std::vector<std::size_t> components;
+  /// The size of the struct with its members in that order.
+  mp_integer size = 0;
+};
+
+/// The order of the members of a struct that removes padding: the first
+/// \p fixed members stay in place (a base struct as the first member, a
+/// common initial sequence), the others are taken by decreasing alignment
+/// (stably) and each is placed at the lowest offset where it fits with its
+/// own alignment, in a hole that an earlier member left (an aligned scalar
+/// typedef such as `typedef float VMfloat __attribute__((aligned(16)))`
+/// leaves 12 bytes after it) or else at the end; the size is the end
+/// rounded up to \p align, the struct's alignment. Never larger than the
+/// size of sorting by alignment alone.
+/// \param st: the struct
+/// \param align: the struct's alignment
+/// \param ns: the namespace
+/// \param fixed: the number of leading members that keep their offsets
+/// \return the order and its size, or nothing for bit-fields, flexible
+///   array members and members whose size is not known
+std::optional<perf_member_ordert> perf_member_order(
+  const struct_typet &st,
+  const mp_integer &align,
+  const namespacet &ns,
+  std::size_t fixed = 0);
 
 // ---------------------------------------------------------------------
 // Summaries
