@@ -2114,6 +2114,48 @@ private:
   ///   (`n *= 2`, `n = n * 1.6`) in a function that reallocates: a
   ///   capacity that grows, not a maximum
   bool grows_capacity(const std::string &key) const;
+  /// \return true if \p function assigns \p rhs to the variable \p key
+  ///   (as variable_key gives it, or `local:<id>` for a local) only where
+  ///   the variable is greater: a clamp (`if(n > max) n = max;`) bounds the
+  ///   variable but does not set it (unlike `if(v > n) n = v;`)
+  bool
+  is_clamp(const irep_idt &function, const std::string &key, const exprt &rhs);
+  /// \return true if \p expr, in \p function, is or reads a number of
+  ///   processors: `sysconf(_SC_NPROCESSORS_CONF)` or `_ONLN`,
+  ///   `get_nprocs()`, or a variable named for CPUs (also through local
+  ///   definitions)
+  bool reads_cpu_count(
+    const irep_idt &function,
+    const exprt &expr,
+    std::size_t depth);
+  /// \return the thread, process or file start (pthread_create, fork,
+  ///   open, ...) that a call of \p function makes, directly or through
+  ///   its callees up to \p depth calls down; empty if none
+  std::string starts(const irep_idt &function, std::size_t depth);
+  /// \return the start that a loop of \p function bounded by a variable
+  ///   of \p expr makes per iteration (directly or in a function that it
+  ///   calls): every slot of such a count is used by a thread, process or
+  ///   descriptor; empty if none
+  std::string per_slot_start(const irep_idt &function, const exprt &expr);
+  /// \return the start that the body of \p loop of \p function makes
+  ///   (directly or in a function that it calls); empty if none
+  std::string loop_start(const irep_idt &function, const range_loopt &loop);
+  /// The starts (perf_memory_analysist::starts) that each function makes
+  /// itself.
+  std::map<irep_idt, std::string> direct_starts;
+  /// The clamps (perf_memory_analysist::is_clamp) of each function: the
+  /// variable's key and the value, without casts.
+  std::map<irep_idt, std::vector<std::pair<std::string, exprt>>> clamps;
+  /// The locals (by function) defined from a number of processors, and from
+  /// options or the environment (memoised reads_cpu_count, reads_options).
+  std::map<std::pair<irep_idt, irep_idt>, bool> cpu_locals;
+  std::map<std::pair<irep_idt, irep_idt>, bool> option_locals;
+  /// \return true if a definition of \p local in \p function reads a
+  ///   number of processors (reads_cpu_count, at \p depth)
+  bool defined_from_cpu_count(
+    const irep_idt &function,
+    const irep_idt &local,
+    std::size_t depth);
   void make_containers();
   /// \return the members of a struct type that hold the two ends of one
   ///   list (`h->head = h->tail = n`: two members of the same object that
@@ -6285,27 +6327,390 @@ bool perf_memory_analysist::reads_options(
   if(found || depth > 2)
     return found;
   // the definitions of the locals read: values parsed from an option
-  // (`n = atoi(optarg)`) or read from the environment
+  // (`n = atoi(optarg)`) or read from the environment (memoised per local,
+  // false while it is being computed)
   for(const auto &local : locals)
   {
+    const auto known = option_locals.find({function, local});
+    if(known != option_locals.end())
+    {
+      if(known->second)
+        return true;
+      continue;
+    }
+    option_locals.emplace(std::make_pair(function, local), false);
+    bool from = false;
     for(const auto &d : definitions_of(function, local))
     {
       if(d->is_assign() && reads_options(function, d->assign_rhs(), depth + 1))
-        return true;
-      if(!d->is_function_call())
-        continue;
-      const std::string callee =
-        perf_aspace_display_name(perf_callee_name(d->call_function()));
-      if(callee == "getenv" || callee == "secure_getenv")
-        return true;
-      for(const auto &arg : d->call_arguments())
+        from = true;
+      else if(d->is_function_call())
       {
-        if(reads_options(function, arg, depth + 1))
-          return true;
+        const std::string callee =
+          perf_aspace_display_name(perf_callee_name(d->call_function()));
+        from = callee == "getenv" || callee == "secure_getenv";
+        for(const auto &arg : d->call_arguments())
+          from = from || reads_options(function, arg, depth + 1);
       }
+      if(from)
+        break;
+    }
+    if(from)
+    {
+      option_locals[{function, local}] = true;
+      return true;
     }
   }
   return false;
+}
+
+/// \return true if the identifier \p name says it counts processors
+///   (`cpu_count`, `max_cpus`, `nprocs`)
+static bool is_cpu_name(const std::string &name)
+{
+  for(const auto &w : perf_aspace_name_words(name))
+  {
+    if(
+      w == "cpu" || w == "cpus" || w == "ncpu" || w == "ncpus" ||
+      w == "nprocs" || w == "nproc" || w == "processors" || w == "cores" ||
+      w == "ncores")
+    {
+      return true;
+    }
+  }
+  return false;
+}
+
+/// \return true if \p name starts a thread or a process, or opens a file
+///   or a socket: each slot of a count of them is used
+static bool is_start_name(const std::string &name)
+{
+  static const std::set<std::string> names{
+    "pthread_create",
+    "thrd_create",
+    "g_thread_new",
+    "g_thread_try_new",
+    "uv_thread_create",
+    "fork",
+    "vfork",
+    "clone",
+    "posix_spawn",
+    "posix_spawnp",
+    "open",
+    "open64",
+    "openat",
+    "fopen",
+    "fopen64",
+    "socket"};
+  return names.count(name) != 0;
+}
+
+/// \return true if \p e, when \p positive (else its negation), says that
+///   the variable that \p is_lhs recognises is greater than \p value (or
+///   equal): `x > v`, `x >= v`, `v < x`, `v <= x`, also as a conjunct
+static bool says_greater(
+  const exprt &e,
+  bool positive,
+  const exprt &value,
+  const std::function<bool(const exprt &)> &is_lhs)
+{
+  if(e.id() == ID_not)
+    return says_greater(to_not_expr(e).op(), !positive, value, is_lhs);
+  if((positive && e.id() == ID_and) || (!positive && e.id() == ID_or))
+  {
+    for(const auto &op : e.operands())
+    {
+      if(says_greater(op, positive, value, is_lhs))
+        return true;
+    }
+    return false;
+  }
+  if(
+    (e.id() != ID_lt && e.id() != ID_le && e.id() != ID_gt &&
+     e.id() != ID_ge) ||
+    e.operands().size() != 2)
+  {
+    return false;
+  }
+  const exprt &a = skip_typecast(e.operands()[0]);
+  const exprt &b = skip_typecast(e.operands()[1]);
+  irep_idt relation = e.id();
+  if(is_lhs(b) && a == value)
+  {
+    // `v < x` is `x > v`
+    relation = relation == ID_lt   ? ID_gt
+               : relation == ID_le ? ID_ge
+               : relation == ID_gt ? ID_lt
+                                   : ID_le;
+  }
+  else if(!is_lhs(a) || b != value)
+    return false;
+  // `!(x < v)` is `x >= v`
+  return positive ? relation == ID_gt || relation == ID_ge
+                  : relation == ID_lt || relation == ID_le;
+}
+
+bool perf_memory_analysist::is_clamp(
+  const irep_idt &function,
+  const std::string &key,
+  const exprt &rhs)
+{
+  const exprt &value = skip_typecast(rhs);
+  if(value.is_constant())
+    return false;
+  auto entry = clamps.find(function);
+  if(entry == clamps.end())
+  {
+    // the clamps of the function, computed once: the assignments that run
+    // only where the variable is greater than the value
+    std::vector<std::pair<std::string, exprt>> list;
+    if(const goto_functiont *body = body_of(function))
+    {
+      const auto key_of = [this](const exprt &e)
+      {
+        const exprt &x = skip_typecast(e);
+        const std::string k = variable_key(x);
+        if(!k.empty() || x.id() != ID_symbol)
+          return k;
+        return "local:" + id2string(to_symbol_expr(x).get_identifier());
+      };
+      const auto &instructions = body->body.instructions;
+      for(auto t = instructions.begin(); t != instructions.end(); ++t)
+      {
+        if(!t->is_assign() || skip_typecast(t->assign_rhs()).is_constant())
+          continue;
+        const std::string k = key_of(t->assign_lhs());
+        if(k.empty())
+          continue;
+        const exprt &v = skip_typecast(t->assign_rhs());
+        const auto is_lhs = [&](const exprt &e) { return key_of(e) == k; };
+        // the condition under which the assignment runs: the nearest
+        // conditional jump before it that jumps past it (it runs if that
+        // jump is not taken) or to it (it runs if the jump is taken)
+        std::size_t n = 0;
+        for(auto g = t; g != instructions.begin() && n < 32; ++n)
+        {
+          --g;
+          if(!g->is_goto() || g->condition().is_true() || g->targets.empty())
+            continue;
+          const unsigned target = g->get_target()->location_number;
+          if(target < t->location_number)
+            continue;
+          if(says_greater(
+               g->condition(), target == t->location_number, v, is_lhs))
+          {
+            list.emplace_back(k, v);
+          }
+          break;
+        }
+      }
+    }
+    entry = clamps.emplace(function, std::move(list)).first;
+  }
+  for(const auto &c : entry->second)
+  {
+    if(c.first == key && c.second == value)
+      return true;
+  }
+  return false;
+}
+
+bool perf_memory_analysist::reads_cpu_count(
+  const irep_idt &function,
+  const exprt &expr,
+  std::size_t depth)
+{
+  bool found = false;
+  std::vector<irep_idt> locals;
+  expr.visit_pre(
+    [&](const exprt &e)
+    {
+      if(found)
+        return;
+      if(e.id() == ID_member)
+      {
+        found = is_cpu_name(id2string(to_member_expr(e).get_component_name()));
+        return;
+      }
+      if(e.id() != ID_symbol)
+        return;
+      const symbolt *s = lookup(to_symbol_expr(e).get_identifier());
+      if(s == nullptr || s->type.id() == ID_code)
+        return;
+      if(is_cpu_name(id2string(s->base_name)))
+        found = true;
+      else if(!s->is_static_lifetime && !s->is_parameter)
+        locals.push_back(s->name);
+    });
+  if(found || depth > 2)
+    return found;
+  for(const auto &local : locals)
+  {
+    // memoised per local (false while it is being computed)
+    const auto known = cpu_locals.find({function, local});
+    if(known != cpu_locals.end())
+    {
+      if(known->second)
+        return true;
+      continue;
+    }
+    cpu_locals.emplace(std::make_pair(function, local), false);
+    if(defined_from_cpu_count(function, local, depth))
+    {
+      cpu_locals[{function, local}] = true;
+      return true;
+    }
+  }
+  return false;
+}
+
+bool perf_memory_analysist::defined_from_cpu_count(
+  const irep_idt &function,
+  const irep_idt &local,
+  std::size_t depth)
+{
+  for(const auto &d : definitions_of(function, local))
+  {
+    if(d->is_assign() && reads_cpu_count(function, d->assign_rhs(), depth + 1))
+      return true;
+    if(!d->is_function_call())
+      continue;
+    const std::string callee =
+      perf_aspace_display_name(perf_callee_name(d->call_function()));
+    if(callee == "get_nprocs" || callee == "get_nprocs_conf")
+      return true;
+    if(callee == "sysconf" && !d->call_arguments().empty())
+    {
+      // _SC_NPROCESSORS_CONF and _SC_NPROCESSORS_ONLN (glibc's
+      // bits/confname.h)
+      const auto n =
+        numeric_cast<mp_integer>(skip_typecast(d->call_arguments()[0]));
+      if(n.has_value() && (*n == 83 || *n == 84))
+        return true;
+    }
+  }
+  return false;
+}
+
+std::string
+perf_memory_analysist::starts(const irep_idt &function, std::size_t depth)
+{
+  auto known = direct_starts.find(function);
+  if(known == direct_starts.end())
+  {
+    std::string found;
+    if(const goto_functiont *body = body_of(function))
+    {
+      for(const auto &t : body->body.instructions)
+      {
+        if(!t.is_function_call())
+          continue;
+        const std::string callee =
+          perf_aspace_display_name(perf_callee_name(t.call_function()));
+        if(is_start_name(callee))
+        {
+          found = callee;
+          break;
+        }
+      }
+    }
+    known = direct_starts.emplace(function, found).first;
+  }
+  if(!known->second.empty() || depth == 0)
+    return known->second;
+  const auto c = call_sites.find(function);
+  if(c == call_sites.end())
+    return {};
+  for(const auto &site : c->second)
+  {
+    if(site.through_pointer || site.callee == function)
+      continue;
+    const std::string found = starts(site.callee, depth - 1);
+    if(!found.empty())
+      return found + " in " + perf_aspace_display_name(site.callee);
+  }
+  return {};
+}
+
+std::string perf_memory_analysist::loop_start(
+  const irep_idt &function,
+  const range_loopt &loop)
+{
+  const goto_functiont *body = body_of(function);
+  if(body == nullptr)
+    return {};
+  for(auto t = loop.header;
+      t != body->body.instructions.end() && t->location_number <= loop.last;
+      ++t)
+  {
+    if(!t->is_function_call())
+      continue;
+    const irep_idt callee = perf_callee_name(t->call_function());
+    const std::string name = perf_aspace_display_name(callee);
+    if(is_start_name(name))
+      return name;
+    const std::string inner = starts(callee, 0);
+    if(!inner.empty())
+      return inner + " in " + name;
+  }
+  return {};
+}
+
+std::string perf_memory_analysist::per_slot_start(
+  const irep_idt &function,
+  const exprt &expr)
+{
+  // the variables of the count, by key (locals as `local:<id>`)
+  std::set<std::string> keys;
+  std::vector<exprt> variables;
+  read_variables(expr, variables);
+  for(const auto &v : variables)
+  {
+    const std::string k = variable_key(v);
+    if(!k.empty())
+      keys.insert(k);
+    else if(v.id() == ID_symbol)
+      keys.insert("local:" + id2string(to_symbol_expr(v).get_identifier()));
+  }
+  if(keys.empty())
+    return {};
+  const goto_functiont *body = body_of(function);
+  if(body == nullptr)
+    return {};
+  for(const auto &loop : loops(function))
+  {
+    // a loop whose exit condition reads one of the variables
+    bool bounded = false;
+    for(auto t = loop.header; t != body->body.instructions.end() &&
+                              t->location_number <= loop.last && !bounded;
+        ++t)
+    {
+      if(!t->is_goto() || t->condition().is_true())
+        continue;
+      bool exits = false;
+      for(const auto &target : t->targets)
+        exits |= !loop.contains(target);
+      if(!exits)
+        continue;
+      std::vector<exprt> read;
+      read_variables(t->condition(), read);
+      for(const auto &r : read)
+      {
+        const std::string k = variable_key(r);
+        bounded |=
+          keys.count(
+            !k.empty() || r.id() != ID_symbol
+              ? k
+              : "local:" + id2string(to_symbol_expr(r).get_identifier())) != 0;
+      }
+    }
+    if(!bounded)
+      continue;
+    const std::string found = loop_start(function, loop);
+    if(!found.empty())
+      return found;
+  }
+  return {};
 }
 
 std::vector<perf_pmaxt> perf_memory_analysist::variable_pmax(
@@ -6323,19 +6728,32 @@ std::vector<perf_pmaxt> perf_memory_analysist::variable_pmax(
   // arrays, retry counts, byte limits, and capacities that grow by a
   // factor on a path that reallocates (subread's `current_max_event_number
   // *= 1.6`): an initial capacity, whatever its default
+  // nor numbers of processors (rt-tests' `cpu_count =
+  // sysconf(_SC_NPROCESSORS_CONF)`, blktrace's peer's `max_cpus`): every
+  // slot is used by a CPU
+  const auto a = assignments.find(key);
+  bool cpus = is_cpu_name(name);
+  if(!cpus && a != assignments.end())
+  {
+    for(const auto &entry : a->second)
+      cpus |= reads_cpu_count(entry.first, entry.second, 0);
+  }
   if(
     type.id() == ID_pointer || type.id() == ID_array || is_retry_name(name) ||
-    is_byte_name(name) || grows_capacity(key))
+    is_byte_name(name) || cpus || grows_capacity(key))
   {
     pmax_in_progress.erase(key);
     return pmax_cache[key] = {};
   }
   std::vector<perf_pmaxt> result;
-  const auto a = assignments.find(key);
   if(a != assignments.end())
   {
     for(const auto &entry : a->second)
     {
+      // a clamp (dnsperf's `if(threads > max_qps) threads = max_qps`) is not
+      // where the value comes from
+      if(is_clamp(entry.first, key, entry.second))
+        continue;
       for(auto &p : provenance(entry.first, entry.second, depth + 1))
       {
         if(result.size() < 4)
@@ -6586,6 +7004,8 @@ std::vector<perf_pmaxt> perf_memory_analysist::provenance(
         t.is_assign() && t.assign_lhs().id() == ID_symbol &&
         to_symbol_expr(t.assign_lhs()).get_identifier() == id)
       {
+        if(is_clamp(function, "local:" + id2string(id), t.assign_rhs()))
+          continue;
         for(auto &p : provenance(function, t.assign_rhs(), depth + 1))
           local.push_back(std::move(p));
       }
@@ -6676,10 +7096,17 @@ void perf_memory_analysist::compute_pmax(
         site.pmax.push_back(std::move(p));
     }
   };
-  if(count.has_value())
+  // a count that bounds a loop starting a thread, a process or a file per
+  // iteration counts slots that are all used (dnsperf's threads, unhide's
+  // vfork per PID, blktrace's trace file per CPU)
+  if(count.has_value() && per_slot_start(site.function, *count).empty())
     add(provenance(site.function, *count, 0), "count");
-  if(!site.size.has_value() && size.is_not_nil())
+  if(
+    !site.size.has_value() && size.is_not_nil() &&
+    per_slot_start(site.function, size).empty())
+  {
     add(provenance(site.function, size, 0), "size");
+  }
   // the bound of the loop of the first loop evidence (not an event loop)
   for(const auto &x : entries)
   {
@@ -6689,8 +7116,12 @@ void perf_memory_analysist::compute_pmax(
       break;
     const range_loopt *loop = loop_at(x.evidence.function, *x.header);
     const goto_functiont *body = body_of(x.evidence.function);
-    if(loop == nullptr || body == nullptr)
+    if(
+      loop == nullptr || body == nullptr ||
+      !loop_start(x.evidence.function, *loop).empty())
+    {
       break;
+    }
     for(auto t = loop->header;
         t != body->body.instructions.end() && t->location_number <= loop->last;
         ++t)

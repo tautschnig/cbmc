@@ -1,0 +1,22 @@
+CORE
+threads.c
+--perf-findings --perf-l-only --perf-show-small --perf-show-dropped
+^EXIT=0$
+^SIGNAL=0$
+^perf-findings: 2 findings, 0 dropped candidates
+^threads.c:\d+: L \[proven\] in z_open: 1 allocation in z_open sized by the descriptor limit \(z_maxchan <- sysconf\(_SC_OPEN_MAX\)\): 64 bytes per slot
+^threads.c:\d+: L \[proven\] in datum_init: 1 allocation in datum_init sized by the maximum max_threads \(configured-max\): 64 bytes per slot, 512 bytes at 8 slots$
+--
+^threads.c:\d+: L .* in (dnsperf_setup|desc_row|workers_init|brute|cpus_init):
+^warning
+--
+Thread, process and CPU counts are not maxima of unused slots: a count
+clamped by a maximum (dnsperf's `if(threads > max_qps) threads = max_qps`,
+zsv's clamp of the column count in an else branch) takes its value from
+elsewhere; a count that bounds a loop starting a thread per slot (also
+through a function the loop calls) or a vfork per slot (unhide) uses every
+slot; a number of processors (a variable named for CPUs, or assigned
+sysconf(_SC_NPROCESSORS_CONF) or _ONLN) is not configured. Reported: a
+descriptor limit raised to the header value (`if(x > z_maxchan) z_maxchan =
+x` is not a clamp, ckermit), and thread slots preallocated for a maximum
+whose threads start on demand after a search loop (datum-gateway).
