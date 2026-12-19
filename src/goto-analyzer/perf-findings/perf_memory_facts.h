@@ -307,8 +307,9 @@ struct perf_member_ordert
 };
 
 /// The order of the members of a struct that removes padding: the first
-/// \p fixed members stay in place (a base struct as the first member, a
-/// common initial sequence), the others are taken by decreasing alignment
+/// \p fixed members stay in place and together (a base struct as the
+/// first member, a common initial sequence), the others are taken by
+/// decreasing alignment
 /// (stably) and each is placed at the lowest offset where it fits with its
 /// own alignment, in a hole that an earlier member left (an aligned scalar
 /// typedef such as `typedef float VMfloat __attribute__((aligned(16)))`

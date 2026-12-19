@@ -994,7 +994,23 @@ private:
 
   /// \return the fix text of a reorder: the members in the proposed order
   ///   of \p layout (perf_type_layoutt::best_order)
-  std::string member_order(const perf_type_layoutt &layout) const;
+  std::string
+  member_order(const perf_type_layoutt &layout, std::size_t kept = 0) const;
+
+  /// The struct pointer casts of the model: tag -> the other struct tags
+  /// it is cast to or from, with the first such cast.
+  std::map<irep_idt, std::map<irep_idt, std::string>> casts;
+  /// Note in casts the struct pointer casts of \p expr in \p function.
+  void note_casts(
+    const irep_idt &function,
+    const exprt &expr,
+    const source_locationt &location);
+  /// \return how many leading members of the struct of \p layout a reorder
+  ///   must keep in place: the common initial sequence with a struct that
+  ///   it is cast to or from (PostgreSQL's nodes and Node, a NodeTag), or
+  ///   one if its first member is a struct it is cast to (a base struct
+  ///   as first member); \p why gets the cast
+  std::size_t kept_members(const perf_type_layoutt &layout, std::string &why);
 
   void layout_findings(
     const perf_type_layoutt &layout,
@@ -1612,6 +1628,8 @@ void layout_detectort::scan()
     {
       const goto_programt::instructiont *guard = previous;
       previous = &t;
+      t.apply([this, &f, &t](const exprt &e)
+              { note_casts(f.first, e, t.source_location()); });
       if(t.is_function_call())
       {
         scan_call(f.first, t);
@@ -2339,8 +2357,9 @@ layout_detectort::narrowed(const perf_type_layoutt &layout)
   return result;
 }
 
-std::string
-layout_detectort::member_order(const perf_type_layoutt &layout) const
+std::string layout_detectort::member_order(
+  const perf_type_layoutt &layout,
+  std::size_t kept) const
 {
   // the members sorted by decreasing alignment: the fix's wording when
   // the proposed order (perf_member_order) is that order
@@ -2370,6 +2389,14 @@ layout_detectort::member_order(const perf_type_layoutt &layout) const
       break;
     }
     result += (i == 0 ? "" : ", ") + id2string(layout.best_order[i]);
+  }
+  if(kept != 0)
+  {
+    return std::string{
+             kept == 1 ? "keep the first member in place"
+                       : "keep the first " + std::to_string(kept) +
+                           " members in place and together"} +
+           " and order the others by decreasing alignment (" + result + ")";
   }
   return (sorted == layout.best_order
             ? "order the members by decreasing alignment ("
@@ -2596,13 +2623,149 @@ void make_finding(
   finding.details = std::move(details);
 }
 
-void layout_detectort::layout_findings(
+void layout_detectort::note_casts(
+  const irep_idt &function,
+  const exprt &expr,
+  const source_locationt &location)
+{
+  const auto tag_of = [](const typet &t) -> std::optional<irep_idt>
+  {
+    if(t.id() != ID_pointer)
+      return {};
+    const typet &b = to_pointer_type(t).base_type();
+    if(b.id() != ID_struct_tag)
+      return {};
+    return to_struct_tag_type(b).get_identifier();
+  };
+  expr.visit_pre(
+    [&](const exprt &e)
+    {
+      if(e.id() != ID_typecast)
+        return;
+      const auto to = tag_of(e.type());
+      const auto from = tag_of(to_typecast_expr(e).op().type());
+      if(!to.has_value() || !from.has_value() || *to == *from)
+        return;
+      const std::string where = perf_aspace_display_name(function) + " at " +
+                                perf_aspace_location_text(location);
+      casts[*to].emplace(*from, where);
+      casts[*from].emplace(*to, where);
+    });
+}
+
+std::size_t layout_detectort::kept_members(
   const perf_type_layoutt &layout,
+  std::string &why)
+{
+  const auto entry = casts.find(layout.tag);
+  const symbolt *symbol = goto_model.symbol_table.lookup(layout.tag);
+  if(
+    entry == casts.end() || symbol == nullptr || symbol->type.id() != ID_struct)
+  {
+    return 0;
+  }
+  const auto members = [](const struct_typet &st)
+  {
+    std::vector<const struct_typet::componentt *> result;
+    for(const auto &c : st.components())
+    {
+      if(!c.get_is_padding())
+        result.push_back(&c);
+    }
+    return result;
+  };
+  const auto mine = members(to_struct_type(symbol->type));
+  std::size_t kept = 0;
+  for(const auto &other : entry->second)
+  {
+    const symbolt *o = goto_model.symbol_table.lookup(other.first);
+    if(o == nullptr || o->type.id() != ID_struct)
+      continue;
+    const auto theirs = members(to_struct_type(o->type));
+    std::size_t n = 0;
+    // the first member is the other struct (a base struct), or has (also
+    // through the first members of struct first members) the type of the
+    // other's first member (a NodeTag in an Expr, read through Node *)
+    std::vector<typet> chain;
+    for(const typet *t = mine.empty() ? nullptr : &mine.front()->type();
+        t != nullptr && chain.size() < 8;)
+    {
+      chain.push_back(*t);
+      const typet *next = nullptr;
+      if(t->id() == ID_struct_tag)
+      {
+        for(const auto &c : ns.follow_tag(to_struct_tag_type(*t)).components())
+        {
+          if(!c.get_is_padding())
+          {
+            next = &c.type();
+            break;
+          }
+        }
+      }
+      t = next;
+    }
+    for(const auto &t : chain)
+    {
+      if(
+        (t.id() == ID_struct_tag &&
+         to_struct_tag_type(t).get_identifier() == other.first) ||
+        (!theirs.empty() && t == theirs.front()->type()))
+      {
+        n = 1;
+      }
+    }
+    // the common initial sequence
+    std::size_t common = 0;
+    while(common < mine.size() && common < theirs.size() &&
+          mine[common]->type() == theirs[common]->type())
+    {
+      ++common;
+    }
+    // a common initial sequence of the whole other struct is a base (a
+    // struct with the other's members first)
+    n = std::max(n, common);
+    if(n > kept)
+    {
+      kept = n;
+      const perf_type_layoutt *l = facts.layout(other.first);
+      why = "it is cast to or from struct " +
+            (l != nullptr ? l->name : id2string(other.first)) + " (" +
+            other.second + ")";
+    }
+  }
+  return std::min(kept, mine.size());
+}
+
+void layout_detectort::layout_findings(
+  const perf_type_layoutt &original,
   std::vector<perf_findingt> &findings,
   std::vector<perf_findingt> &dropped)
 {
-  if(layout.abi == perf_abi_statust::SYSTEM)
+  if(original.abi == perf_abi_statust::SYSTEM)
     return;
+  // a reorder keeps the members that casts to other structs rely on: a
+  // base struct as first member, a common initial sequence (Hundt et al.'s
+  // CSTT; the L triage's legality-breaking orders)
+  perf_type_layoutt layout = original;
+  std::string kept_why;
+  const std::size_t kept =
+    layout.best < layout.size ? kept_members(layout, kept_why) : 0;
+  if(kept != 0)
+  {
+    const symbolt *symbol = goto_model.symbol_table.lookup(layout.tag);
+    const auto order =
+      perf_member_order(to_struct_type(symbol->type), layout.align, ns, kept);
+    layout.best = layout.size;
+    layout.best_order.clear();
+    if(order.has_value() && order->size < layout.size)
+    {
+      layout.best = order->size;
+      const auto &components = to_struct_type(symbol->type).components();
+      for(const std::size_t i : order->components)
+        layout.best_order.push_back(components[i].get_name());
+    }
+  }
   // sites in test directories are not counted (F-TEST), nor sites in
   // vendored code or headers of the build environment that the model's
   // own code does not reach (F-UNREACHED)
@@ -2642,6 +2805,21 @@ void layout_detectort::layout_findings(
 
   double factor = 1;
   std::vector<std::string> notes = type_notes(layout, factor);
+  if(kept != 0)
+  {
+    notes.push_back(
+      std::string{
+        kept == 1
+          ? "order: the first member stays"
+          : "order: the first " + std::to_string(kept) + " members stay"} +
+      " in place, because " + kept_why);
+  }
+  if(layout.static_instances > 0 && layout.best < layout.size)
+  {
+    notes.push_back(
+      "order: the static instances' initialisers must name the members "
+      "(designated initialisers) if they are positional");
+  }
 
   // L-pad and L-chunk
   std::vector<candidatet> pads;
@@ -2808,7 +2986,7 @@ void layout_detectort::layout_findings(
                     " so that the struct fits the allocator's next "
                     "smaller size class (" +
                     pad->narrowing + ", with the members reordered)"
-                : member_order(layout);
+                : member_order(layout, kept);
     perf_findingt finding;
     make_finding(
       layout,

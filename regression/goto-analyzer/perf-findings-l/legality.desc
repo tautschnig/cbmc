@@ -1,0 +1,28 @@
+CORE
+legality.c
+--perf-findings --perf-l-only --perf-show-small --perf-show-dropped
+^EXIT=0$
+^SIGNAL=0$
+^perf-findings: 1 findings, 2 dropped candidates
+^legality.c:21: L \[proven\] in : struct CoerceToDomain: 40 -> 32 bytes with the members sorted by alignment
+^  fix: keep the first member in place and order the others by decreasing alignment \(xpr, resulttype, arg, resulttypmod, resultcollid, coercionformat, location\)$
+^  note: order: the first member stays in place, because it is cast to or from struct Node \(main at legality.c:66\)$
+^  note: order: the static instances' initialisers must name the members \(designated initialisers\) if they are positional$
+^legality.c:67: dropped L candidate in main: struct filter: 40 -> 32 bytes$
+^  reason: the allocator's size class absorbs the saving: legality.c:67 \(glibc: 48 bytes either way\)$
+--
+^legality.c:\d+: L .*struct filter
+^  fix: .*\(arg, xpr,
+^warning
+--
+Orders that keep what casts rely on (the L triage of the Debian broad
+run: harp's filters cast to the operation they extend, PostgreSQL's nodes
+read through Node *). A struct cast to or from another keeps its common
+initial sequence with it, or its first member if that (or the first
+member of that, and so on) is the other struct or has the type of the
+other's first member, in place and together: CoerceToDomain keeps its
+Expr first (the order without the cast put a pointer first); harp's filter
+keeps its type and next, and the legal order (40 -> 32 bytes) no longer
+saves glibc chunk bytes, so it is a dropped candidate instead of 40 -> 24.
+Static instances get a note that positional initialisers must become
+designated.

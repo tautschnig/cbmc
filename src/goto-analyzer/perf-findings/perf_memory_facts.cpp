@@ -1364,6 +1364,10 @@ std::optional<perf_member_ordert> perf_member_order(
       holes.emplace_back(end, offset);
     placed.emplace_back(offset, m.index);
     end = offset + m.size;
+    // no member goes between the members kept in place: they stay a
+    // common initial sequence
+    if(k + 1 == fixed)
+      holes.clear();
   }
   std::stable_sort(
     placed.begin(),
