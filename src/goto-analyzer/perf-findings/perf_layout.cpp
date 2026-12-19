@@ -80,6 +80,9 @@ struct member_writest
   /// Element stores of characters loaded from another array or pointer in
   /// a loop whose bound is not a constant: a string copied by hand.
   std::size_t char_copies = 0;
+  /// Element stores of the constant zero (string terminators and resets,
+  /// `b[0] = '\0'`), counted also as element stores.
+  std::size_t zero_stores = 0;
   /// Calls that set bytes of the buffer (memset and bzero) or copy the
   /// whole buffer (memcpy and memmove of its size), counted also as byte
   /// copies or calls that may write it.
@@ -91,7 +94,7 @@ struct member_writest
   /// Add the facts of the full-size rules to the JSON object \p j of the
   /// buffer: `fullSize` (reads or writes of its size, with the size
   /// argument), `fills` (byte copies at a fill member), `charCopies`,
-  /// `valueSets`, `readOnlyCalls` (where not zero or empty).
+  /// `zeroStores`, `valueSets`, `readOnlyCalls` (where not zero or empty).
   void full_size_facts(json_objectt &j) const
   {
     if(!full_where.empty())
@@ -115,18 +118,20 @@ struct member_writest
     };
     count("elementStores", element_stores);
     count("charCopies", char_copies);
+    count("zeroStores", zero_stores);
     count("valueSets", value_sets);
     count("readOnlyCalls", read_only);
   }
 
   /// \return true if the only writers are element stores that are not
-  ///   characters copied from another object, plus memset, copies of the
+  ///   characters copied from another object (and not all of the constant
+  ///   zero, which terminate or reset strings), plus memset, copies of the
   ///   whole buffer and calls that only read it: a table filled by element
   ///   stores
   bool table_only() const
   {
-    return element_stores != 0 && char_copies == 0 && string_copies == 0 &&
-           formatted == 0 && input == 0 &&
+    return element_stores > zero_stores && char_copies == 0 &&
+           string_copies == 0 && formatted == 0 && input == 0 &&
            byte_copies + passed == value_sets + read_only;
   }
 
@@ -1694,6 +1699,8 @@ void layout_detectort::scan()
           ++writes[*member].element_stores;
           if(char_copy(f.first, f.second.body, t, *member))
             ++writes[*member].char_copies;
+          if(skip_typecast(t.assign_rhs()).is_zero())
+            ++writes[*member].zero_stores;
           continue;
         }
       }

@@ -1,0 +1,15 @@
+CORE
+terminator.c
+--perf-findings --perf-l-only --perf-show-small --perf-show-dropped
+^EXIT=0$
+^SIGNAL=0$
+^perf-findings: 1 findings, 0 dropped candidates
+^terminator.c:30: L \[proven\] in main: struct http: 256 of 280 bytes in 1 inline character buffers of at least 256 bytes \(_authstring\[256\]\)$
+--
+^.*dropped L candidate
+^warning
+--
+An inline buffer whose only element stores write the terminator (CUPS's
+http_t _authstring, reset with '\0' and filled through the authstring
+pointer member) is not a table filled by element stores (F-FULL's table
+rule): it is counted.
