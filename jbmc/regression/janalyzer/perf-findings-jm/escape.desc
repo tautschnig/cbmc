@@ -3,7 +3,7 @@ Escape1
 --no-lazy-methods --perf-findings --perf-jm-only --perf-show-small -cp target/classes
 ^EXIT=0$
 ^SIGNAL=0$
-^perf-findings: 4 findings, 0 dropped candidates
+^perf-findings: 5 findings, 0 dropped candidates
 ^Escape1\.java:62: J-M \[proven\] in Escape1\.all\(java\.lang\.String\[\]\): new Counter with Counter\.seen \(an ArrayList, never filled\)
 ^  note: the object is stored into an ArrayList \(add, Escape1\.java:62\) in each iteration$
 ^Escape1\.java:71: J-M \[proven\] in Escape1\.array\(int\): new Counter
@@ -12,6 +12,8 @@ Escape1
 ^  note: the object is stored into a field of a new Node \(Escape1\.java:82\) in each iteration$
 ^Escape1\.java:93: J-M \[proven\] in Escape1\.register\(java\.lang\.String\[\]\): new Counter
 ^  note: the object is passed to Escape1\.keep\(java\.lang\.Object\) \(Escape1\.java:93\) in each iteration$
+^Escape1\.java:108: J-M \[proven\] in Escape1\.steps\(java\.lang\.String\[\]\): new Step
+^  note: the object is registered by its method Step\.instantiate\(\) \(Escape1\.java:109\), which passes it to Escape1\.addStep\(Step\) \(Escape1\.java:131\) in each iteration$
 --
 in Escape1\.main
 in Escape1\.sizes
@@ -19,8 +21,9 @@ in Escape1\.track
 --
 A per-object finding needs a holder that keeps one object per iteration of
 the loop that allocates it: an insertion into a collection (all), an array
-store (array), a field of an object allocated in the same iteration (chain)
-or a call that may keep it (register). Not reported: a new handler per
+store (array), a field of an object allocated in the same iteration (chain),
+a call that may keep it (register) or a method of the object that registers
+it elsewhere (steps, as XML Calabash's XChoose.instantiate). Not reported: a new handler per
 command-line option assigned to one local and passed on after the loop
 (main, as metadata-extractor's ProcessAllImagesInFolderUtility.main), an
 object that does not outlive its iteration (sizes), and one stored into a

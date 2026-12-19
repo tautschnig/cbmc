@@ -585,14 +585,23 @@ private:
   ///   loop of \p allocation in \p f, the allocation of the local
   ///   \p object, if one does: in that loop, the object (or a copy) is
   ///   inserted into a collection, stored into an array, stored into a field
-  ///   of an object allocated in the same loop, or passed to a method that
-  ///   may keep it; not if it is only assigned to locals, stored into fields
+  ///   of an object allocated in the same loop, passed to a method that
+  ///   may keep it, or receives a call of a method of the model (its
+  ///   constructor included) that passes it on (passes_on_this); not if it
+  ///   is only assigned to locals, stored into fields
   ///   of other objects or static fields (overwritten in each iteration),
   ///   returned or used otherwise
   std::optional<std::string> per_iteration_holder(
     functiont &f,
     goto_programt::const_targett allocation,
     const irep_idt &object);
+  /// \return how the method \p method of the model passes its object
+  ///   (`this`) on, if it does: stores it into a field, an array or a
+  ///   collection, or passes it to a method other than a table operation or
+  ///   a constructor (`parent.addStep(this)`; a constructor that receives
+  ///   it builds a part of the object, `new Helper(this)`); returning it
+  ///   does not count
+  std::optional<std::string> passes_on_this(const irep_idt &method) const;
 
   /// \return a candidate of rule \p rule at \p at in \p f, for a
   ///   collection with origins \p receiver, with \p bytes per item against
@@ -2792,6 +2801,38 @@ jm_analysist::input_bound(functiont &f, goto_programt::const_targett site)
   return {};
 }
 
+std::optional<std::string>
+jm_analysist::passes_on_this(const irep_idt &method) const
+{
+  const auto callee = functions.find(method);
+  const auto body = goto_model.goto_functions.function_map.find(method);
+  if(
+    callee == functions.end() ||
+    body == goto_model.goto_functions.function_map.end() ||
+    body->second.parameter_identifiers.empty())
+  {
+    return {};
+  }
+  const irep_idt self = body->second.parameter_identifiers.front();
+  const auto records = uses(
+    callee->second,
+    [&self](const exprt &e)
+    { return e.id() == ID_symbol && to_symbol_expr(e).identifier() == self; });
+  if(const auto how = stored(callee->second, records, true))
+    return how;
+  for(const auto &record : records)
+  {
+    if(record.kind != uset::ARGUMENT || table_call(*record.at, ns).has_value())
+      continue;
+    const auto m = split_method(id2string(record.name));
+    if(m.has_value() && m->name == "<init>")
+      continue;
+    return "passes it to " + pretty(record.name) + " (" +
+           location_text(record.at) + ")";
+  }
+  return {};
+}
+
 std::optional<std::string> jm_analysist::per_iteration_holder(
   functiont &f,
   goto_programt::const_targett allocation,
@@ -2812,6 +2853,17 @@ std::optional<std::string> jm_analysist::per_iteration_holder(
     if(!loop.contains(record.at))
       continue;
     const std::string where = " (" + location_text(record.at) + ")";
+    // a method of the object (its constructor included) that registers it
+    // elsewhere (`parent.addStep(this)`)
+    if(record.kind == uset::RECEIVER && !table_call(*record.at, ns).has_value())
+    {
+      if(const auto how = passes_on_this(record.name))
+      {
+        return "registered by its method " + pretty(record.name) + where +
+               ", which " + *how + each;
+      }
+      continue;
+    }
     if(record.kind == uset::ARGUMENT)
     {
       if(const auto call = table_call(*record.at, ns))

@@ -97,6 +97,44 @@ public class Escape1
   {
     registry.add(o);
   }
+
+  // Positive: a method of the new object registers it with its parent, in
+  // each iteration (XML Calabash's XChoose.instantiate: new XWhen(...),
+  // whose instantiate calls parent.addStep(this))
+  public void steps(String[] names)
+  {
+    for(String n : names)
+    {
+      Step step = new Step(this);
+      step.instantiate();
+    }
+  }
+
+  void addStep(Step step)
+  {
+    registry.add(step);
+  }
+}
+
+class Step
+{
+  private final Escape1 parent;
+  private final List<String> inputs = new ArrayList<>();
+
+  Step(Escape1 parent)
+  {
+    this.parent = parent;
+  }
+
+  void instantiate()
+  {
+    parent.addStep(this);
+  }
+
+  int count()
+  {
+    return inputs.size();
+  }
 }
 
 interface Handler
