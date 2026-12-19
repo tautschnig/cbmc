@@ -1,0 +1,16 @@
+CORE
+unreached.c
+--perf-findings --perf-l-only --perf-show-small --perf-show-dropped
+^EXIT=0$
+^SIGNAL=0$
+^perf-findings: 1 findings, 0 dropped candidates
+^ThirdParty/cgns/cgns_internals.c:33: L \[proven\] in vtkcgns_link_new: struct cgns_link: 32 -> 24 bytes
+--
+^.*struct cgns_cperio
+^warning
+--
+Vendored code that the model's own code does not reach (F-UNREACHED of
+the L triage of the Debian broad run): vtk9 builds the CGNS mid-level
+reader into its vendored library, but its own readers do not call it, so
+the sites of cgi_read_integral are not counted; a vendored function that
+the program calls is.

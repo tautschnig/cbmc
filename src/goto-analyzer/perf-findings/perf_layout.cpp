@@ -700,6 +700,34 @@ bool in_test_directory(const std::string &file)
   }
 }
 
+/// \return true if the source file \p file is vendored code (a directory
+///   named ThirdParty, third_party, thirdparty, 3rdparty, 3rd-party,
+///   vendor or vendored in its path) or a header of the build environment
+///   (under /usr/include)
+bool foreign_file(const std::string &file)
+{
+  if(file.rfind("/usr/include/", 0) == 0)
+    return true;
+  static const std::set<std::string> directories{
+    "ThirdParty",
+    "third_party",
+    "thirdparty",
+    "3rdparty",
+    "3rd-party",
+    "vendor",
+    "vendored"};
+  std::size_t start = 0;
+  while(true)
+  {
+    const std::size_t slash = file.find('/', start);
+    if(slash == std::string::npos)
+      return false;
+    if(directories.count(file.substr(start, slash - start)) != 0)
+      return true;
+    start = slash + 1;
+  }
+}
+
 /// \return true if \p source is a descriptor limit
 bool descriptor_limit(const std::string &source)
 {
@@ -823,6 +851,11 @@ private:
   /// the trip counts computed, by site
   std::set<std::size_t> computed;
   /// functions that call pthread_getspecific, and the direct callers
+  /// Functions of vendored code or of headers under /usr/include that the
+  /// model's own code does not reach (F-UNREACHED): their allocation sites
+  /// are not counted.
+  std::set<irep_idt> unreached;
+  void compute_unreached();
   std::set<irep_idt> per_thread;
   std::map<irep_idt, std::set<irep_idt>> callers;
 
@@ -1430,6 +1463,93 @@ void layout_detectort::scan_call(
         ++writes[*member].read_only;
       }
     }
+  }
+}
+
+void layout_detectort::compute_unreached()
+{
+  const auto &functions = goto_model.goto_functions.function_map;
+  const auto file_of = [this](const irep_idt &f)
+  {
+    const symbolt *s = goto_model.symbol_table.lookup(f);
+    return s == nullptr ? std::string{} : id2string(s->location.get_file());
+  };
+  // only if some allocation site is in such code
+  std::set<irep_idt> foreign;
+  for(const auto &site : facts.sites())
+  {
+    if(foreign_file(file_of(site.function)))
+      foreign.insert(site.function);
+  }
+  if(foreign.empty())
+    return;
+  // the functions that the model's own code reaches: direct calls and
+  // functions whose address is taken (calls through pointers)
+  std::set<irep_idt> reached;
+  std::vector<irep_idt> work;
+  for(const auto &f : functions)
+  {
+    if(
+      f.second.body_available() &&
+      id2string(f.first).rfind(CPROVER_PREFIX, 0) != 0 &&
+      !foreign_file(file_of(f.first)) && reached.insert(f.first).second)
+    {
+      work.push_back(f.first);
+    }
+  }
+  while(!work.empty())
+  {
+    const auto f = functions.find(work.back());
+    work.pop_back();
+    if(f == functions.end() || !f->second.body_available())
+      continue;
+    for(const auto &t : f->second.body.instructions)
+    {
+      t.apply(
+        [&reached, &work](const exprt &e)
+        {
+          e.visit_pre(
+            [&reached, &work](const exprt &x)
+            {
+              if(
+                x.id() == ID_symbol && x.type().id() == ID_code &&
+                reached.insert(to_symbol_expr(x).get_identifier()).second)
+              {
+                work.push_back(to_symbol_expr(x).get_identifier());
+              }
+            });
+        });
+      if(t.is_function_call())
+      {
+        t.call_function().visit_pre(
+          [&reached, &work](const exprt &x)
+          {
+            if(
+              x.id() == ID_symbol && x.type().id() == ID_code &&
+              reached.insert(to_symbol_expr(x).get_identifier()).second)
+            {
+              work.push_back(to_symbol_expr(x).get_identifier());
+            }
+          });
+      }
+    }
+  }
+  // function addresses in the initial values of globals (dispatch tables)
+  for(const auto &entry : goto_model.symbol_table.symbols)
+  {
+    if(!entry.second.is_static_lifetime || entry.second.value.is_nil())
+      continue;
+    entry.second.value.visit_pre(
+      [&reached](const exprt &x)
+      {
+        if(x.id() == ID_symbol && x.type().id() == ID_code)
+          reached.insert(to_symbol_expr(x).get_identifier());
+      });
+  }
+  for(const auto &f : foreign)
+  {
+    if(reached.count(f) == 0)
+      unreached.insert(f);
   }
 }
 
@@ -2483,12 +2603,18 @@ void layout_detectort::layout_findings(
 {
   if(layout.abi == perf_abi_statust::SYSTEM)
     return;
-  // sites in test directories are not counted (F-TEST)
+  // sites in test directories are not counted (F-TEST), nor sites in
+  // vendored code or headers of the build environment that the model's
+  // own code does not reach (F-UNREACHED)
   std::vector<const perf_allocation_sitet *> sites;
   for(const auto *s : facts.sites_of(layout.tag))
   {
-    if(!in_test_directory(id2string(s->at->source_location().get_file())))
+    if(
+      !in_test_directory(id2string(s->at->source_location().get_file())) &&
+      unreached.count(s->function) == 0)
+    {
       sites.push_back(s);
+    }
   }
   const bool reorder = layout.best < layout.size;
   std::vector<const perf_inline_buffert *> large;
@@ -3240,6 +3366,7 @@ void layout_detectort::operator()(
   std::vector<perf_findingt> &dropped)
 {
   scan();
+  compute_unreached();
   for(const auto &entry : facts.layouts())
     layout_findings(entry.second, findings, dropped);
   reserve_findings(findings);
