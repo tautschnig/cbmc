@@ -70,9 +70,11 @@ Author: Michael Tautschnig
 /// or a configuration value (P-max, per request or connection, a loop
 /// with a large trip count, per element, static arrays of at least 1,000)
 /// and the saving is material (at least 1,024 bytes per instance, or at
-/// least 8 bytes and 10% of the instance's allocated bytes); small for few
-/// instances (one-off, set-up, small loops, freed in place) or a saving
-/// that is not material; unknown otherwise.
+/// least 8 bytes and 10% of the instance's allocated bytes), or if one
+/// instance that is not freed where it is allocated saves at least 1 MiB;
+/// small for few instances (one-off,
+/// set-up, small loops, freed in place) or a saving that is not material;
+/// unknown otherwise.
 ///
 /// Dropped candidates: reorders whose saving the allocator's size class
 /// absorbs (the memory probe's false cause), structs aligned to 64 bytes

@@ -785,6 +785,8 @@ struct instancest
   bool grows = false;
   /// Few instances: one-off, set-up, a small loop, freed in place.
   bool few = false;
+  /// Freed in the allocating function.
+  bool transient = false;
 };
 
 /// A P-max entry chosen for a site: the maximum, its value and the bytes
@@ -2254,6 +2256,7 @@ instancest layout_detectort::instances(
     r.count = std::max(1.0, r.count / 100);
     r.grows = false;
     r.few = true;
+    r.transient = true;
     r.text += "; freed in the allocating function (few live at once)";
   }
   else if(s.lazy && !s.per_element && !s.array)
@@ -2739,6 +2742,10 @@ perf_size_categoryt category_of(
 {
   const bool material = saving >= 1024 || (saving >= 8 && allocated > 0 &&
                                            saving * 10 >= allocated);
+  // a saving of 1 MiB in one instance that lives on is large without more
+  // of them (tstools' PCR buffer, one per reader and process)
+  if(saving >= 1048576 && !instances.transient)
+    return perf_size_categoryt::LARGE;
   if(instances.few || !material)
     return perf_size_categoryt::SMALL;
   return instances.grows ? perf_size_categoryt::LARGE
