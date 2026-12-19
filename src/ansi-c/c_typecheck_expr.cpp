@@ -42,6 +42,7 @@ Author: Daniel Kroening, kroening@kroening.com
 #include "padding.h"
 #include "type2name.h"
 
+#include <algorithm>
 #include <sstream>
 
 void c_typecheck_baset::typecheck_expr(exprt &expr)

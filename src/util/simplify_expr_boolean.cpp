@@ -15,6 +15,7 @@ Author: Daniel Kroening, kroening@kroening.com
 #include "namespace.h"
 #include "std_expr.h"
 
+#include <algorithm>
 #include <unordered_set>
 
 simplify_exprt::resultt<> simplify_exprt::simplify_boolean(const exprt &expr)

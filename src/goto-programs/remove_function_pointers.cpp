@@ -31,6 +31,8 @@ Author: Daniel Kroening, kroening@kroening.com
 #include "remove_const_function_pointers.h"
 #include "remove_skip.h"
 
+#include <algorithm>
+
 class remove_function_pointerst
 {
 public:

@@ -15,6 +15,8 @@ Author: Diffblue Ltd
 
 #include <goto-programs/goto_model.h>
 
+#include <algorithm>
+
 template <class T, typename C>
 class loop_analysist;
 
