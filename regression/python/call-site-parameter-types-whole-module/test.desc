@@ -1,0 +1,18 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+The types of an unannotated function's parameters are inferred from its
+call sites, and a name's type from its bindings, over every node of the
+module with each node's scope (PLR 4.2.2): a call site in a display, a
+comprehension, an f-string, a lambda, a keyword argument or a starred
+display, and a binding by tuple unpacking, a chained assignment or an
+annotated assignment were missed by the partial walk, so f's parameter
+was typed str from `f("s")` and the hidden call sites' ints became some
+str (`log[1] != 10` proven: false proofs of lines 20-25 and 28 at
+43e67a737c5); a parameter is no longer the module variable of its name.

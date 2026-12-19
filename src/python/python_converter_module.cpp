@@ -2176,6 +2176,49 @@ bool python_convertert::convert()
     // (b) only; (a) keeps the original conservative shapes.
     std::map<std::string, typet> name_agreed;
     std::set<std::string> name_conflict;
+    // The scopes of the module (PLR 4.2.2): the module, each function and
+    // lambda, each class body, each comprehension, with their local names
+    // and global / nonlocal declarations. A name is keyed by the scope
+    // whose variable it denotes: a parameter `a` of one function is not
+    // the module's `a`.
+    struct scopet
+    {
+      std::string parent;
+      bool is_class = false;
+      bool is_comprehension = false;
+      std::set<std::string> locals, globals, nonlocals;
+    };
+    std::map<std::string, scopet> scopes;
+    scopes[""];
+    std::string current_scope;
+    // The scope whose variable `nm` is, bound (\p binding) or read in
+    // current_scope; empty when it is no variable of the module (a
+    // built-in, an undefined name).
+    std::function<std::string(const std::string &, bool)> name_key =
+      [&](const std::string &nm, bool binding) -> std::string
+    {
+      std::string sc = current_scope;
+      // a walrus in a comprehension binds in the scope around it
+      if(binding)
+        while(!sc.empty() && scopes[sc].is_comprehension)
+          sc = scopes[sc].parent;
+      const scopet &here = scopes[sc];
+      if(here.globals.count(nm))
+        return std::string{"\x1f"} + nm;
+      bool outward = here.nonlocals.count(nm) > 0;
+      if(binding && !outward)
+        return sc + "\x1f" + nm;
+      for(std::string x = outward ? here.parent : sc;;)
+      {
+        const scopet &xs = scopes[x];
+        // a class body's names are not visible from its methods
+        if((x == sc || !xs.is_class) && xs.locals.count(nm))
+          return x + "\x1f" + nm;
+        if(x.empty())
+          return std::string{};
+        x = xs.parent;
+      }
+    };
     // Module functions with a scalar return annotation and no None result.
     std::map<std::string, typet> module_scalar_returns;
     for(const auto &stmt : as_array(body))
@@ -2266,8 +2309,10 @@ bool python_convertert::convert()
     {
       if(is_node_type(arg, "Name"))
       {
-        const std::string nm = json_string(json_member(arg, "id"));
-        if(name_conflict.count(nm))
+        // (the variable the name denotes in the scope being read)
+        const std::string nm =
+          name_key(json_string(json_member(arg, "id")), false);
+        if(nm.empty() || name_conflict.count(nm))
           return typet{};
         auto it = name_agreed.find(nm);
         if(it == name_agreed.end())
@@ -2493,177 +2538,311 @@ bool python_convertert::convert()
         ++i;
       }
     };
-    std::function<void(const jsont &)> walk_expr = [&](const jsont &n)
+    // Every node of the module, at any depth (statements, expressions,
+    // displays, comprehensions, f-strings, lambdas, keyword arguments,
+    // decorators, defaults), with the scope it is evaluated in: a partial
+    // walk missed the call sites and the bindings it did not visit, which
+    // typed a parameter or a name from the sites it saw (`a = 1;
+    // a, b = "s", 2; f(a)` inferred an int).
+    std::function<void(
+      const jsont &, const std::function<void(const jsont &)> &)>
+      each_node;
+    auto enter = [&](
+                   const jsont &n,
+                   const char *kind,
+                   const std::function<void()> &visit_inside)
     {
-      record_call(n);
-      if(is_node_type(n, "Call"))
-      {
-        walk_expr(json_member(n, "func"));
-        const jsont &cargs = json_member(n, "args");
-        if(cargs.is_array())
-          for(const auto &a : as_array(cargs))
-            walk_expr(a);
-      }
-      else if(is_node_type(n, "BinOp"))
-      {
-        walk_expr(json_member(n, "left"));
-        walk_expr(json_member(n, "right"));
-      }
-      else if(is_node_type(n, "BoolOp"))
-      {
-        const jsont &vs = json_member(n, "values");
-        if(vs.is_array())
-          for(const auto &v : as_array(vs))
-            walk_expr(v);
-      }
-      else if(is_node_type(n, "Compare"))
-      {
-        walk_expr(json_member(n, "left"));
-        const jsont &cs = json_member(n, "comparators");
-        if(cs.is_array())
-          for(const auto &c : as_array(cs))
-            walk_expr(c);
-      }
-      else if(is_node_type(n, "UnaryOp"))
-        walk_expr(json_member(n, "operand"));
-      else if(is_node_type(n, "Subscript"))
-      {
-        walk_expr(json_member(n, "value"));
-        walk_expr(json_member(n, "slice"));
-      }
-      else if(is_node_type(n, "Attribute"))
-        walk_expr(json_member(n, "value"));
-      else if(is_node_type(n, "IfExp"))
-      {
-        walk_expr(json_member(n, "test"));
-        walk_expr(json_member(n, "body"));
-        walk_expr(json_member(n, "orelse"));
-      }
+      const std::string id =
+        current_scope + "/" + kind +
+        std::to_string(reinterpret_cast<std::uintptr_t>(&n));
+      scopet &sc = scopes[id];
+      sc.parent = current_scope;
+      sc.is_class = std::string{kind} == "class";
+      sc.is_comprehension = std::string{kind} == "comp";
+      const std::string saved = current_scope;
+      current_scope = id;
+      visit_inside();
+      current_scope = saved;
     };
-    std::function<void(const jsont &)> walk_body = [&](const jsont &b)
+    each_node =
+      [&](const jsont &n, const std::function<void(const jsont &)> &fn) -> void
     {
-      if(!b.is_array())
+      if(n.is_array())
+      {
+        for(const auto &e : as_array(n))
+          each_node(e, fn);
         return;
-      for(const auto &s : as_array(b))
+      }
+      if(!n.is_object())
+        return;
+      fn(n);
+      const bool def =
+        is_node_type(n, "FunctionDef") || is_node_type(n, "AsyncFunctionDef");
+      const bool cls = is_node_type(n, "ClassDef");
+      const bool lam = is_node_type(n, "Lambda");
+      const bool comp =
+        is_node_type(n, "ListComp") || is_node_type(n, "SetComp") ||
+        is_node_type(n, "DictComp") || is_node_type(n, "GeneratorExp");
+      if(def || cls || lam)
       {
-        if(is_node_type(s, "Assign"))
+        // decorators, defaults, bases, annotations: in the enclosing scope
+        for(const auto &[k, v] : to_json_object(n))
         {
-          // Feed the Name agree-rule (single Name targets only).
-          const jsont &tgts = json_member(s, "targets");
-          if(tgts.is_array() && as_array(tgts).size() == 1)
+          if(k == "body" || !(v.is_object() || v.is_array()))
+            continue;
+          // (the parameters themselves bind inside: only their defaults
+          // and annotations are read here)
+          if(k == "args" && v.is_object())
           {
-            const jsont &t0 = *as_array(tgts).begin();
-            if(is_node_type(t0, "Name"))
-            {
-              const std::string nm = json_string(json_member(t0, "id"));
-              if(!name_conflict.count(nm))
+            for(const auto &[ak, av] : to_json_object(v))
+              if(av.is_object() || av.is_array())
+                each_node(av, fn);
+          }
+          else
+            each_node(v, fn);
+        }
+        enter(
+          n,
+          def   ? "def"
+          : cls ? "class"
+                : "lambda",
+          [&]()
+          {
+            if(def || lam)
+              fn(json_member(n, "args")); // its parameters bind here
+            each_node(json_member(n, "body"), fn);
+          });
+        return;
+      }
+      if(comp)
+      {
+        // the first iterable is evaluated in the enclosing scope
+        const jsont &gens = json_member(n, "generators");
+        if(gens.is_array() && !as_array(gens).empty())
+          each_node(json_member(*as_array(gens).begin(), "iter"), fn);
+        enter(
+          n,
+          "comp",
+          [&]()
+          {
+            bool first = true;
+            if(gens.is_array())
+              for(const auto &g : as_array(gens))
               {
-                typet rt = infer_arg_rec(json_member(s, "value"), true);
-                auto it = name_agreed.find(nm);
-                if(rt.id().empty())
-                {
-                  name_conflict.insert(nm);
-                  if(it != name_agreed.end())
-                    name_agreed.erase(it);
-                }
-                else if(it == name_agreed.end())
-                  name_agreed[nm] = rt;
-                else if(it->second != rt)
-                {
-                  name_conflict.insert(nm);
-                  name_agreed.erase(it);
-                }
+                fn(g);
+                each_node(json_member(g, "target"), fn);
+                if(!first)
+                  each_node(json_member(g, "iter"), fn);
+                each_node(json_member(g, "ifs"), fn);
+                first = false;
               }
-            }
-          }
-          walk_expr(json_member(s, "value"));
-        }
-        else if(is_node_type(s, "AnnAssign"))
-          walk_expr(json_member(s, "value"));
-        else if(is_node_type(s, "AugAssign"))
-        {
-          // A += / /= etc. can CHANGE a name's type (n /= 2 makes n
-          // float); poison the name rather than guess -- a wrong
-          // agreed type would flow into the unannotated-param
-          // INFERENCE (a pun risk), unlike the distrust direction
-          // which only ever widens.
-          const jsont &at = json_member(s, "target");
-          if(is_node_type(at, "Name"))
-          {
-            const std::string nm = json_string(json_member(at, "id"));
-            name_conflict.insert(nm);
-            name_agreed.erase(nm);
-          }
-          walk_expr(json_member(s, "value"));
-        }
-        else if(is_node_type(s, "Return"))
-          walk_expr(json_member(s, "value"));
-        else if(is_node_type(s, "Expr"))
-          walk_expr(json_member(s, "value"));
-        else if(is_node_type(s, "Assert"))
-        {
-          walk_expr(json_member(s, "test"));
-          walk_expr(json_member(s, "msg"));
-        }
-        // Recurse into block-bearing statements.
+            for(const char *k : {"elt", "key", "value"})
+              each_node(json_member(n, k), fn);
+          });
+        return;
+      }
+      for(const auto &[k, v] : to_json_object(n))
+        if(v.is_object() || v.is_array())
+          each_node(v, fn);
+    };
+    // The names each construct binds, by the scope they bind in.
+    std::function<void(
+      const jsont &, const std::function<void(const std::string &)> &)>
+      target_names =
+        [&](
+          const jsont &t, const std::function<void(const std::string &)> &bind)
+    {
+      if(is_node_type(t, "Name"))
+        bind(json_string(json_member(t, "id")));
+      else if(is_node_type(t, "Tuple") || is_node_type(t, "List"))
+      {
+        const jsont &es = json_member(t, "elts");
+        if(es.is_array())
+          for(const auto &e : as_array(es))
+            target_names(e, bind);
+      }
+      else if(is_node_type(t, "Starred"))
+        target_names(json_member(t, "value"), bind);
+    };
+    // \p single: the Name of a one-target Assign or of an AnnAssign with a
+    // value (its value's type is recorded), \p bind: any other binding
+    auto bindings_of =
+      [&](
+        const jsont &n,
+        const std::function<void(const std::string &, const jsont &)> &single,
+        const std::function<void(const std::string &)> &bind)
+    {
+      if(is_node_type(n, "Assign"))
+      {
+        const jsont &tgts = json_member(n, "targets");
         if(
-          is_node_type(s, "If") || is_node_type(s, "While") ||
-          is_node_type(s, "For") || is_node_type(s, "With") ||
-          is_node_type(s, "Try") || is_node_type(s, "FunctionDef") ||
-          is_node_type(s, "AsyncFunctionDef") || is_node_type(s, "ClassDef"))
+          tgts.is_array() && as_array(tgts).size() == 1 &&
+          is_node_type(*as_array(tgts).begin(), "Name"))
+          single(
+            json_string(json_member(*as_array(tgts).begin(), "id")),
+            json_member(n, "value"));
+        else if(tgts.is_array())
+          for(const auto &t : as_array(tgts))
+            target_names(t, bind);
+      }
+      else if(is_node_type(n, "AnnAssign"))
+      {
+        const jsont &t = json_member(n, "target");
+        if(is_node_type(t, "Name"))
         {
-          if(is_node_type(s, "If") || is_node_type(s, "While"))
-            walk_expr(json_member(s, "test"));
-          // For-loop / with-as bindings: poison the bound names (the
-          // element/enter types are not tracked here).
-          if(is_node_type(s, "For"))
-          {
-            const jsont &ft = json_member(s, "target");
-            std::function<void(const jsont &)> poison =
-              [&](const jsont &t) -> void
-            {
-              if(is_node_type(t, "Name"))
-              {
-                const std::string nm = json_string(json_member(t, "id"));
-                name_conflict.insert(nm);
-                name_agreed.erase(nm);
-              }
-              else if(is_node_type(t, "Tuple"))
-              {
-                const jsont &es = json_member(t, "elts");
-                if(es.is_array())
-                  for(const auto &e : as_array(es))
-                    poison(e);
-              }
-            };
-            poison(ft);
-          }
-          if(is_node_type(s, "With"))
-          {
-            const jsont &witems = json_member(s, "items");
-            if(witems.is_array())
-              for(const auto &wi : as_array(witems))
-              {
-                const jsont &ov = json_member(wi, "optional_vars");
-                if(is_node_type(ov, "Name"))
-                {
-                  const std::string nm = json_string(json_member(ov, "id"));
-                  name_conflict.insert(nm);
-                  name_agreed.erase(nm);
-                }
-              }
-          }
-          walk_body(json_member(s, "body"));
-          walk_body(json_member(s, "orelse"));
-          walk_body(json_member(s, "finalbody"));
-          const jsont &handlers = json_member(s, "handlers");
-          if(handlers.is_array())
-            for(const auto &h : as_array(handlers))
-              walk_body(json_member(h, "body"));
+          if(!json_member(n, "value").is_null())
+            single(json_string(json_member(t, "id")), json_member(n, "value"));
+          else
+            bind(json_string(json_member(t, "id")));
         }
       }
+      else if(
+        is_node_type(n, "AugAssign") || is_node_type(n, "For") ||
+        is_node_type(n, "AsyncFor") || is_node_type(n, "comprehension"))
+        target_names(json_member(n, "target"), bind);
+      else if(is_node_type(n, "With") || is_node_type(n, "AsyncWith"))
+      {
+        const jsont &items = json_member(n, "items");
+        if(items.is_array())
+          for(const auto &wi : as_array(items))
+            target_names(json_member(wi, "optional_vars"), bind);
+      }
+      else if(is_node_type(n, "Delete"))
+      {
+        const jsont &tgts = json_member(n, "targets");
+        if(tgts.is_array())
+          for(const auto &t : as_array(tgts))
+            target_names(t, bind);
+      }
+      else if(
+        is_node_type(n, "ExceptHandler") || is_node_type(n, "MatchAs") ||
+        is_node_type(n, "MatchStar") || is_node_type(n, "FunctionDef") ||
+        is_node_type(n, "AsyncFunctionDef") || is_node_type(n, "ClassDef"))
+      {
+        if(json_member(n, "name").is_string())
+          bind(json_string(json_member(n, "name")));
+      }
+      else if(is_node_type(n, "MatchMapping"))
+      {
+        if(json_member(n, "rest").is_string())
+          bind(json_string(json_member(n, "rest")));
+      }
+      else if(is_node_type(n, "Import") || is_node_type(n, "ImportFrom"))
+      {
+        const jsont &names = json_member(n, "names");
+        if(names.is_array())
+          for(const auto &al : as_array(names))
+          {
+            const std::string as = json_member(al, "asname").is_string()
+                                     ? json_string(json_member(al, "asname"))
+                                     : json_string(json_member(al, "name"));
+            if(as != "*")
+              bind(as.substr(0, as.find('.')));
+          }
+      }
+      else if(is_node_type(n, "arguments"))
+      {
+        for(const char *k : {"posonlyargs", "args", "kwonlyargs"})
+        {
+          const jsont &as = json_member(n, k);
+          if(as.is_array())
+            for(const auto &x : as_array(as))
+              bind(json_string(json_member(x, "arg")));
+        }
+        for(const char *k : {"vararg", "kwarg"})
+          if(json_member(n, k).is_object())
+            bind(json_string(json_member(json_member(n, k), "arg")));
+      }
     };
-    walk_body(body);
+    // Pass 0: each scope's locals and declarations (a name bound anywhere
+    // in a function is local to all of it).
+    each_node(
+      body,
+      [&](const jsont &n)
+      {
+        if(is_node_type(n, "Global") || is_node_type(n, "Nonlocal"))
+        {
+          const jsont &names = json_member(n, "names");
+          if(names.is_array())
+            for(const auto &x : as_array(names))
+              (is_node_type(n, "Global") ? scopes[current_scope].globals
+                                         : scopes[current_scope].nonlocals)
+                .insert(json_string(x));
+        }
+      });
+    auto add_local = [&](const std::string &nm, bool walrus)
+    {
+      std::string sc = current_scope;
+      if(walrus)
+        while(!sc.empty() && scopes[sc].is_comprehension)
+          sc = scopes[sc].parent;
+      scopet &here = scopes[sc];
+      if(here.globals.count(nm))
+        scopes[""].locals.insert(nm);
+      else if(!here.nonlocals.count(nm))
+        here.locals.insert(nm);
+    };
+    each_node(
+      body,
+      [&](const jsont &n)
+      {
+        if(is_node_type(n, "NamedExpr"))
+          target_names(
+            json_member(n, "target"),
+            [&](const std::string &nm) { add_local(nm, true); });
+        else
+          bindings_of(
+            n,
+            [&](const std::string &nm, const jsont &) { add_local(nm, false); },
+            [&](const std::string &nm) { add_local(nm, false); });
+      });
+    // Pass 1: the agree-rule (flow-insensitive): a one-Name assignment
+    // records its value's type, any other binding makes the variable
+    // unknown; repeated until no variable changes, as a value may read
+    // another (`a = b`).
+    auto poison = [&](const std::string &key)
+    {
+      if(key.empty())
+        return;
+      name_conflict.insert(key);
+      name_agreed.erase(key);
+    };
+    for(std::size_t before = std::size_t(-1); before != name_conflict.size();)
+    {
+      before = name_conflict.size();
+      name_agreed.clear();
+      each_node(
+        body,
+        [&](const jsont &n)
+        {
+          if(is_node_type(n, "NamedExpr"))
+          {
+            target_names(
+              json_member(n, "target"),
+              [&](const std::string &nm) { poison(name_key(nm, true)); });
+            return;
+          }
+          bindings_of(
+            n,
+            [&](const std::string &nm, const jsont &value)
+            {
+              const std::string key = name_key(nm, true);
+              if(key.empty() || name_conflict.count(key))
+                return;
+              const typet rt = infer_arg_rec(value, true);
+              auto it = name_agreed.find(key);
+              if(rt.id().empty())
+                poison(key);
+              else if(it == name_agreed.end())
+                name_agreed[key] = rt;
+              else if(it->second != rt)
+                poison(key);
+            },
+            [&](const std::string &nm) { poison(name_key(nm, true)); });
+        });
+    }
+    // Pass 2: every call site, with the final agreement of the names.
+    each_node(body, record_call);
     // Move agreed inferences into the persistent map. A class-instance
     // inference requires EVERY call site to pass an instance of that class
     // (an unknown argument could be anything; treating it as the class
