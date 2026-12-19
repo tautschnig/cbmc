@@ -1,0 +1,24 @@
+CORE
+abi.c
+--perf-findings --perf-l-only --perf-show-small --perf-show-dropped --perf-installed-headers abi-installed.txt
+^EXIT=0$
+^SIGNAL=0$
+^perf-findings: 2 findings, 0 dropped candidates
+^abi.c:21: L \[proven\] in station_seen: struct station: 56 -> 40 bytes
+^  score: 1600$
+^  note: declared in the installed header abi.h, but no exported function of this model takes or returns the type \(also through pointers and members\): a reorder does not change this model's interface$
+^abi.c:11: L \[proven\] in handle_open: struct handle: 56 -> 40 bytes
+^  score: 160$
+^  note: public ABI: the struct is declared in the installed header abi.h; the fix needs an ABI change
+--
+^warning
+--
+The ABI status of a struct in an installed header (the L triage of the
+Debian broad run: aircrack-ng installs station.h, but no installed
+library takes ST_info): the ABI note and its rank factor of 0.1 apply
+only if an exported function of the model (the ELF file's exports, or a
+library's public functions when those are not known) takes or returns the
+type, also through pointers, arrays and members. A library function
+returns struct handle (ranked down); struct station is only used inside
+the library (not ranked down). For a program whose exports are not known
+the status is kept as before.

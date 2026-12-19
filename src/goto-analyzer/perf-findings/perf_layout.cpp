@@ -821,8 +821,13 @@ public:
     const goto_modelt &goto_model,
     const namespacet &ns,
     perf_memory_factst &facts,
-    std::vector<perf_string_representationt> strings)
-    : goto_model{goto_model}, ns{ns}, facts{facts}, strings{std::move(strings)}
+    std::vector<perf_string_representationt> strings,
+    const std::optional<std::set<irep_idt>> &exported)
+    : goto_model{goto_model},
+      ns{ns},
+      facts{facts},
+      strings{std::move(strings)},
+      exported{exported}
   {
   }
 
@@ -838,6 +843,16 @@ private:
   const namespacet &ns;
   perf_memory_factst &facts;
   std::vector<perf_string_representationt> strings;
+  /// The functions the ELF file exports, if known.
+  const std::optional<std::set<irep_idt>> &exported;
+  /// The struct and union tags of the model's interface, once computed.
+  std::optional<std::set<irep_idt>> interface;
+  /// \return true if \p tag is in the interface of the model: a type of a
+  ///   parameter or the result of an exported function (the ELF file's
+  ///   exports, or the public functions of a library if those are not
+  ///   known), also through pointers, arrays and the members of structs
+  ///   and unions there; nothing for a program whose exports are not known
+  std::optional<bool> in_interface(const irep_idt &tag);
 
   /// display name of a struct tag -> tag
   std::map<std::string, irep_idt> tags_by_name;
@@ -2486,11 +2501,82 @@ std::string layout_detectort::member_order(
          result + ")";
 }
 
+std::optional<bool> layout_detectort::in_interface(const irep_idt &tag)
+{
+  if(!exported.has_value() && facts.program())
+    return {};
+  if(!interface.has_value())
+  {
+    interface.emplace();
+    std::vector<typet> work;
+    for(const auto &f : goto_model.goto_functions.function_map)
+    {
+      const symbolt *symbol = goto_model.symbol_table.lookup(f.first);
+      if(
+        symbol == nullptr || symbol->type.id() != ID_code ||
+        (exported.has_value()
+           ? exported->count(f.first) == 0
+           : symbol->is_file_local || !f.second.body_available()))
+      {
+        continue;
+      }
+      const code_typet &type = to_code_type(symbol->type);
+      work.push_back(type.return_type());
+      for(const auto &p : type.parameters())
+        work.push_back(p.type());
+    }
+    while(!work.empty())
+    {
+      const typet t = work.back();
+      work.pop_back();
+      if(t.id() == ID_pointer)
+        work.push_back(to_pointer_type(t).base_type());
+      else if(t.id() == ID_array)
+        work.push_back(to_array_type(t).element_type());
+      else if(t.id() == ID_code)
+      {
+        work.push_back(to_code_type(t).return_type());
+        for(const auto &p : to_code_type(t).parameters())
+          work.push_back(p.type());
+      }
+      else if(t.id() == ID_struct_tag || t.id() == ID_union_tag)
+      {
+        const irep_idt &id = to_tag_type(t).get_identifier();
+        if(!interface->insert(id).second)
+          continue;
+        const symbolt *s = goto_model.symbol_table.lookup(id);
+        if(
+          s != nullptr &&
+          (s->type.id() == ID_struct || s->type.id() == ID_union))
+        {
+          for(const auto &c : to_struct_union_type(s->type).components())
+            work.push_back(c.type());
+        }
+      }
+    }
+  }
+  return interface->count(tag) != 0;
+}
+
 std::vector<std::string>
 layout_detectort::type_notes(const perf_type_layoutt &layout, double &factor)
 {
   std::vector<std::string> notes;
-  if(layout.abi == perf_abi_statust::INSTALLED)
+  const std::optional<bool> api = layout.abi == perf_abi_statust::INSTALLED
+                                    ? in_interface(layout.tag)
+                                    : std::optional<bool>{};
+  if(api.has_value() && !*api)
+  {
+    // an installed header, but no interface of this model uses the type
+    // (aircrack-ng installs station.h, but no installed library takes
+    // ST_info)
+    notes.push_back(
+      "declared in the installed header " + layout.file +
+      ", but no exported function of this model takes or returns the type "
+      "(also through pointers and members): a reorder does not change "
+      "this model's interface");
+  }
+  else if(layout.abi == perf_abi_statust::INSTALLED)
   {
     notes.push_back(
       "public ABI: the struct is declared in the installed header " +
@@ -3656,7 +3742,8 @@ void perf_layout_findings(
     ns,
     facts,
     perf_memory_string_representations(
-      goto_model, ns, function_pointers, exported)};
+      goto_model, ns, function_pointers, exported),
+    exported};
   const std::size_t before = findings.size();
   const std::size_t dropped_before = dropped.size();
   detector(findings, dropped);
