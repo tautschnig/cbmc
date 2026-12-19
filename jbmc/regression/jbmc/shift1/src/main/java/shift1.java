@@ -212,4 +212,83 @@ class shift1
       break;
     }
   }
+
+  // All operands are local constants, so that symex and the simplifier rather
+  // than the SAT back end evaluate the shifts. The locals are not final, so
+  // that javac does not fold the shifts.
+  public static void constantOperands(int k)
+  {
+    int one = 1;
+    int imin = Integer.MIN_VALUE;
+    int im1 = -1;
+    long lone = 1L;
+    long lmin = Long.MIN_VALUE;
+    long lm1 = -1L;
+    int d32 = 32, d33 = 33, d64 = 64, d65 = 65, dm1 = -1;
+    switch (k)
+    {
+    case 0: assert (one << d33) == 2; break;
+    case 1: assert (imin >> d33) == 0xc0000000; break;
+    case 2: assert (im1 >>> d33) == 0x7fffffff; break;
+    case 3: assert (lone << d65) == 2L; break;
+    case 4: assert (lmin >> d65) == 0xc000000000000000L; break;
+    case 5: assert (lm1 >>> d65) == 0x7fffffffffffffffL; break;
+    case 6: assert (one << dm1) == Integer.MIN_VALUE; break;
+    case 7: assert (imin >> dm1) == -1; break;
+    case 8: assert (im1 >>> dm1) == 1; break;
+    case 9: assert (lone << dm1) == Long.MIN_VALUE; break;
+    case 10: assert (lmin >> dm1) == -1L; break;
+    case 11: assert (lm1 >>> dm1) == 1L; break;
+    case 12: assert (imin >> d32) == imin; break;
+    case 13: assert (im1 >>> d32) == -1; break;
+    case 14: assert (lmin >> d64) == lmin; break;
+    case 15: assert (lm1 >>> d64) == -1L; break;
+
+    // byte, short and char are shifted as int, then narrowed (i2b, i2s, i2c)
+    case 16:
+    {
+      byte b = -1;
+      b >>>= d33;
+      assert b == -1;
+      break;
+    }
+    case 17:
+    {
+      char c = 0xffff;
+      c >>= d33;
+      assert c == 0x7fff;
+      break;
+    }
+    case 18:
+    {
+      short s = 16;
+      s >>= d33;
+      assert s == 8;
+      break;
+    }
+
+    // a long distance is narrowed to int (l2i) before the shift
+    case 19:
+    {
+      long dl = 0x100000021L;
+      assert (one << dl) == 2;
+      break;
+    }
+    case 20:
+    {
+      long dl = 0x100000041L;
+      assert (lmin >> dl) == 0xc000000000000000L;
+      break;
+    }
+    case 21:
+    {
+      long dl = 0x100000021L;
+      assert (im1 >>> dl) == 0x7fffffff;
+      break;
+    }
+
+    default:
+      break;
+    }
+  }
 }

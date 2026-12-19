@@ -1,0 +1,14 @@
+CORE
+shift1.constantOperands
+-cp target/classes
+^Generated \d+ VCC\(s\), 0 remaining after simplification$
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+All operands are constants, so that the simplifier rather than the SAT back end
+evaluates the shifts (test.desc covers the SAT back end). Each case is on its
+own path, selected by the nondeterministic k, so that one failing assertion
+cannot hide another.
