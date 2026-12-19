@@ -283,6 +283,52 @@ collection_row(const std::string &method, const std::string &parameters)
   return {};
 }
 
+/// The methods that Vector (and Stack) keep from JDK 1.0 beside the List
+/// methods: the same operations under other names, and Stack's.
+std::optional<rowt>
+legacy_vector_row(const std::string &method, const std::string &parameters)
+{
+  const bool object = parameters == "(Ljava/lang/Object;)";
+  if(method == "addElement" && object)
+    return row(opt::PUSH);
+  // insertElementAt(item, index): the position is the second argument
+  if(method == "insertElementAt" && parameters == "(Ljava/lang/Object;I)")
+    return positional(opt::INSERT, 2);
+  if(method == "removeElementAt" && parameters == "(I)")
+    return positional(opt::REMOVE, 1);
+  // a search and a removal, as remove(Object)
+  if(method == "removeElement" && object)
+    return row(opt::REMOVE);
+  if(method == "removeAllElements" && parameters == "()")
+    return row(opt::CLEAR);
+  if(
+    (method == "elementAt" && parameters == "(I)") ||
+    (method == "setElementAt" && parameters == "(Ljava/lang/Object;I)") ||
+    ((method == "firstElement" || method == "lastElement") &&
+     parameters == "()"))
+  {
+    return row(opt::CONSTANT);
+  }
+  if(method == "elements" && parameters == "()")
+    return view();
+  if(method == "copyInto" && parameters == "([Ljava/lang/Object;)")
+    return row(opt::WALK);
+  if(
+    (method == "indexOf" || method == "lastIndexOf") &&
+    parameters == "(Ljava/lang/Object;I)")
+  {
+    return row(opt::WALK);
+  }
+  // Stack
+  if(method == "pop" && parameters == "()")
+    return row(opt::POP);
+  if(method == "empty" && parameters == "()")
+    return row(opt::IS_EMPTY);
+  if(method == "search" && object)
+    return row(opt::WALK);
+  return {};
+}
+
 /// \return the row of \p method with \p parameters for \p kind
 std::optional<rowt>
 table_row(kindt kind, const std::string &method, const std::string &parameters)
@@ -347,11 +393,22 @@ table_row(kindt kind, const std::string &method, const std::string &parameters)
       return r;
     }
     if(
+      linked &&
       (method == "addFirst" || method == "addLast" || method == "offer" ||
        method == "offerFirst" || method == "offerLast" || method == "push") &&
       object)
     {
-      return linked ? deque(opt::PUSH) : rowt{};
+      return deque(opt::PUSH);
+    }
+    // Stack.push and Java 21's addLast append; the other deque insertions
+    // are not methods of the array-backed lists (no row, as for any method
+    // that the table does not describe)
+    if(!linked && (method == "push" || method == "addLast") && object)
+      return row(opt::PUSH);
+    if(kind == kindt::ARRAY_LIST)
+    {
+      if(auto r = legacy_vector_row(method, parameters))
+        return r;
     }
     if(
       linked && parameters == "()" &&
@@ -453,6 +510,12 @@ table_row(kindt kind, const std::string &method, const std::string &parameters)
       return row(opt::POP);
     if(method == "containsValue" && object)
       return row(opt::WALK);
+    // Hashtable's (and ConcurrentHashMap's) contains is containsValue;
+    // elements() and keys() enumerate the values and the keys
+    if(method == "contains" && object)
+      return row(opt::WALK);
+    if((method == "elements" || method == "keys") && parameters == "()")
+      return view();
     if(method == "clear" && parameters == "()")
       return row(opt::CLEAR);
     return {};

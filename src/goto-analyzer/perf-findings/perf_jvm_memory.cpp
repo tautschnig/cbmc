@@ -1434,6 +1434,9 @@ stored_arguments(const table_callt &call, std::size_t arguments)
     result.emplace_back(1, "element");
   else if(call.parameters == "(ILjava/lang/Object;)" && arguments >= 3)
     result.emplace_back(2, "element");
+  // Vector.insertElementAt(item, index)
+  else if(call.parameters == "(Ljava/lang/Object;I)" && arguments >= 3)
+    result.emplace_back(1, "element");
   return result;
 }
 
@@ -2303,6 +2306,22 @@ void jm_analysist::per_object()
   {
     for(const auto &use : entry.second)
     {
+      // a call on the collection that the table does not describe (Vector's
+      // setSize, Collections.addAll, a method of a subclass) may fill it;
+      // the methods of Object (and the monitor of `synchronized`) do not
+      const use_recordt &record = use.second;
+      const auto method = split_method(id2string(record.name));
+      if(
+        record.kind == uset::RECEIVER &&
+        !table_call(*record.at, ns).has_value() &&
+        (!method.has_value() || (method->name != "<init>" &&
+                                 method->class_name != "java.lang.Object")))
+      {
+        exclusions[entry.first] =
+          "receives a call that the collection table does not describe (" +
+          pretty(record.name) + ", " + location_text(record.at) + ")";
+        break;
+      }
       if(const auto how = escape(*use.first, {use.second}))
       {
         escapes[entry.first] = *how;

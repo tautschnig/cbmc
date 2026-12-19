@@ -1,0 +1,30 @@
+CORE
+Legacy1
+--no-lazy-methods --perf-findings --perf-jm --perf-no-gating -cp target/classes
+^EXIT=0$
+^SIGNAL=0$
+^Legacy1\.java:19: J-M \[proven\] in Legacy1\.collect\(long\[\]\): addElement of a boxed Long element
+^Legacy1\.java:26: J-M \[proven\] in Legacy1\.defer\(long\[\]\): push of a boxed Long element
+^Legacy1\.java:34: J-M \[proven\] in Legacy1\.prepend\(long\[\]\): insertElementAt of a boxed Long element
+^Legacy1\.java:111: J-M \[proven\] in Legacy1\.plain\(int\): new Plain with Plain\.notes \(a Vector, never filled\)
+^Legacy1\.java:34: F7 \[proven\] in Legacy1\.prepend\(long\[\]\): insertElementAt
+^Legacy1\.java:44: F9 \[proven\] in Legacy1\.drain\(java\.util\.Vector\): removeElementAt
+^Legacy1\.java:54: F7 \[proven\] in Legacy1\.reverse\(java\.lang\.String\[\]\): insertElementAt
+--
+in Legacy1\.buttons
+in Legacy1\.elements
+in Legacy1\.slots
+in Legacy1\.sum
+in Legacy1\.total
+--
+The legacy methods of Vector and Stack (addElement, insertElementAt,
+removeElementAt, elementAt, firstElement, elements, push, pop, ...) and of
+Hashtable (contains, elements, keys) are operations of the collection table:
+J-M sees their insertions (boxed items appended with addElement, pushed onto
+a Stack, inserted with insertElementAt), the loop detectors their shifts
+(removeElementAt(0), insertElementAt(x, 0)), and constant-time access
+(elementAt) and enumerations are not reported. Per-object: a Vector filled
+with addElement by a method other than the constructor (jcsp's ActiveButton,
+Button), by another class (Cinderella's PGElement, Element), or by a call that
+the table does not describe (Vector.setSize, Sized) is not reported; one that
+nothing fills (Plain) is.
