@@ -946,6 +946,23 @@ pool_class_of_names(const std::string &tag, const std::string &member)
   return perf_pool_classt::UNKNOWN;
 }
 
+/// \return true if the function \p name reads a message or a file into
+///   its arguments (`ndr_pull_uint32`, `msg_recv`, `decode_header`)
+static bool is_input_name(const std::string &name)
+{
+  for(const auto &w : perf_aspace_name_words(name))
+  {
+    if(
+      w == "pull" || w == "read" || w == "recv" || w == "decode" ||
+      w == "unpack" || w == "unmarshal" || w == "deserialize" ||
+      w == "deserialise" || w == "fread")
+    {
+      return true;
+    }
+  }
+  return false;
+}
+
 /// \return true if \p name runs a function once per process
 bool is_once_call(const irep_idt &name)
 {
@@ -1880,6 +1897,10 @@ private:
   /// apart from its default (perf_pmaxt::set_by): `table` or `option`, for
   /// the P-max provenance.
   std::map<std::string, std::string> set_by_keys;
+  /// The globals and members whose address is passed to a function that
+  /// pulls, reads, receives or decodes a message into it: values of the
+  /// input, not maxima (for the P-max provenance).
+  std::set<std::string> input_keys;
   std::map<std::string, std::vector<perf_pmaxt>> pmax_cache;
   std::set<std::string> pmax_in_progress;
   /// The instructions that define each local (assignments and call
@@ -2089,8 +2110,8 @@ private:
   /// \return the maxima whose value the global or member \p key (named \p
   ///   name, of type \p type) holds: those of the values assigned to it,
   ///   else the variable itself if its name or its structure says it is
-  ///   configured; none for pointers, retry counts, byte limits and
-  ///   capacities that grow
+  ///   configured; none for pointers, retry counts, byte limits, numbers
+  ///   of processors, values read from a message and capacities that grow
   std::vector<perf_pmaxt> variable_pmax(
     const std::string &key,
     const std::string &name,
@@ -2419,6 +2440,19 @@ void perf_memory_analysist::collect()
           // takes is set by it (`opt_add(..., &config->max_qps)`)
           if(!callee.empty() && is_config_name(callee))
             note_set_by(arguments[i], "option");
+          else if(!callee.empty() && is_input_name(name))
+          {
+            // `ndr_pull_uint32(ndr, NDR_SCALARS, &r->maxret)`: the value is
+            // read from the message
+            const exprt &arg = skip_typecast(arguments[i]);
+            if(arg.id() == ID_address_of)
+            {
+              const std::string k =
+                variable_key(to_address_of_expr(arg).object());
+              if(!k.empty())
+                input_keys.insert(k);
+            }
+          }
         }
       }
       else if(t->is_assign())
@@ -6757,7 +6791,8 @@ std::vector<perf_pmaxt> perf_memory_analysist::variable_pmax(
   }
   if(
     type.id() == ID_pointer || type.id() == ID_array || is_retry_name(name) ||
-    is_byte_name(name) || cpus || grows_capacity(key))
+    is_byte_name(name) || cpus || input_keys.count(key) != 0 ||
+    grows_capacity(key))
   {
     pmax_in_progress.erase(key);
     return pmax_cache[key] = {};
@@ -7313,6 +7348,15 @@ void perf_memory_analysist::compute_pmax(
   // chunk, a pool's extension) is not sized for a maximum
   if(!pmax_growth(site).empty())
     return;
+  // nor are the arrays of a message in generated NDR pull code (Samba's
+  // pidl output): their counts are those of the message
+  if(
+    perf_aspace_display_name(site.function).rfind("ndr_pull_", 0) == 0 ||
+    id2string(site.at->source_location().get_file()).find("gen_ndr/") !=
+      std::string::npos)
+  {
+    return;
+  }
   std::set<std::pair<std::string, std::string>> seen;
   const auto add = [&](std::vector<perf_pmaxt> list, const std::string &in)
   {

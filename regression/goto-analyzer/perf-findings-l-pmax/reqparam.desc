@@ -1,0 +1,17 @@
+CORE
+reqparam.c
+--perf-findings --perf-l-only --perf-show-small --perf-show-dropped
+^EXIT=0$
+^SIGNAL=0$
+^perf-findings: 1 findings, 0 dropped candidates
+^reqparam.c:\d+: L \[proven\] in server_init: 1 allocation in server_init sized by the maximum max_clients \(configured-max\): 64 bytes per slot, 32,768 bytes at 512 slots$
+--
+^reqparam.c:\d+: L .* in (ndr_pull_wsp_crowseekbybookmark|parse_message):
+^warning
+--
+Counts read from the message being parsed are not maxima, even where other
+code assigns them a constant: the arrays of generated NDR pull code
+(Samba's ndr_pull_wsp_crowseekbybookmark, whose maxret the client sets),
+and a member whose address a receive function fills. Reported: a maximum
+with a default that a configuration reader sets (read_config_int is a
+configuration function, not a message reader).
