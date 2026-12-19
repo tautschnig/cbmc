@@ -59,7 +59,8 @@ void solver(
     frame.reset();
 
   // We start with I = P.
-  frames[property.frame.index].add_invariant(property.condition);
+  // It contains no renamed nondeterminism symbols.
+  frames[property.frame.index].add_invariant(property.condition, 0);
 
   for(unsigned iteration = 0; true; iteration++)
   {

@@ -125,9 +125,12 @@ inductiveness_resultt inductiveness_check(
      &address_taken,
      &solver_options,
      &ns](
-      const symbol_exprt &symbol, exprt invariant, const workt::patht &path) {
-      auto frame_ref = find_frame(frame_map, symbol);
-      auto &f = frames[frame_ref.index];
+      const symbol_exprt &symbol, exprt invariant, const workt &propagated_work)
+  {
+    // propagated_work is the work item whose obligation was propagated
+    const auto &path = propagated_work.path;
+    auto frame_ref = find_frame(frame_map, symbol);
+    auto &f = frames[frame_ref.index];
 
 #if 0
       if(solver_options.verbose)
@@ -137,77 +140,89 @@ inductiveness_resultt inductiveness_check(
       }
 #endif
 
+    if(solver_options.verbose)
+    {
+      // print the current invariants and obligations in the frame
+      for(const auto &invariant : f.invariants)
+      {
+        std::cout << consolet::faint << consolet::blue;
+        std::cout << 'I' << std::setw(2) << frame_ref.index << ' ';
+        std::cout << format(invariant);
+        std::cout << consolet::reset << '\n';
+      }
+      for(const auto &obligation : f.obligations)
+      {
+        std::cout << consolet::faint << consolet::blue;
+        std::cout << 'O' << std::setw(2) << frame_ref.index << ' ';
+        std::cout << format(obligation);
+        std::cout << consolet::reset << '\n';
+      }
+    }
+
+    if(solver_options.verbose)
+      std::cout << "\u2192" << consolet::faint << std::setw(2)
+                << frame_ref.index << consolet::reset << ' ';
+
+    // trivially true?
+    if(invariant == true)
+    {
       if(solver_options.verbose)
-      {
-        // print the current invariants and obligations in the frame
-        for(const auto &invariant : f.invariants)
-        {
-          std::cout << consolet::faint << consolet::blue;
-          std::cout << 'I' << std::setw(2) << frame_ref.index << ' ';
-          std::cout << format(invariant);
-          std::cout << consolet::reset << '\n';
-        }
-        for(const auto &obligation : f.obligations)
-        {
-          std::cout << consolet::faint << consolet::blue;
-          std::cout << 'O' << std::setw(2) << frame_ref.index << ' ';
-          std::cout << format(obligation);
-          std::cout << consolet::reset << '\n';
-        }
-      }
-
+        std::cout << "trivial\n";
+    }
+    else if(is_subsumed(
+              f.invariants_set,
+              f.obligations_set,
+              f.auxiliaries_set,
+              invariant,
+              address_taken,
+              solver_options.verbose,
+              ns))
+    {
       if(solver_options.verbose)
-        std::cout << "\u2192" << consolet::faint << std::setw(2)
-                  << frame_ref.index << consolet::reset << ' ';
+        std::cout << "subsumed " << format(invariant) << '\n';
+    }
+    else if(count_frame(path, frame_ref) > solver_options.loop_limit)
+    {
+      // loop limit exceeded, drop it
+      if(solver_options.verbose)
+        std::cout << consolet::red << "dropped" << consolet::reset << ' '
+                  << format(invariant) << '\n';
+      dropped.emplace_back(
+        frame_ref, invariant, path, propagated_work.nondet_base);
+    }
+    else
+    {
+      // propagate
+      if(solver_options.verbose)
+        std::cout << format(invariant) << '\n';
 
-      // trivially true?
-      if(invariant == true)
-      {
-        if(solver_options.verbose)
-          std::cout << "trivial\n";
-      }
-      else if(is_subsumed(
-                f.invariants_set,
-                f.obligations_set,
-                f.auxiliaries_set,
-                invariant,
-                address_taken,
-                solver_options.verbose,
-                ns))
-      {
-        if(solver_options.verbose)
-          std::cout << "subsumed " << format(invariant) << '\n';
-      }
-      else if(count_frame(path, frame_ref) > solver_options.loop_limit)
-      {
-        // loop limit exceeded, drop it
-        if(solver_options.verbose)
-          std::cout << consolet::red << "dropped" << consolet::reset << ' '
-                    << format(invariant) << '\n';
-        dropped.emplace_back(frame_ref, invariant, path);
-      }
-      else
-      {
-        // propagate
-        if(solver_options.verbose)
-          std::cout << format(invariant) << '\n';
+      // store in frame
+      frames[frame_ref.index].add_obligation(invariant);
 
-        // store in frame
-        frames[frame_ref.index].add_obligation(invariant);
-
-        // add to queue
-        auto new_path = path;
-        new_path.push_back(frame_ref);
-        queue.emplace_back(f.ref, std::move(invariant), std::move(new_path));
-      }
-    };
+      // add to queue
+      auto new_path = path;
+      new_path.push_back(frame_ref);
+      queue.emplace_back(
+        f.ref,
+        std::move(invariant),
+        std::move(new_path),
+        propagated_work.nondet_base);
+    }
+  };
 
   // stick invariants into the queue
   for(std::size_t frame_index = 0; frame_index < frames.size(); frame_index++)
   {
     frame_reft frame_ref(frame_index);
-    for(auto &cond : frames[frame_index].invariants)
-      queue.emplace_back(frame_ref, cond, workt::patht{frame_ref});
+    const auto &frame = frames[frame_index];
+    for(std::size_t i = 0; i < frame.invariants.size(); i++)
+    {
+      queue.emplace_back(
+        frame_ref,
+        frame.invariants[i],
+        workt::patht{frame_ref},
+        frame.invariant_nondet_bases[i]);
+    }
   }
 
   // clean up the obligations

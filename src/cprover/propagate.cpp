@@ -13,13 +13,17 @@ Author: Daniel Kroening, dkr@amazon.com
 
 #include <util/console.h>
 #include <util/format_expr.h>
+#include <util/invariant.h>
 #include <util/simplify_expr.h>
 
+#include "free_symbols.h"
 #include "simplify_state_expr.h"
 #include "state.h"
 
 #include <iomanip>
 #include <iostream>
+#include <optional>
+#include <unordered_set>
 
 void propagate(
   const std::vector<framet> &frames,
@@ -27,7 +31,7 @@ void propagate(
   const std::unordered_set<symbol_exprt, irep_hash> &address_taken,
   bool verbose,
   const namespacet &ns,
-  const std::function<void(const symbol_exprt &, exprt, const workt::patht &)>
+  const std::function<void(const symbol_exprt &, exprt, const workt &)>
     &propagator)
 {
   auto &f = frames[work.frame.index];
@@ -41,6 +45,10 @@ void propagate(
     std::cout << consolet::reset << '\n';
   }
 
+  // the identifiers of the symbols that occur free in the obligation,
+  // computed when the first constraint with nondeterministic choices needs it
+  std::optional<std::unordered_set<irep_idt>> invariant_symbols;
+
   for(const auto &original_implication : f.implications)
   {
     // Rename the nondeterministic choices this constraint quantifies over
@@ -48,10 +56,35 @@ void propagate(
     // traverses the same instruction twice -- which the loop limit allows --
     // would propagate an obligation in which two independent choices are
     // forced to be equal, and that obligation is weaker than the one the
-    // property needs.  The number of frames on the path identifies this step
-    // of the propagation, and is also what counterexample() uses to recover
-    // the renaming.
-    const auto implication = original_implication.renamed(work.path.size());
+    // property needs.  workt::traversal gives the number that identifies
+    // this step of the derivation, which is also what counterexample() uses
+    // to recover the renaming.
+    const auto implication =
+      original_implication.renamed(work.traversal(work.path.size() - 1));
+
+    // The renamed choices must be fresh: one that already occurs in the
+    // obligation stands for another, earlier choice, and identifying the two
+    // weakens the obligation, which would make a SUCCESS verdict unsound.
+    if(!implication.nondet_symbols.empty())
+    {
+      if(!invariant_symbols.has_value())
+      {
+        invariant_symbols.emplace();
+        free_symbols(
+          work.invariant,
+          [&invariant_symbols](const symbol_exprt &s)
+          { invariant_symbols->insert(s.identifier()); });
+      }
+
+      for(const auto &symbol : implication.nondet_symbols)
+      {
+        INVARIANT(
+          invariant_symbols->find(symbol.identifier()) ==
+            invariant_symbols->end(),
+          "renamed nondeterminism symbol " + id2string(symbol.identifier()) +
+            " must not occur in the obligation that is propagated");
+      }
+    }
 
     if(verbose)
     {
@@ -82,7 +115,7 @@ void propagate(
       // Sxx(ς) ⇒ Syy(ς[update])
       auto &state = to_symbol_expr(
         to_function_application_expr(implication.lhs).function());
-      propagator(state, simplified2, work.path);
+      propagator(state, simplified2, work);
     }
     else if(
       implication.lhs.id() == ID_and &&
@@ -95,7 +128,7 @@ void propagate(
       auto cond1 = to_and_expr(implication.lhs).op1();
       auto cond2 = implies_exprt(cond1, simplified2);
       auto simplified = simplify_expr(cond2, ns);
-      propagator(state, simplified, work.path);
+      propagator(state, simplified, work);
     }
   }
 }

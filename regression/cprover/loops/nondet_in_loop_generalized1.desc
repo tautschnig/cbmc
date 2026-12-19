@@ -1,0 +1,19 @@
+CORE
+nondet_in_loop_generalized1.c
+--no-safety
+^EXIT=(6|10)$
+^SIGNAL=0$
+^\[main\.assertion\.1\] line \d+ property 1: (DROPPED|REFUTED)$
+--
+SUCCESS
+^Invariant check failed$
+--
+The first inductiveness check drops an obligation that contains a renamed
+nondeterministic choice, and generalization keeps that choice in the new
+candidate invariant of the loop head.  The next inductiveness check must not
+hand out the same name for a fresh choice when it propagates that invariant
+through the loop: doing so identifies two independent choices, the candidate
+invariant becomes inductive, and the failing property is reported as
+SUCCESS.  The engine currently gives up; REFUTED would also be correct.
+nondet_in_loop_generalized2.desc is the same program with an unwinding that
+gives a counterexample.

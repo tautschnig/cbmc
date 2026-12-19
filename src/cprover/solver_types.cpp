@@ -33,17 +33,18 @@ void framet::add_auxiliary(exprt invariant)
   }
 }
 
-void framet::add_invariant(exprt invariant)
+void framet::add_invariant(exprt invariant, std::size_t nondet_base)
 {
   if(invariant.id() == ID_and)
   {
     for(const auto &conjunct : to_and_expr(invariant).operands())
-      add_invariant(conjunct);
+      add_invariant(conjunct, nondet_base);
   }
   else
   {
     invariants_set.insert(invariant);
     invariants.push_back(std::move(invariant));
+    invariant_nondet_bases.push_back(nondet_base);
   }
 }
 

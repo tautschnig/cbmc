@@ -1,0 +1,15 @@
+CORE
+nondet_in_loop_generalized3.c
+--no-safety
+^EXIT=(6|10)$
+^SIGNAL=0$
+^\[main\.assertion\.1\] line \d+ property 1: (DROPPED|REFUTED)$
+--
+SUCCESS
+^Invariant check failed$
+--
+Like nondet_in_loop_generalized1.desc, but the candidate invariant with the
+renamed choice is in the frame of the property itself.  The program depends
+on the frame layout, as the collision needs two uses of the constraint at the
+same depth: swapping the branches of the if gives DROPPED even without the
+fix.

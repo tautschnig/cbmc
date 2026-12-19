@@ -56,6 +56,11 @@ public:
   std::vector<exprt> invariants;
   std::unordered_set<exprt, irep_hash> invariants_set;
 
+  /// For each element of \ref invariants, the \ref workt::nondet_base its
+  /// propagation starts from: no number larger than this occurs in the
+  /// renamed nondeterminism symbols of the invariant.
+  std::vector<std::size_t> invariant_nondet_bases;
+
   // inferred obligations
   std::vector<exprt> obligations;
   std::unordered_set<exprt, irep_hash> obligations_set;
@@ -105,13 +110,21 @@ public:
   source_locationt source_location = source_locationt::nil();
 
   void add_auxiliary(exprt);
-  void add_invariant(exprt);
+
+  /// Add a candidate invariant.
+  /// \param invariant: the invariant, which is split into its conjuncts
+  /// \param nondet_base: an upper bound for the numbers
+  ///   \ref implicationt::renamed used for the nondeterminism symbols that
+  ///   occur in \p invariant; 0 if there are none
+  void add_invariant(exprt invariant, std::size_t nondet_base);
+
   void add_obligation(exprt);
 
   void reset()
   {
     invariants.clear();
     invariants_set.clear();
+    invariant_nondet_bases.clear();
     obligations.clear();
     obligations_set.clear();
     auxiliaries.clear();
@@ -185,10 +198,15 @@ struct workt
 {
   using patht = std::vector<frame_reft>;
 
-  workt(frame_reft __frame, exprt __invariant, patht __path)
+  workt(
+    frame_reft __frame,
+    exprt __invariant,
+    patht __path,
+    std::size_t __nondet_base)
     : frame(std::move(__frame)),
       invariant(std::move(__invariant)),
-      path(std::move(__path))
+      path(std::move(__path)),
+      nondet_base(__nondet_base)
   {
   }
 
@@ -197,6 +215,25 @@ struct workt
   exprt invariant;
 
   patht path;
+
+  /// An upper bound for the numbers used in the renamed nondeterminism
+  /// symbols in the invariant the derivation of this work item started from.
+  /// It is 0 for a property, and larger for a candidate invariant that
+  /// generalization built from an obligation, which may contain such symbols.
+  std::size_t nondet_base;
+
+  /// The number that propagate() passes to framet::implicationt::renamed when
+  /// it propagates the obligation at path[path_index] backwards along
+  /// the implications into that frame.  The numbers increase along the path
+  /// and are larger than \ref nondet_base, so every use of a constraint on
+  /// one derivation gets nondeterminism symbols that do not already occur in
+  /// the obligation.  counterexample() uses the same numbers to recover the
+  /// choices.
+  /// \param path_index: an index into \ref path
+  std::size_t traversal(std::size_t path_index) const
+  {
+    return nondet_base + path_index + 1;
+  }
 };
 
 #endif // CPROVER_CPROVER_SOLVER_TYPES_H

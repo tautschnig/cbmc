@@ -132,7 +132,13 @@ void generalization(
   if(disjuncts.size() < frequencies.size())
   {
     auto new_invariant = disjunction(disjuncts);
-    frame.add_invariant(new_invariant);
+    // The disjuncts are taken from the dropped obligation, which may contain
+    // nondeterminism symbols that propagate() renamed with numbers up to the
+    // one it used for the step that produced the obligation.  Propagating
+    // the new invariant must not hand out these names again, or a fresh
+    // choice would be identified with one the invariant already talks about.
+    frame.add_invariant(
+      new_invariant, dropped.traversal(dropped.path.size() - 1));
     if(solver_options.verbose)
       std::cout << consolet::yellow << "NI " << format(new_invariant)
                 << consolet::reset << '\n';

@@ -119,23 +119,18 @@ propertyt::tracet counterexample(
   std::size_t heap_object_counter = 0;
 
   // work.path goes backwards, we want a forwards trace
-  std::size_t path_index = work.path.size();
-
-  for(auto r_it = work.path.rbegin(); r_it != work.path.rend(); ++r_it)
+  for(std::size_t path_index = work.path.size(); path_index-- > 0;)
   {
-    // The index of *r_it in work.path, which is the number of frames the
-    // path had when propagate() traversed the constraints that lead into
-    // this frame, minus one.
-    --path_index;
-
-    const auto &frame = frames[r_it->index];
+    const auto &frame_ref = work.path[path_index];
+    const auto &frame = frames[frame_ref.index];
     propertyt::trace_statet state;
-    state.frame = *r_it;
+    state.frame = frame_ref;
 
     for(auto &original_implication : frame.implications)
     {
       // the renaming propagate() used for this step of the propagation
-      const auto implication = original_implication.renamed(path_index + 1);
+      const auto implication =
+        original_implication.renamed(work.traversal(path_index));
 
       if(implication.rhs.arguments().size() != 1)
         continue;
