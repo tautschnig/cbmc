@@ -89,7 +89,8 @@ public:
     /// given use of the constraint.  Two uses with distinct \p traversal
     /// numbers get distinct symbols, and hence independent choices.
     /// \param traversal: a number that identifies the use of this constraint
-    /// \return the constraint with \ref nondet_symbols renamed
+    /// \return the constraint with \ref nondet_symbols renamed, in its
+    ///   formulas and in its \ref nondet_symbols alike
     implicationt renamed(std::size_t traversal) const;
 
     implies_exprt as_expr() const

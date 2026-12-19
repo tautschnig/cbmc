@@ -67,23 +67,28 @@ framet::implicationt framet::implicationt::renamed(std::size_t traversal) const
     return *this;
 
   std::map<irep_idt, exprt> substitutions;
+  std::vector<symbol_exprt> new_nondet_symbols;
+  new_nondet_symbols.reserve(nondet_symbols.size());
 
   for(const auto &symbol : nondet_symbols)
   {
-    auto new_identifier =
-      id2string(symbol.get_identifier()) + '!' + std::to_string(traversal);
-    substitutions.emplace(
-      symbol.get_identifier(), symbol_exprt(new_identifier, symbol.type()));
+    new_nondet_symbols.emplace_back(
+      id2string(symbol.identifier()) + '!' + std::to_string(traversal),
+      symbol.type());
+    substitutions.emplace(symbol.identifier(), new_nondet_symbols.back());
   }
 
-  auto new_lhs = substitute_symbols(substitutions, lhs);
-  auto new_rhs = substitute_symbols(substitutions, rhs);
+  implicationt result = *this;
 
-  return implicationt(
-    new_lhs.has_value() ? std::move(*new_lhs) : lhs,
-    new_rhs.has_value() ? to_function_application_expr(std::move(*new_rhs))
-                        : rhs,
-    nondet_symbols);
+  if(auto new_lhs = substitute_symbols(substitutions, lhs))
+    result.lhs = std::move(*new_lhs);
+
+  if(auto new_rhs = substitute_symbols(substitutions, rhs))
+    result.rhs = std::move(to_function_application_expr(*new_rhs));
+
+  result.nondet_symbols = std::move(new_nondet_symbols);
+
+  return result;
 }
 
 frame_mapt build_frame_map(const std::vector<framet> &frames)
