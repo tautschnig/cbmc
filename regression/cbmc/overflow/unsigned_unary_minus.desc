@@ -7,5 +7,21 @@ unsigned_unary_minus.c
 ^\[.*\] line .* arithmetic overflow on unsigned unary minus in -one: FAILURE$
 ^\[main\.assertion\.1\] .*: SUCCESS$
 ^\[main\.assertion\.2\] .*: SUCCESS$
-^\*\* 1 of 4 failed
+^\[.*\] line .* arithmetic overflow on unsigned - in 0u - zero: SUCCESS$
+^\[.*\] line .* arithmetic overflow on unsigned - in 0u - one: FAILURE$
+^\[.*\] line 25 arithmetic overflow on unsigned unary minus in -u: SUCCESS$
+^\[.*\] line 27 arithmetic overflow on unsigned unary minus in -u: FAILURE$
+^\[main\.assertion\.3\] .*: SUCCESS$
+^\[.*\] line .* arithmetic overflow on unsigned unary minus in -w: FAILURE$
+^\[.*\] line .* arithmetic overflow on unsigned unary minus in -1u: FAILURE$
+^\*\* 6 of 12 failed
 --
+unary minus in -narrow
+^\[.*\] line 41 arithmetic
+--
+Unary minus on an unsigned operand overflows for every non-zero operand, just
+like 0u - x. The volatile operands are constants to symbolic execution, so the
+simplifier decides their properties; u and w are nondeterministic, so their
+properties reach the solver. The operand of -narrow is promoted to int, so
+--unsigned-overflow-check does not apply to it, and the pragma suppresses the
+check for the negation on line 41.
