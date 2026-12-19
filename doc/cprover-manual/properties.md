@@ -132,6 +132,13 @@ The goto-instrument program supports these checks:
 | `--uninitialized-check`      |  add checks for uninitialized locals (experimental)  |
 | `--error-label label`        |  check that given label is unreachable               |
 
+The unsigned overflow check treats a result as an overflow when the
+mathematical result is not representable in the unsigned type, even though C
+defines the wrap-around. This includes unary minus: `-x` is reported for every
+non-zero unsigned `x`, including constants such as `-1u`, in the same way as
+`0u - x`. Write `~0u` for an all-ones constant, or disable the check for
+intended wrap-around using the pragmas described below.
+
 As all of these checks apply across the entire input program, we may wish to
 disable or enable them for selected statements in the program.
 For example, unsigned overflows can be expected and acceptable in certain
