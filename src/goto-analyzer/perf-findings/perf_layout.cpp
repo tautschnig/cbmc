@@ -681,6 +681,25 @@ std::string leaf_name(const std::string &text)
   return leaf;
 }
 
+/// \return true if the source file \p file is in a test directory
+///   (`test`, `tests`, `testbed`, `testsuite`, `unittests`): test programs,
+///   whose allocations are not a program's memory (F-TEST)
+bool in_test_directory(const std::string &file)
+{
+  static const std::set<std::string> directories{
+    "test", "tests", "testbed", "testsuite", "unittests", "unit-tests"};
+  std::size_t start = 0;
+  while(true)
+  {
+    const std::size_t slash = file.find('/', start);
+    if(slash == std::string::npos)
+      return false;
+    if(directories.count(file.substr(start, slash - start)) != 0)
+      return true;
+    start = slash + 1;
+  }
+}
+
 /// \return true if \p source is a descriptor limit
 bool descriptor_limit(const std::string &source)
 {
@@ -2464,8 +2483,13 @@ void layout_detectort::layout_findings(
 {
   if(layout.abi == perf_abi_statust::SYSTEM)
     return;
-  const std::vector<const perf_allocation_sitet *> sites =
-    facts.sites_of(layout.tag);
+  // sites in test directories are not counted (F-TEST)
+  std::vector<const perf_allocation_sitet *> sites;
+  for(const auto *s : facts.sites_of(layout.tag))
+  {
+    if(!in_test_directory(id2string(s->at->source_location().get_file())))
+      sites.push_back(s);
+  }
   const bool reorder = layout.best < layout.size;
   std::vector<const perf_inline_buffert *> large;
   mp_integer cap_bytes = 0;

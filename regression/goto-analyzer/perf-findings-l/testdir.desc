@@ -1,0 +1,14 @@
+CORE
+testdir.c
+--perf-findings --perf-l-only --perf-show-small --perf-show-dropped
+^EXIT=0$
+^SIGNAL=0$
+^perf-findings: 1 findings, 0 dropped candidates
+^testdir.c:24: L \[proven\] in main: struct block: 32 -> 24 bytes with the members sorted by alignment
+--
+^testbed/testcms.c:\d+: L
+^warning
+--
+Test programs (F-TEST of the L triage of the Debian broad run): the block
+header of lcms2's test-bed allocator (testbed/testcms2.c), allocated in a
+testbed/ directory, is not counted; the same struct allocated elsewhere is.
