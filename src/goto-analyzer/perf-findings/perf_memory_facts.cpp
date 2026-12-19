@@ -2150,6 +2150,13 @@ private:
   ///   from the pool's own struct (sprai's `init_ElPool(pool->ext,
   ///   pool->size * 1.4)` in getEl)
   std::string pmax_growth(const perf_allocation_sitet &site);
+  /// \return the static flag under which \p site allocates at most once
+  ///   per process (OpenBLAS's `if(memory_overflowed) goto terminate; ...
+  ///   memory_overflowed = 1; ... malloc(...)`), or empty: a static integer
+  ///   that a condition before the site tests, jumping past the site, and
+  ///   that the function sets to a non-zero constant between that condition
+  ///   and the site
+  std::string once_flag(const perf_allocation_sitet &site);
   /// The starts (perf_memory_analysist::starts) that each function makes
   /// itself.
   std::map<irep_idt, std::string> direct_starts;
@@ -7250,6 +7257,52 @@ std::string perf_memory_analysist::pmax_growth(const perf_allocation_sitet &s)
   return {};
 }
 
+std::string perf_memory_analysist::once_flag(const perf_allocation_sitet &s)
+{
+  const goto_functiont *body = body_of(s.function);
+  if(body == nullptr)
+    return {};
+  const auto &instructions = body->body.instructions;
+  const unsigned here = s.at->location_number;
+  // the static integers tested in conditions before the site that can
+  // jump past it
+  std::map<irep_idt, unsigned> tested;
+  for(const auto &t : instructions)
+  {
+    if(t.location_number >= here)
+      break;
+    if(t.is_goto() && !t.condition().is_true())
+    {
+      if(t.targets.empty() || t.get_target()->location_number <= here)
+        continue;
+      t.condition().visit_pre(
+        [&](const exprt &e)
+        {
+          if(e.id() != ID_symbol)
+            return;
+          const symbolt *f = lookup(to_symbol_expr(e).get_identifier());
+          if(
+            f != nullptr && f->is_static_lifetime &&
+            (f->type.id() == ID_signedbv || f->type.id() == ID_unsignedbv ||
+             f->type.id() == ID_c_bool || f->type.id() == ID_bool))
+          {
+            tested.emplace(f->name, t.location_number);
+          }
+        });
+      continue;
+    }
+    // set to a non-zero constant after the test, before the site
+    if(!t.is_assign() || t.assign_lhs().id() != ID_symbol)
+      continue;
+    const auto flag =
+      tested.find(to_symbol_expr(t.assign_lhs()).get_identifier());
+    const exprt &rhs = skip_typecast(t.assign_rhs());
+    if(flag != tested.end() && rhs.is_constant() && !rhs.is_zero())
+      return perf_aspace_display_name(flag->first);
+  }
+  return {};
+}
+
 void perf_memory_analysist::compute_pmax(
   perf_allocation_sitet &site,
   const exprt &size,
@@ -7281,9 +7334,12 @@ void perf_memory_analysist::compute_pmax(
   {
     add(provenance(site.function, size, 0), "size");
   }
-  // the bound of the loop of the first loop evidence (not an event loop)
+  // the bound of the loop of the first loop evidence (not an event loop),
+  // unless the site allocates at most once (under a static flag)
   for(const auto &x : entries)
   {
+    if(!once_flag(site).empty())
+      break;
     if(!x.header.has_value())
       continue;
     if(x.evidence.kind != perf_instance_kindt::LOOP)

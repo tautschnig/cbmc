@@ -1,0 +1,18 @@
+CORE
+once.c
+--perf-findings --perf-l-only --perf-show-small --perf-show-dropped
+^EXIT=0$
+^SIGNAL=0$
+^perf-findings: 2 findings, 0 dropped candidates
+^once.c:\d+: L \[proven\] in alloc_per_thread: 1 allocation in alloc_per_thread sized by the maximum max_buffers_hint \(configured-max\): 80 bytes per slot, 5,120 bytes at 64 slots$
+^  trip count \(n\): one slot per unit of the maximum max_buffers_hint \(configured-max\) in the loop-bound: 64
+--
+^once.c:\d+: L .* in memory_alloc:
+^warning
+--
+A loop bounded by a maximum does not make an allocation per slot when the
+allocation is made once per process under a static flag (OpenBLAS's
+blas_memory_alloc: `if(memory_overflowed) goto allocation; ...
+memory_overflowed = 1; malloc(...)`). Reported: an object allocated and
+kept per iteration of the same loop, after a set-up block under a static
+flag that does not guard the allocation (ckermit's z_open).
