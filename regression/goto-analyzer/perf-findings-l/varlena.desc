@@ -1,0 +1,23 @@
+CORE
+varlena.c
+--perf-findings --perf-l-only --perf-show-small --perf-show-dropped
+^EXIT=0$
+^SIGNAL=0$
+^perf-findings: 1 findings, 1 dropped candidates
+^varlena.c:36: L \[proven\] in query: struct waiting_tcp: 96 -> 88 bytes with the members sorted by alignment
+^  cost: 8 bytes per instance \(96 -> 88\) x 10,000 instances \(nominal\)$
+^  pattern: L-pad$
+^varlena.c:47: dropped L candidate in user_ps_add: struct u_ps: 100,000 of 100,008 bytes in inline character buffers$
+^  reason: allocated with variable-length data after the struct: varlena.c:47
+--
+^varlena.c:\d+: L .*struct u_ps
+^.*pattern: L-chunk
+^warning
+--
+Objects with variable-length data after the struct (F-VARLENA of the L
+triage of the Debian broad run): unbound's waiting TCP queries are
+allocated as sizeof(struct waiting_tcp) plus the packet, so the request is
+not the struct's size and no allocator class crossing can be computed
+(L-pad with the padding only, not L-chunk); abcm2ps allocates its user
+PostScript as sizeof *u - sizeof u->text + l + 6, so the 100,000-byte text
+member is the start of a string allocated to fit (no L-cap).

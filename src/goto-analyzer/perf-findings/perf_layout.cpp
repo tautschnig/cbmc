@@ -919,6 +919,15 @@ private:
 
   std::vector<std::string>
   type_notes(const perf_type_layoutt &layout, double &factor);
+  /// \return true if \p s allocates the struct of \p layout with
+  ///   variable-length data after it (F-VARLENA): a size that is
+  ///   `sizeof(T)` (or a constant from the last member's offset up to the
+  ///   struct's size, `offsetof(T, last)`, for a site typed as T) plus or
+  ///   minus a term that is not constant (`sizeof(T) + len`,
+  ///   `sizeof *u - sizeof u->text + l`)
+  bool variable_tail(
+    const perf_allocation_sitet &s,
+    const perf_type_layoutt &layout) const;
   /// \return the fix text of a reorder: the members in the proposed order
   ///   of \p layout (perf_type_layoutt::best_order)
   std::string member_order(const perf_type_layoutt &layout) const;
@@ -2044,6 +2053,65 @@ instancest layout_detectort::instances(
   return r;
 }
 
+bool layout_detectort::variable_tail(
+  const perf_allocation_sitet &s,
+  const perf_type_layoutt &layout) const
+{
+  if(s.size.has_value() || s.array || s.size_expr.is_nil())
+    return false;
+  std::vector<const exprt *> terms;
+  std::vector<const exprt *> work{&s.size_expr};
+  while(!work.empty())
+  {
+    const exprt &e = skip_typecast(*work.back());
+    work.pop_back();
+    if(e.id() == ID_plus || e.id() == ID_minus)
+    {
+      for(const auto &op : e.operands())
+        work.push_back(&op);
+    }
+    else
+      terms.push_back(&e);
+  }
+  // the offset of the last member, for offsetof(T, last) + n
+  mp_integer last = layout.size;
+  const symbolt *symbol = goto_model.symbol_table.lookup(layout.tag);
+  if(symbol != nullptr && symbol->type.id() == ID_struct)
+  {
+    const struct_typet &st = to_struct_type(symbol->type);
+    for(const auto &c : st.components())
+    {
+      if(c.get_is_padding())
+        continue;
+      if(const auto o = member_offset(st, c.get_name(), ns))
+        last = o->get();
+    }
+  }
+  bool type_size = false;
+  bool variable = false;
+  for(const exprt *t : terms)
+  {
+    if(!t->is_constant())
+    {
+      variable = true;
+      continue;
+    }
+    const irept &type = t->find(ID_C_c_sizeof_type);
+    if(type.is_not_nil())
+    {
+      type_size |=
+        static_cast<const typet &>(type).id() == ID_struct_tag &&
+        to_struct_tag_type(static_cast<const typet &>(type)).get_identifier() ==
+          layout.tag;
+      continue;
+    }
+    const auto v = numeric_cast<mp_integer>(to_constant_expr(*t));
+    type_size |= s.tag == layout.tag && v.has_value() && *v >= last &&
+                 *v <= layout.size && *v > 0;
+  }
+  return type_size && variable;
+}
+
 std::string
 layout_detectort::member_order(const perf_type_layoutt &layout) const
 {
@@ -2347,7 +2415,9 @@ void layout_detectort::layout_findings(
     const auto pmax = choose_pmax(*s);
     candidatet c;
     c.allocator = as_string(family_of(*s));
-    if(s->array || s->resize)
+    // with variable-length data after the struct the request is not the
+    // struct's size: only the padding counts (F-VARLENA)
+    if(s->array || s->resize || variable_tail(*s, layout))
     {
       if(!reorder)
         continue;
@@ -2623,10 +2693,19 @@ void layout_detectort::layout_findings(
   }
   const mp_integer replaced = cap_bytes - 8 * large.size();
   std::vector<candidatet> caps;
+  std::vector<std::string> tails;
   for(const auto *s : sites)
   {
     if(s->copy)
       continue;
+    // a buffer at the end of a struct allocated with variable-length data
+    // after it is that data's start, sized to fit (F-VARLENA)
+    if(variable_tail(*s, layout))
+    {
+      if(tails.size() < 2)
+        tails.push_back(s->location + " (" + s->size_text + ")");
+      continue;
+    }
     const auto pmax = choose_pmax(*s);
     candidatet c;
     c.pattern = "L-cap";
@@ -2672,7 +2751,26 @@ void layout_detectort::layout_findings(
   }
   std::optional<candidatet> cap = best_candidate(caps);
   if(!cap.has_value())
+  {
+    if(!tails.empty())
+    {
+      perf_findingt d;
+      d.finding_class = "L";
+      d.pattern = "L-cap";
+      d.function = sites.front()->function;
+      d.site_location = sites.front()->at->source_location();
+      d.operation = "struct " + layout.name + ": " + with_commas(cap_bytes) +
+                    " of " + with_commas(layout.size) +
+                    " bytes in inline character buffers";
+      std::string where;
+      for(const auto &t : tails)
+        where += (where.empty() ? "" : "; ") + t;
+      d.reason =
+        "allocated with variable-length data after the struct: " + where;
+      dropped.push_back(std::move(d));
+    }
     return;
+  }
   double cap_factor = factor;
   std::vector<std::string> cap_notes = notes;
   if(written == 0)
