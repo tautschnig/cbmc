@@ -482,6 +482,10 @@ struct perf_pmaxt
   /// the command line or the environment: `optarg`, `argv`, `getenv`);
   /// empty if neither (not written to the facts' JSON lines).
   std::string set_by;
+  /// The constant that the maximum is multiplied by on its way to the
+  /// count (sprai's `colsize = MaxFragSize * (1 + MaxIns)` with `MaxIns =
+  /// 31`: 32); 1 if none (not written to the facts' JSON lines).
+  mp_integer factor = 1;
 };
 
 /// The lifetime class of an allocated object.

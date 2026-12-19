@@ -2178,6 +2178,15 @@ private:
   ///   that the function sets to a non-zero constant between that condition
   ///   and the site
   std::string once_flag(const perf_allocation_sitet &site);
+  /// \return the value of \p expr in \p function if it is a constant, also
+  ///   through locals with a single constant definition and sums,
+  ///   differences and products of such (up to three definitions deep from
+  ///   \p depth)
+  std::optional<mp_integer>
+  pmax_constant(const irep_idt &function, const exprt &expr, std::size_t depth);
+  /// \return the constant factor of the product \p expr in \p function
+  ///   with exactly one operand that is not constant (pmax_constant), or 1
+  mp_integer constant_factor(const irep_idt &function, const exprt &expr);
   /// The starts (perf_memory_analysist::starts) that each function makes
   /// itself.
   std::map<irep_idt, std::string> direct_starts;
@@ -7058,8 +7067,14 @@ std::vector<perf_pmaxt> perf_memory_analysist::provenance(
       {
         if(is_clamp(function, "local:" + id2string(id), t.assign_rhs()))
           continue;
+        // a constant factor on the way (sprai's `colsize = MaxFragSize * (1
+        // + MaxIns)`)
+        const mp_integer factor = constant_factor(function, t.assign_rhs());
         for(auto &p : provenance(function, t.assign_rhs(), depth + 1))
+        {
+          p.factor *= factor;
           local.push_back(std::move(p));
+        }
       }
       else if(
         t.is_function_call() && t.call_lhs().id() == ID_symbol &&
@@ -7338,6 +7353,70 @@ std::string perf_memory_analysist::once_flag(const perf_allocation_sitet &s)
   return {};
 }
 
+std::optional<mp_integer> perf_memory_analysist::pmax_constant(
+  const irep_idt &function,
+  const exprt &expr,
+  std::size_t depth)
+{
+  const exprt e = simplify_expr(skip_typecast(expr), ns);
+  if(e.is_constant())
+    return numeric_cast<mp_integer>(to_constant_expr(e));
+  if(depth > 3)
+    return {};
+  if(e.id() == ID_symbol)
+  {
+    const symbolt *s = lookup(to_symbol_expr(e).get_identifier());
+    if(s == nullptr || s->is_static_lifetime || s->is_parameter)
+      return {};
+    const auto &d = definitions_of(function, s->name);
+    if(d.size() != 1 || !d.front()->is_assign())
+      return {};
+    return pmax_constant(function, d.front()->assign_rhs(), depth + 1);
+  }
+  if(
+    (e.id() == ID_plus || e.id() == ID_mult || e.id() == ID_minus) &&
+    !e.operands().empty())
+  {
+    std::optional<mp_integer> result;
+    for(const auto &op : e.operands())
+    {
+      const auto v = pmax_constant(function, op, depth + 1);
+      if(!v.has_value())
+        return {};
+      if(!result.has_value())
+        result = *v;
+      else if(e.id() == ID_plus)
+        *result += *v;
+      else if(e.id() == ID_mult)
+        *result *= *v;
+      else
+        *result -= *v;
+    }
+    return result;
+  }
+  return {};
+}
+
+mp_integer perf_memory_analysist::constant_factor(
+  const irep_idt &function,
+  const exprt &expr)
+{
+  const exprt &e = skip_typecast(expr);
+  if(e.id() != ID_mult)
+    return 1;
+  mp_integer product = 1;
+  std::size_t variables = 0;
+  for(const auto &op : e.operands())
+  {
+    const auto v = pmax_constant(function, op, 0);
+    if(v.has_value())
+      product *= *v;
+    else
+      ++variables;
+  }
+  return variables == 1 && product > 1 ? product : mp_integer{1};
+}
+
 void perf_memory_analysist::compute_pmax(
   perf_allocation_sitet &site,
   const exprt &size,
@@ -7371,7 +7450,14 @@ void perf_memory_analysist::compute_pmax(
   // iteration counts slots that are all used (dnsperf's threads, unhide's
   // vfork per PID, blktrace's trace file per CPU)
   if(count.has_value() && per_slot_start(site.function, *count).empty())
-    add(provenance(site.function, *count, 0), "count");
+  {
+    // a constant factor of the count (`calloc(max * 4, ...)`)
+    auto list = provenance(site.function, *count, 0);
+    const mp_integer factor = constant_factor(site.function, *count);
+    for(auto &p : list)
+      p.factor *= factor;
+    add(std::move(list), "count");
+  }
   if(
     !site.size.has_value() && size.is_not_nil() &&
     per_slot_start(site.function, size).empty())

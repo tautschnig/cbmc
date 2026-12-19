@@ -1128,6 +1128,11 @@ layout_detectort::choose_pmax(const perf_allocation_sitet &s)
     const auto d = descriptor_limit(p.source) ? std::optional<mp_integer>{}
                                               : default_of(p.key, where);
     c.known = d.has_value();
+    // a constant factor between the maximum and the count of slots
+    const mp_integer factor =
+      p.in == "count" || p.in == "loop-bound" ? p.factor : mp_integer{1};
+    const std::string times =
+      factor > 1 ? " x " + with_commas(factor) : std::string{};
     // a variable is a configured maximum only if it has a constant default
     // (an initial value, a constant assigned or passed) or is set from the
     // command line, the environment or a configuration table: a variable
@@ -1137,8 +1142,10 @@ layout_detectort::choose_pmax(const perf_allocation_sitet &s)
       continue;
     if(d.has_value())
     {
-      c.value = d->to_ulong();
-      c.value_text = with_commas(*d) + " (" + where + ")";
+      c.value = (*d * factor).to_ulong();
+      c.value_text = factor > 1 ? with_commas(*d * factor) + " (" +
+                                    with_commas(*d) + times + ": " + where + ")"
+                                : with_commas(*d) + " (" + where + ")";
     }
     else if(descriptor_limit(p.source))
     {
@@ -1149,8 +1156,9 @@ layout_detectort::choose_pmax(const perf_allocation_sitet &s)
     }
     else
     {
-      c.value = 1000;
-      c.value_text = "not known (1,000 assumed)";
+      c.value = 1000 * factor.to_ulong();
+      c.value_text = factor > 1 ? "not known (1,000 assumed" + times + ")"
+                                : "not known (1,000 assumed)";
     }
     // bytes per slot
     if(p.in == "loop-bound")

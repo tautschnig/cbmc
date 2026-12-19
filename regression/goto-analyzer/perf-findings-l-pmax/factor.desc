@@ -1,0 +1,18 @@
+CORE
+factor.c
+--perf-findings --perf-l-only --perf-show-small --perf-show-dropped
+^EXIT=0$
+^SIGNAL=0$
+^perf-findings: 2 findings, 0 dropped candidates
+^factor.c:\d+: L \[proven\] in init_col_pool: 1 allocation in init_col_pool sized by the maximum MaxFragSize \(configured-max\): 96 bytes per slot, 402,653,184 bytes at 4,194,304 slots$
+^  trip count \(n\): one slot per unit of the maximum MaxFragSize \(configured-max\) in the count: 4,194,304 \(131,072 x 32: the initial value of MaxFragSize\), per process$
+^factor.c:\d+: L \[proven\] in main: 1 allocation in main sized by the maximum max_clients \(configured-max\): 96 bytes per slot, 393,216 bytes at 4,096 slots$
+--
+^warning
+--
+The count of slots is the maximum times the constant factors between it
+and the allocation: sprai's column pool of MaxFragSize * (1 + MaxIns)
+slots with `MaxIns = 31` (4,194,304 slots, not the 131,072 of
+MaxFragSize), through a local, a parameter and a local with one constant
+definition; and a factor in the count itself (`calloc(max_clients * 4,
+...)`).
