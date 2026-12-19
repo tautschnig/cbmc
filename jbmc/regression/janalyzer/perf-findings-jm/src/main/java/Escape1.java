@@ -135,6 +135,33 @@ class Step
   {
     return inputs.size();
   }
+
+  // Positive: as Escape1.steps, where the method passes the object on as a
+  // class two levels up (XML Calabash's XCompoundStep.instantiate calls
+  // parent.addStep(this) with an XStep parameter)
+  static List<Object> children(Escape1 parent, String[] names)
+  {
+    List<Object> all = new ArrayList<>();
+    for(String n : names)
+    {
+      ChildStep step = new ChildStep(parent);
+      step.enroll(all);
+    }
+    return all;
+  }
+}
+
+class ChildStep extends Step
+{
+  ChildStep(Escape1 parent)
+  {
+    super(parent);
+  }
+
+  void enroll(List<Object> all)
+  {
+    all.add(this);
+  }
 }
 
 interface Handler

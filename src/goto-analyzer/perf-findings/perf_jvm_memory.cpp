@@ -106,7 +106,23 @@ irep_idt callee_of(const goto_programt::instructiont &call)
   return function.get(ID_identifier);
 }
 
-/// Strip typecasts and upcasts to a base class (`&p->@java.lang.Object`).
+/// \return the object that \p member, a chain of base-class members
+///   (`(*p).@B.@java.lang.Object`), is part of: the dereference `*p`, if
+///   it is one
+const exprt *base_object(const exprt &member)
+{
+  const exprt *e = &member;
+  while(e->id() == ID_member &&
+        id2string(to_member_expr(*e).get_component_name()).compare(0, 1, "@") ==
+          0)
+  {
+    e = &to_member_expr(*e).compound();
+  }
+  return e != &member && e->id() == ID_dereference ? e : nullptr;
+}
+
+/// Strip typecasts and upcasts to a base class (`&p->@java.lang.Object`,
+/// also over several classes, `&(*p).@B.@java.lang.Object`).
 const exprt &strip(const exprt &expr)
 {
   const exprt *e = &expr;
@@ -116,15 +132,9 @@ const exprt &strip(const exprt &expr)
       e = &to_typecast_expr(*e).op();
     else if(
       e->id() == ID_address_of &&
-      to_address_of_expr(*e).object().id() == ID_member &&
-      id2string(
-        to_member_expr(to_address_of_expr(*e).object()).get_component_name())
-          .compare(0, 1, "@") == 0 &&
-      to_member_expr(to_address_of_expr(*e).object()).compound().id() ==
-        ID_dereference)
+      base_object(to_address_of_expr(*e).object()) != nullptr)
     {
-      e = &to_dereference_expr(
-             to_member_expr(to_address_of_expr(*e).object()).compound())
+      e = &to_dereference_expr(*base_object(to_address_of_expr(*e).object()))
              .pointer();
     }
     else
@@ -2895,7 +2905,7 @@ jm_analysist::passes_on_this(const irep_idt &method) const
     const auto m = split_method(id2string(record.name));
     if(m.has_value() && m->name == "<init>")
       continue;
-    return "passes it to " + pretty(record.name) + " (" +
+    return "which passes it to " + pretty(record.name) + " (" +
            location_text(record.at) + ")";
   }
   return {};
@@ -2928,7 +2938,7 @@ std::optional<std::string> jm_analysist::per_iteration_holder(
       if(const auto how = passes_on_this(record.name))
       {
         return "registered by its method " + pretty(record.name) + where +
-               ", which " + *how + each;
+               ", " + *how + each;
       }
       continue;
     }
