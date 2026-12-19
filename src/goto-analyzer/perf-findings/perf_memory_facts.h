@@ -131,11 +131,19 @@ enum class perf_allocatort
   /// GNU obstacks: 16-byte alignment of each object.
   OBSTACK,
   /// Not known.
-  UNKNOWN
+  UNKNOWN,
+  /// Pools in the style of Apache 1.3's alloc.c, `palloc(pool *, size_t)`
+  /// and `pcalloc` (ProFTPD's src/pool.c): requests rounded up to 8 bytes
+  /// (CLICK_SZ, `sizeof(union align)`) inside the pool's blocks.
+  POOL,
+  /// PostgreSQL's Generation, Slab and Bump memory contexts: MAXALIGN of
+  /// the request plus an 8-byte chunk header, no power-of-two classes
+  /// (src/backend/utils/mmgr/generation.c, slab.c, bump.c).
+  PALLOC_GENERATION
 };
 
-/// \return `glibc`, `talloc`, `apr-pool`, `ngx-pool`, `palloc`, `obstack`
-///   or `unknown`
+/// \return `glibc`, `talloc`, `apr-pool`, `ngx-pool`, `palloc`, `obstack`,
+///   `unknown`, `pool` or `palloc-generation`
 std::string as_string(perf_allocatort allocator);
 
 /// The size of a glibc malloc header (SIZE_SZ) on 64-bit targets.
@@ -160,7 +168,9 @@ static const std::size_t perf_palloc_chunk_limit = 8192;
 ///   APR_POOL and NGX_POOL the request rounded up to 8 bytes; for PALLOC
 ///   the chunk header and the power of two of at least 8 bytes that holds
 ///   the request, or the malloc chunk of a dedicated block above 8 KiB; for
-///   OBSTACK the request rounded up to 16 bytes; for UNKNOWN the request
+///   OBSTACK the request rounded up to 16 bytes; for UNKNOWN the request;
+///   for POOL the request rounded up to 8 bytes; for PALLOC_GENERATION the
+///   request rounded up to 8 bytes and the 8-byte chunk header
 mp_integer
 perf_allocated_bytes(perf_allocatort allocator, const mp_integer &request);
 

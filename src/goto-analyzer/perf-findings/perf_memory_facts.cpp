@@ -72,6 +72,10 @@ std::string as_string(perf_allocatort allocator)
     return "obstack";
   case perf_allocatort::UNKNOWN:
     return "unknown";
+  case perf_allocatort::POOL:
+    return "pool";
+  case perf_allocatort::PALLOC_GENERATION:
+    return "palloc-generation";
   }
   UNREACHABLE;
 }
@@ -127,6 +131,10 @@ perf_allocated_bytes(perf_allocatort allocator, const mp_integer &request)
     return round_up(n, 16);
   case perf_allocatort::UNKNOWN:
     return n;
+  case perf_allocatort::POOL:
+    return round_up(n, 8);
+  case perf_allocatort::PALLOC_GENERATION:
+    return round_up(n, 8) + perf_palloc_chunk_header;
   }
   UNREACHABLE;
 }
@@ -209,6 +217,7 @@ const std::map<std::string, allocatort> &base_allocators()
     {"palloc", {{0}, a::PALLOC, true}},
     {"palloc0", {{0}, a::PALLOC, true}},
     {"palloc_extended", {{0}, a::PALLOC, true}},
+    {"pcalloc", {{1}, a::POOL, true}},
     {"MemoryContextAlloc", {{1}, a::PALLOC, true}},
     {"MemoryContextAllocZero", {{1}, a::PALLOC, true}},
     {"MemoryContextAllocExtended", {{1}, a::PALLOC, true}},
@@ -2050,7 +2059,19 @@ private:
   void compute_init_only();
   void compute_wrappers();
   void read_client_loops();
-  std::optional<allocatort> allocator_of(const std::string &name) const;
+  /// \return the allocator \p name, for a call with \p arguments if given:
+  ///   palloc with a pool pointer and a size is an Apache 1.3-style pool
+  ///   (ProFTPD), not PostgreSQL's palloc(Size); MemoryContextAlloc in a
+  ///   context that a Generation, Slab or Bump context creation stores
+  ///   (generation_contexts) is not an AllocSet
+  std::optional<allocatort> allocator_of(
+    const std::string &name,
+    const exprt::operandst *arguments = nullptr) const;
+  /// The members (`tag.member`) and globals (`global:name`) that a
+  /// Generation, Slab or Bump context creation is stored into, directly or
+  /// through locals of the same function: the creating function.
+  std::map<std::string, std::string> generation_contexts;
+  void compute_generation_contexts();
 
   /// The summary of \p callee: computed for the model, or from the
   /// database for functions without a body.
@@ -2870,13 +2891,64 @@ void perf_memory_analysist::compute_init_only()
   fixpoint(init_only, true);
 }
 
-std::optional<allocatort>
-perf_memory_analysist::allocator_of(const std::string &name) const
+/// \return the key of the memory context or pool \p expr: `tag.member`
+///   for a member of a struct, `global:name` for a global, or nothing
+static std::optional<std::string>
+context_key(const exprt &expr, const namespacet &ns)
+{
+  const exprt &e = skip_typecast(expr);
+  if(
+    e.id() == ID_member &&
+    to_member_expr(e).compound().type().id() == ID_struct_tag)
+  {
+    return id2string(to_struct_tag_type(to_member_expr(e).compound().type())
+                       .get_identifier()) +
+           "." + id2string(to_member_expr(e).get_component_name());
+  }
+  if(e.id() == ID_symbol)
+  {
+    const symbolt *s = nullptr;
+    if(
+      !ns.lookup(to_symbol_expr(e).get_identifier(), s) &&
+      s->is_static_lifetime)
+    {
+      return "global:" + id2string(s->name);
+    }
+  }
+  return {};
+}
+
+std::optional<allocatort> perf_memory_analysist::allocator_of(
+  const std::string &name,
+  const exprt::operandst *arguments) const
 {
   const auto &base = base_allocators();
   const auto entry = base.find(name);
   if(entry != base.end())
-    return entry->second;
+  {
+    allocatort a = entry->second;
+    if(a.family != perf_allocatort::PALLOC || arguments == nullptr)
+      return a;
+    // palloc(pool *, size_t): Apache 1.3-style pools (ProFTPD's
+    // src/pool.c), not PostgreSQL's palloc(Size)
+    if(
+      (name == "palloc" || name == "palloc0") && arguments->size() == 2 &&
+      (*arguments)[0].type().id() == ID_pointer)
+    {
+      a.family = perf_allocatort::POOL;
+      a.size_arguments = {1};
+      return a;
+    }
+    // MemoryContextAlloc(context, size) in a Generation, Slab or Bump
+    // context
+    if(name.rfind("MemoryContextAlloc", 0) == 0 && !arguments->empty())
+    {
+      const auto key = context_key((*arguments)[0], ns);
+      if(key.has_value() && generation_contexts.count(*key) != 0)
+        a.family = perf_allocatort::PALLOC_GENERATION;
+    }
+    return a;
+  }
   // the program's own string duplications (zstrdup, Curl_cstrdup)
   const auto ends_with = [&name](const char *suffix)
   {
@@ -2902,6 +2974,53 @@ perf_memory_analysist::allocator_of(const std::string &name) const
     return a;
   }
   return {};
+}
+
+void perf_memory_analysist::compute_generation_contexts()
+{
+  static const std::set<std::string> creators{
+    "GenerationContextCreate", "SlabContextCreate", "BumpContextCreate"};
+  for(const auto &f : goto_model.goto_functions.function_map)
+  {
+    if(!f.second.body_available())
+      continue;
+    // locals that get a new context, then the members and globals that
+    // get them
+    std::set<irep_idt> locals;
+    for(const auto &i : f.second.body.instructions)
+    {
+      if(i.is_function_call())
+      {
+        const std::string callee =
+          perf_aspace_display_name(perf_callee_name(i.call_function()));
+        if(creators.count(callee) == 0 || i.call_lhs().is_nil())
+          continue;
+        if(const auto key = context_key(i.call_lhs(), ns))
+          generation_contexts.emplace(*key, id2string(f.first));
+        else if(skip_typecast(i.call_lhs()).id() == ID_symbol)
+        {
+          locals.insert(
+            to_symbol_expr(skip_typecast(i.call_lhs())).get_identifier());
+        }
+      }
+      else if(i.is_assign() && !locals.empty())
+      {
+        const exprt &rhs = skip_typecast(i.assign_rhs());
+        if(
+          rhs.id() == ID_symbol &&
+          locals.count(to_symbol_expr(rhs).get_identifier()) != 0)
+        {
+          if(const auto key = context_key(i.assign_lhs(), ns))
+            generation_contexts.emplace(*key, id2string(f.first));
+          else if(skip_typecast(i.assign_lhs()).id() == ID_symbol)
+          {
+            locals.insert(
+              to_symbol_expr(skip_typecast(i.assign_lhs())).get_identifier());
+          }
+        }
+      }
+    }
+  }
 }
 
 void perf_memory_analysist::compute_wrappers()
@@ -2936,7 +3055,8 @@ void perf_memory_analysist::compute_wrappers()
         if(!i.is_function_call())
           continue;
         const auto a = allocator_of(
-          perf_aspace_display_name(perf_callee_name(i.call_function())));
+          perf_aspace_display_name(perf_callee_name(i.call_function())),
+          &i.call_arguments());
         if(
           !a.has_value() || a->size_arguments.empty() || a->resized ||
           a->copied)
@@ -7616,7 +7736,7 @@ void perf_memory_analysist::make_sites()
       std::optional<exprt> count;
       if(v.at->is_function_call())
       {
-        const auto a = allocator_of(v.callee);
+        const auto a = allocator_of(v.callee, &v.at->call_arguments());
         CHECK_RETURN(a.has_value());
         site.family = a->family;
         site.pool = a->pool;
@@ -8475,6 +8595,7 @@ void perf_memory_analysist::compute_forks()
 void perf_memory_analysist::prepare()
 {
   collect();
+  compute_generation_contexts();
   compute_wrappers();
   compute_summaries();
 }

@@ -1,0 +1,21 @@
+CORE
+allocator.c
+--perf-findings --perf-l-only --perf-show-small --perf-show-dropped
+^EXIT=0$
+^SIGNAL=0$
+^perf-findings: 2 findings, 0 dropped candidates
+^allocator.c:87: L \[proven\] in main: struct timer: 72 -> 64 bytes with the members sorted by alignment
+^  cost: 8 bytes per instance \(72 -> 64 with pool\) x 10 instances \(nominal\)$
+^allocator.c:73: L \[proven\] in decode: struct change: 40 -> 32 bytes with the members sorted by alignment
+^  cost: 8 bytes per instance \(48 -> 40 with palloc-generation\) x 10 instances \(nominal\)$
+--
+^allocator.c:\d+: L .*struct sched_obj
+^.*pattern: L-chunk
+^warning
+--
+The allocator model (F-ALLOCATOR of the L triage of the Debian broad
+run): ProFTPD's palloc(pool *, size_t) and pcalloc are pools in the style
+of Apache 1.3 with 8-byte rounding, so a 72-byte struct is not narrowed to
+an AllocSet class and a reorder saves its padding only; PostgreSQL's
+MemoryContextAlloc in a context made by GenerationContextCreate (through a
+local) takes MAXALIGN(n) plus an 8-byte header, not a power of two.
