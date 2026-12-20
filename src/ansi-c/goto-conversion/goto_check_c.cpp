@@ -999,31 +999,18 @@ void goto_check_ct::integer_overflow_check(
       const exprt op_ext_shifted = shl_exprt(op_ext, distance);
 
       // The semantics of signed left shifts are contentious for the case
-      // that a '1' is shifted into the signed bit.
-      // Assuming 32-bit integers, 1<<31 is implementation-defined
-      // in ANSI C and C++98, but is explicitly undefined by C99,
-      // C11, C17, C23 and C++11.
-      bool allow_shift_into_sign_bit = true;
-
-      if(mode == ID_C)
-      {
-        // Every C standard from C99 on (6.5.7p4 in C99 to C17) makes shifting
-        // a '1' into the sign bit undefined. Name the one exception rather
-        // than the standards that have this rule, so that new standards get
-        // it without having to update this code.
-        if(config.ansi_c.c_standard != configt::ansi_ct::c_standardt::C89)
-          allow_shift_into_sign_bit = false;
-      }
-      else if(mode == ID_cpp)
-      {
-        if(
-          config.cpp.cpp_standard == configt::cppt::cpp_standardt::CPP11 ||
-          config.cpp.cpp_standard == configt::cppt::cpp_standardt::CPP14 ||
-          config.cpp.cpp_standard == configt::cppt::cpp_standardt::CPP17)
-        {
-          allow_shift_into_sign_bit = false;
-        }
-      }
+      // that a '1' is shifted into the sign bit. Assuming 32-bit integers,
+      // 1<<31 is implementation-defined in ANSI C and C++98, but undefined in
+      // every C standard from C99 on (6.5.7p4 in C99 to C17). Name the one C
+      // exception rather than the standards that have this rule, so that new
+      // standards get it without having to update this code.
+      // C++11 as published has the C99 wording, but CWG 1457 (a defect report
+      // against C++11, part of C++14) makes 1<<31 defined: only shifting a '1'
+      // beyond the sign bit is undefined. GCC and Clang apply this to C++11,
+      // too. C++20 defines all left shifts of signed values.
+      const bool allow_shift_into_sign_bit =
+        mode != ID_C ||
+        config.ansi_c.c_standard == configt::ansi_ct::c_standardt::C89;
 
       const unsigned number_of_top_bits =
         allow_shift_into_sign_bit ? op_width : op_width + 1;

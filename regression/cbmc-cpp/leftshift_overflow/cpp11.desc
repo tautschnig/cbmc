@@ -1,0 +1,10 @@
+CORE
+main.cpp
+--signed-overflow-check --cpp11
+^EXIT=10$
+^SIGNAL=0$
+^\[into_sign_bit\.overflow\.1\] line \d+ arithmetic overflow on signed shl in value << distance: SUCCESS$
+^\[beyond_sign_bit\.overflow\.1\] line \d+ arithmetic overflow on signed shl in value << distance: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
