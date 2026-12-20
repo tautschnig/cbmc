@@ -1007,14 +1007,12 @@ void goto_check_ct::integer_overflow_check(
 
       if(mode == ID_C)
       {
-        if(
-          config.ansi_c.c_standard == configt::ansi_ct::c_standardt::C99 ||
-          config.ansi_c.c_standard == configt::ansi_ct::c_standardt::C11 ||
-          config.ansi_c.c_standard == configt::ansi_ct::c_standardt::C17 ||
-          config.ansi_c.c_standard == configt::ansi_ct::c_standardt::C23)
-        {
+        // Every C standard from C99 on (6.5.7p4 in C99 to C17) makes shifting
+        // a '1' into the sign bit undefined. Name the one exception rather
+        // than the standards that have this rule, so that new standards get
+        // it without having to update this code.
+        if(config.ansi_c.c_standard != configt::ansi_ct::c_standardt::C89)
           allow_shift_into_sign_bit = false;
-        }
       }
       else if(mode == ID_cpp)
       {
