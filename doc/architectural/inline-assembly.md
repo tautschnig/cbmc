@@ -43,7 +43,10 @@ The interpretation of a statement has these parts:
   and memory, branch, and fence.
 - `asm_semanticst` is the interface of the per-architecture semantics;
   `asm_x86.cpp` implements x86 (i386, x86-64, x32), `asm_aarch64.cpp`
-  implements AArch64; `asm_arm_flags.h` has the ARM condition flags.
+  implements AArch64, `asm_arm.cpp` implements AArch32; `asm_arm_flags.h`
+  has the ARM condition flags and barriers. Semantics that depend on the
+  statement as a whole create an `asm_semantics_statet` (`make_state`), which
+  `lower` reads from `asm_lowering_contextt::semantics_state`.
 
 The code of a statement consists of a prologue that evaluates the inputs, the
 code of the instructions, and an epilogue that assigns the register outputs.
@@ -154,6 +157,43 @@ store-exclusive, a store-exclusive fails, unless a label or a load-exclusive
 comes in between: the monitor state is decided along the control flow, and a
 branch to the label may skip the instruction that cleared the monitor
 (`asm_lowering_contextt::define_label` forgets that the monitor is cleared).
+
+AArch32 needs two statement-wide properties (`make_a32_state` in
+`asm_arm.cpp`). In divided syntax, which GCC uses for inline assembly in A32
+code and for Thumb-1 targets, the Thumb-1 data-processing instructions set
+the flags without an `s` suffix (`add r0, r1, #1` is `adds`), depending on
+their registers. Unless the statement starts with `.syntax unified` or uses
+an instruction or form that GNU as does not accept in divided syntax for
+Thumb-1 targets (conditional execution other than of branches, `it`, `s`
+suffixes other than `movs`, the width qualifiers `.n` and `.w`, `teq`,
+`clz`, ...), the flags are nondeterministic after such an instruction;
+`movw`, `movt`, `cbz`, `cbnz`,
+and the exclusive loads and stores are no such evidence, as ARMv8-M Baseline
+has them. An explicit `.syntax divided` anywhere in the statement selects
+these forms in Thumb-2 code too, where the assembler also accepts the other
+instructions, so the flags are then nondeterministic in any case. In such
+code, `movs` between low registers is `adds` with `#0`, which clears C and V,
+so the flags are nondeterministic after `movs` as well.
+
+And `msr` of the control field may change the processor mode, which banks r8
+to r14. A statement that does so is not interpreted if it names any of these
+registers, or if it uses an operand, which the compiler may allocate to one
+of them, after the first such `msr`. Operands may be used before it, and as
+its source, unless a label precedes it, to which a later branch could
+return. The mode itself is not modeled, so that a statement that leaves the
+processor in another mode (`msr cpsr_c, #0x1f`, say) is interpreted as if
+the mode were unchanged: the C code after it, which uses the banked `sp` and
+`lr` of the new mode, and the output operands, which the compiler may read
+from banked registers, are modeled as in the original mode.
+An `it` instruction has no effect: the instructions of the IT block carry
+their conditions as suffixes, which the assemblers check against it.
+A conditional store-exclusive may not execute, so it does not clear the
+exclusive monitor. As the exclusive access region and the monitor are
+tracked while lowering, not on the paths that execute the instructions, a
+statement with a conditional load-exclusive, or with a conditional
+store-exclusive and another store-exclusive, is not interpreted (a
+conditional load-exclusive would open the region on both paths, and a
+conditional store-exclusive ends it on both).
 
 For `asm goto`, goto conversion creates a variable that selects the label to
 jump to (`code_asm_gcct::goto_target`) and dispatches on it after the
