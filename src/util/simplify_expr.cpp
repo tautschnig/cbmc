@@ -113,7 +113,7 @@ simplify_exprt::resultt<> simplify_exprt::simplify_sign(const sign_exprt &expr)
       const auto value = numeric_cast<mp_integer>(expr.op());
       if(value.has_value())
       {
-        return make_boolean_expr(*value >= 0);
+        return make_boolean_expr(*value < 0);
       }
     }
   }
@@ -3193,6 +3193,10 @@ simplify_exprt::resultt<> simplify_exprt::simplify_node(const exprt &node)
   else if(expr.id()==ID_mod)
   {
     r = simplify_mod(to_mod_expr(expr));
+  }
+  else if(expr.id() == ID_floor_mod)
+  {
+    r = simplify_floor_mod(to_floor_mod_expr(expr));
   }
   else if(expr.id()==ID_bitnot)
   {

@@ -13,6 +13,7 @@ Author: Michael Tautschnig
 #include <util/c_types.h>
 #include <util/cmdline.h>
 #include <util/config.h>
+#include <util/ieee_float.h>
 #include <util/mathematical_expr.h>
 #include <util/namespace.h>
 #include <util/pointer_expr.h>
@@ -108,6 +109,63 @@ TEST_CASE("expr2bits and bits2expr respect bit order", "[core][util]")
   REQUIRE(
     to_struct_expr(*fill_struct_be).operands()[2] ==
     from_integer(0xe, four_bits));
+}
+
+TEST_CASE("Simplify floor_mod", "[core][util]")
+{
+  const signedbv_typet s8(8);
+  auto c = [&](int i) { return from_integer(i, s8); };
+
+  // the result has the sign of the divisor
+  auto check = [&](int a, int b, int expected)
+  {
+    exprt e = floor_mod_exprt{c(a), c(b)};
+    bool unmodified = simplify(e, empty_namespace);
+    REQUIRE(!unmodified);
+    REQUIRE(e == c(expected));
+  };
+
+  check(7, 3, 1);
+  check(-7, 3, 2);
+  check(7, -3, -2);
+  check(-7, -3, -1);
+  check(6, -3, 0);
+  check(0, -3, 0);
+  check(5, 1, 0);
+
+  // mathematical integers
+  const typet int_type{ID_integer};
+  exprt e =
+    floor_mod_exprt{from_integer(-7, int_type), from_integer(3, int_type)};
+  REQUIRE(!simplify(e, empty_namespace));
+  REQUIRE(e == from_integer(2, int_type));
+
+  exprt negative_divisor =
+    floor_mod_exprt{from_integer(7, int_type), from_integer(-3, int_type)};
+  REQUIRE(!simplify(negative_divisor, empty_namespace));
+  REQUIRE(negative_divisor == from_integer(-2, int_type));
+
+  // division by zero is left alone
+  exprt zero = floor_mod_exprt{c(7), c(0)};
+  REQUIRE(simplify(zero, empty_namespace));
+
+  // for unsigned operands and naturals, this is the truncating mod
+  const unsignedbv_typet u8{8};
+  exprt unsigned_constant =
+    floor_mod_exprt{from_integer(250, u8), from_integer(7, u8)};
+  REQUIRE(!simplify(unsigned_constant, empty_namespace));
+  REQUIRE(unsigned_constant == from_integer(5, u8));
+
+  const symbol_exprt x{"x", u8};
+  exprt unsigned_symbol = floor_mod_exprt{x, from_integer(7, u8)};
+  REQUIRE(!simplify(unsigned_symbol, empty_namespace));
+  REQUIRE(unsigned_symbol == mod_exprt{x, from_integer(7, u8)});
+
+  const typet nat_type{ID_natural};
+  exprt natural =
+    floor_mod_exprt{from_integer(7, nat_type), from_integer(3, nat_type)};
+  REQUIRE(!simplify(natural, empty_namespace));
+  REQUIRE(natural == from_integer(1, nat_type));
 }
 
 TEST_CASE("Simplify extractbit", "[core][util]")
@@ -808,4 +866,36 @@ TEST_CASE(
       application(ID_cprover_string_index_of_func, {s}, index_type);
     REQUIRE(simplify_expr(index_of, ns) == index_of);
   }
+}
+
+TEST_CASE("Simplify sign", "[core][util]")
+{
+  // sign_exprt is true for a negative operand, as the solvers encode it
+  const signedbv_typet int_type{32};
+  REQUIRE(
+    simplify_expr(sign_exprt{from_integer(-3, int_type)}, empty_namespace) ==
+    true_exprt{});
+  REQUIRE(
+    simplify_expr(sign_exprt{from_integer(0, int_type)}, empty_namespace) ==
+    false_exprt{});
+  REQUIRE(
+    simplify_expr(sign_exprt{from_integer(5, int_type)}, empty_namespace) ==
+    false_exprt{});
+  REQUIRE(
+    simplify_expr(
+      sign_exprt{from_integer(7, unsignedbv_typet{32})}, empty_namespace) ==
+    false_exprt{});
+
+  // the sign bit of a floating-point number, also of a zero
+  const floatbv_typet float_type =
+    ieee_float_spect::single_precision().to_type();
+  ieee_float_valuet minus_zero = ieee_float_valuet::zero(float_type);
+  minus_zero.negate();
+  REQUIRE(
+    simplify_expr(sign_exprt{minus_zero.to_expr()}, empty_namespace) ==
+    true_exprt{});
+  REQUIRE(
+    simplify_expr(
+      sign_exprt{ieee_float_valuet::zero(float_type).to_expr()},
+      empty_namespace) == false_exprt{});
 }

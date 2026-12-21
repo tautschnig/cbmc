@@ -295,13 +295,12 @@ BigInt::allocate (unsigned digits)
   digit = new onedig_t[size];
 }
 
-
 // Used in assignment: When smaller than specified digits, allocate
-// anew. Don`t bother to keep the contents.
+// anew. Don`t bother to keep the contents: the length becomes 0.
 
-inline void
-BigInt::reallocate (unsigned digits)
+inline void BigInt::discard_and_reserve(unsigned digits)
 {
+  length = 0;
   if (digits > size)
     {
       if (size)
@@ -314,11 +313,18 @@ BigInt::reallocate (unsigned digits)
 
 // Increase size keeping the contents.
 
-inline void
-BigInt::resize (unsigned digits)
+inline void BigInt::reserve(unsigned digits)
 {
   if (digits > size)
     {
+      // The first length digits are copied: a length that was set to the
+      // new number of digits before calling this would read past the end of
+      // the old storage.
+      if(size != 0 && length > size)
+      {
+        error("BigInt::reserve: length exceeds the size of the storage.");
+        abort();
+      }
       onedig_t *old_digit = digit;
       unsigned old_size = size;
       size = adjust_size (digits);
@@ -530,23 +536,23 @@ BigInt::scan_on (char const *s, onedig_t b)
 	return s;
       // Multiply this by single and add digit.
       onedig_t r = digit_mul (digit, length, b);
-      if (r)
-	{
-	  resize (length + 1);
-	  digit[length++] = r;
-	}
+      if(r)
+      {
+        reserve(length + 1);
+        digit[length++] = r;
+      }
       if (length == 0)
 	// digit_add() would choke on empty first argument.
 	length = 1, digit[0] = dig;
       else
-	{
-	  r = digit_add (digit, length, &dig, 1, digit);
-	  if (r)
-	    {
-	      resize (length + 1);
-	      digit[length++] = r;
-	    }
-	}
+      {
+        r = digit_add(digit, length, &dig, 1, digit);
+        if(r)
+        {
+          reserve(length + 1);
+          digit[length++] = r;
+        }
+      }
     }
   adjust();
   return s;
@@ -660,9 +666,8 @@ BigInt::load (unsigned char const *p, unsigned n)
   while (n > 0 && *p == 0)
     ++p, --n;
   // Provide enough digits for the assigned number.
-  reallocate ((n + sizeof (onedig_t) - 1) / sizeof (onedig_t));
+  discard_and_reserve((n + sizeof(onedig_t) - 1) / sizeof(onedig_t));
   // Copy in digits.
-  length = 0;
   unsigned char const *q = p + n;
   onedig_t d = 0;
   unsigned i = 0;
@@ -792,7 +797,7 @@ void
 BigInt::add (onedig_t const *dig, unsigned len, bool pos)
 {
   // dig aliases this->digit when called via x += x or x -= x. The
-  // resize below may free that buffer, turning dig into a dangling
+  // reserve below may free that buffer, turning dig into a dangling
   // pointer. Self-aliased operands are not supported; spell doubling
   // as x + x or use a copy of the operand.
   if(dig == digit)
@@ -802,7 +807,7 @@ BigInt::add (onedig_t const *dig, unsigned len, bool pos)
   }
 
   // Make sure the result fits into this, even with carry.
-  resize ((length > len ? length : len) + 1);
+  reserve((length > len ? length : len) + 1);
 
   // Assign greater operand to d1/l1, for the add/sub primitives
   // expect the greater operand first.
@@ -866,21 +871,21 @@ BigInt::mul (onedig_t const *dig, unsigned len, bool pos)
   if (len < 2)
     {
       // Handle small dig/len operand efficiently.
-      if (len == 0 || dig[0] == 0)
-	{
-	  length = 0;
-	  positive = true;
-	  return;
-	}
-      if (dig[0] != 1)
-	{
-	  onedig_t c = digit_mul (digit, length, dig[0]);
-	  if (c != 0)
-	    {
-	      resize (length + 1);
-	      digit[length++] = c;
-	    }
-	}
+      if(len == 0 || dig[0] == 0)
+      {
+        length = 0;
+        positive = true;
+        return;
+      }
+      if(dig[0] != 1)
+      {
+        onedig_t c = digit_mul(digit, length, dig[0]);
+        if(c != 0)
+        {
+          reserve(length + 1);
+          digit[length++] = c;
+        }
+      }
     }
   else if (length < 2)
     {
@@ -892,7 +897,7 @@ BigInt::mul (onedig_t const *dig, unsigned len, bool pos)
 	  return;
 	}
       onedig_t d = digit[0];
-      reallocate (len + 1);
+      discard_and_reserve(len + 1);
       memcpy (digit, dig, len * sizeof (onedig_t));
       length = len;
       if (d != 1)
@@ -1064,9 +1069,18 @@ BigInt::operator*= (BigInt const &y)
 
 // Division method returning both quotient and remainder.
 
-void
-BigInt::div (BigInt const &x, BigInt const &y, BigInt &q, BigInt &r)
+BigInt::divisiont BigInt::div(BigInt const &x, BigInt const &y)
 {
+  divisiont result;
+  BigInt &q = result.quotient;
+  BigInt &r = result.remainder;
+
+  if(y.length == 0)
+  {
+    error("Division by zero.");
+    return result;
+  }
+
   // Eliminate some trivial cases.
   int cmp = x.ucompare (y);
   if (cmp < 0)
@@ -1075,39 +1089,31 @@ BigInt::div (BigInt const &x, BigInt const &y, BigInt &q, BigInt &r)
       r = x;
       q.length = 0;
       q.positive = true;
-      return;
+      return result;
     }
   if (cmp == 0)
     {
-      // Both operands are equal: Quotient = 1, remainder = 0.
+      // Both operands have the same magnitude: Quotient = +/-1,
+      // remainder = 0.
       r.length = 0;
       r.positive = true;
       q.length = 1;
       q.digit[0] = 1;
-      if (!y.positive)
-	q.negate();
-      return;
-    }
-  if (y.length == 0)
-    {
-    zero:
-      error ("Division by zero.");
-      return;
+      q.positive = x.positive == y.positive;
+      return result;
     }
   if (x.is_ulong())
     {
       // Can do it directly.
       ullong_t n = x.to_ulong();
       ullong_t m = y.to_ulong();
-      if (m == 0)
-	goto zero;
       q.assign (n / m);
       r.assign (n % m);
     }
   else if (y.length == 1)
     {
       // This digit_div() transforms the dividend into the quotient.
-      q = y;
+      q = x;
       r.digit[0] = digit_div (q.digit, q.length, y.digit[0]);
       r.length = r.digit[0] ? 1 : 0;
     }
@@ -1136,9 +1142,10 @@ BigInt::div (BigInt const &x, BigInt const &y, BigInt &q, BigInt &r)
       if (a[al-1] >= b[bl-1])
 	a[al++] = 0;
 
-      // Prepare q for receiving the quotient.
+      // Prepare q for receiving the quotient. Its digits are overwritten
+      // below, so there is no need to keep its contents.
+      q.discard_and_reserve(al - bl);
       q.length = al - bl;
-      q.resize (q.length);
 
       // Divide.
       digit_div (a, b, bl, q.digit, q.length);
@@ -1148,13 +1155,14 @@ BigInt::div (BigInt const &x, BigInt const &y, BigInt &q, BigInt &r)
       if (scale != 1)
 	digit_div (a, al, scale);
       if (al && a[al - 1] == 0) --al;
+      r.discard_and_reserve(al);
       r.length = al;
-      r.resize (r.length);
       memcpy (r.digit, a, al * sizeof (onedig_t));
     }
   q.adjust();
   q.positive = q.length == 0 || x.positive == y.positive;
   r.positive = r.length == 0 || x.positive;
+  return result;
 }
 
 BigInt &
@@ -1165,6 +1173,12 @@ BigInt::operator/= (BigInt const &y)
   {
       error("BigInt::operator/=: operand must not alias *this.");
       abort();
+  }
+
+  if(y.length == 0)
+  {
+    error("Division by zero.");
+    return *this;
   }
 
   // Eliminate some trivial cases.
@@ -1178,24 +1192,16 @@ BigInt::operator/= (BigInt const &y)
     }
   if (cmp == 0)
     {
-      // Both operands are equal: Quotient = 1.
+      // Both operands have the same magnitude: Quotient = +/-1.
       length = 1;
       digit[0] = 1;
       goto set_sign;
-    }
-  if (y.length == 0)
-    {
-    zero:
-      error ("Division by zero.");
-      return *this;
     }
   if (is_ulong())
     {
       // Can do it directly.
       ullong_t n = to_ulong();
       ullong_t m = y.to_ulong();
-      if (m == 0)
-	goto zero;
       digit_set (n / m, digit, length);
     }
   else if (y.length == 1)
@@ -1242,6 +1248,12 @@ BigInt::operator%= (BigInt const &y)
     abort();
   }
 
+  if(y.length == 0)
+  {
+    error("Division by zero.");
+    return *this;
+  }
+
   // Eliminate some trivial cases.
   int cmp = ucompare (y);
   if (cmp < 0)
@@ -1251,15 +1263,9 @@ BigInt::operator%= (BigInt const &y)
     }
   if (cmp == 0)
     {
-      // Both operands are equal: Remainder = 0.
+      // Both operands have the same magnitude: Remainder = 0.
       length = 0;
       positive = true;
-      return *this;
-    }
-  if (y.length == 0)
-    {
-    zero:
-      error ("Division by zero.");
       return *this;
     }
   if (is_ulong())
@@ -1267,8 +1273,6 @@ BigInt::operator%= (BigInt const &y)
       // Can do it directly.
       ullong_t n = to_ulong();
       ullong_t m = y.to_ulong();
-      if (m == 0)
-	goto zero;
       digit_set (n % m, digit, length);
     }
   else if (y.length == 1)
@@ -1282,7 +1286,7 @@ BigInt::operator%= (BigInt const &y)
     {
       // Scale as above. But do not copy dividend. It is transformed
       // into the remainder which is the result we want here.
-      resize (length + 2);
+      reserve(length + 2);
       unsigned &al = length;
       onedig_t *a = digit;
 
@@ -1339,7 +1343,7 @@ BigInt::setPower2 (unsigned exponent) {
   unsigned bitOffset = exponent % single_bits;
   unsigned digitsNeeded = 1 + digitOffset;
 
-  reallocate(digitsNeeded);
+  discard_and_reserve(digitsNeeded);
   this->length = digitsNeeded;
   this->positive = true;
 

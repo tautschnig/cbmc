@@ -45,10 +45,6 @@ Author: Remi Delmas, delmasrd@amazon.com
 #include <set>
 
 class goto_modelt;
-class messaget;
-class message_handlert;
-class symbolt;
-class conditional_target_group_exprt;
 class optionst;
 
 #define FLAG_DFCC "dfcc"
@@ -186,10 +182,6 @@ protected:
   dfcc_contract_handlert contract_handler;
   dfcc_swap_and_wrapt swap_and_wrap;
 
-  /// Tracks the maximum number of targets in any assigns clause handled in the
-  /// transformation (used to specialize/unwind loops in DFCC library functions)
-  std::size_t max_assigns_clause_size;
-
   // partition the set of functions of the goto_model
   std::set<irep_idt> pure_contract_symbols;
   std::set<irep_idt> other_symbols;
@@ -272,6 +264,17 @@ protected:
   /// are tagged with ID_C_no_nondet_initialization when created
   /// Update statics and static function maps
   void reinitialize_model();
+
+  /// Checks that every function body of the model has valid instruction
+  /// numbers, as computed by `goto_functionst::update`. DFCC keeps this
+  /// invariant between its stages, see
+  /// \ref dfcc_instrumentt::instrument_goto_function.
+  ///
+  /// A violation is a bug in the transformation, not in the user's program, so
+  /// it is reported as a failed invariant.
+  ///
+  /// \param stage name of the stage that has just finished, for the diagnostics
+  void check_numbering(const std::string &stage);
 };
 
 #endif

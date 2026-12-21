@@ -134,10 +134,17 @@ private:
   onedig_t *digit;			// Least significant first.
   bool positive;			// Signed magnitude representation.
 
-  // Create or resize this.
+  // Storage of the digits. Invariant: length <= size, unless size is 0 (see
+  // the auxiliary constructor below).
+  // Allocate new storage for at least \p digits digits; the length is 0.
   inline void allocate (unsigned digits);
-  inline void reallocate (unsigned digits);
-  inline void resize (unsigned digits);
+  // Make room for at least \p digits digits, discarding the value: the
+  // length is 0 afterwards, and the caller sets the digits and the length.
+  inline void discard_and_reserve(unsigned digits);
+  // Make room for at least \p digits digits, keeping the value, i.e., the
+  // first \c length digits. As std::vector::reserve, this does not change
+  // the length: set it after calling this, not before.
+  inline void reserve(unsigned digits);
 
   // Adjust length (e.g. after subtraction).
   inline void adjust();
@@ -270,8 +277,16 @@ public:
   BigInt &operator++ ()	{ return operator+=(1); } // preincrement
   BigInt &operator-- ()	{ return operator-=(1); } // predecrement
 
-  static void div (BigInt const &, BigInt const &,
-		   BigInt &quot, BigInt &rem) _fasta;
+  // Result of the combined quotient/remainder computation. Returning
+  // fresh objects (rather than filling in caller-provided output
+  // arguments) makes aliasing between inputs and outputs impossible by
+  // construction. The struct is defined after this class.
+  struct divisiont;
+
+  // Combined quotient/remainder computation: quotient = x / y,
+  // remainder = x % y (truncated division, the remainder takes the
+  // sign of x).
+  static divisiont div(BigInt const &, BigInt const &) _fasta;
 
   // Returns the largest x such that 2^x <= abs() or 0 if input is 0
   // Not part of original BigInt.
@@ -290,6 +305,11 @@ public:
   }
 };
 
+struct BigInt::divisiont
+{
+  BigInt quotient;
+  BigInt remainder;
+};
 
 // Functions on BigInt. Implementations in bigint-func.cc.
 

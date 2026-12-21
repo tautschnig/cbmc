@@ -15,12 +15,10 @@ Date: December 2012
 
 #include <util/pointer_expr.h>
 #include <util/pointer_offset_size.h>
-#include <util/prefix.h>
 
 #include <goto-programs/cfg.h>
 #include <goto-programs/goto_model.h>
-
-#include <linking/static_lifetime_init.h>
+#include <goto-programs/initialize_function.h>
 
 #include <filesystem>
 #include <iostream>

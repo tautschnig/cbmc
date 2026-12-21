@@ -13,10 +13,12 @@ Date: August 2022
 #ifndef CPROVER_GOTO_INSTRUMENT_CONTRACTS_DYNAMIC_FRAMES_DFCC_CONTRACT_HANDLER_H
 #define CPROVER_GOTO_INSTRUMENT_CONTRACTS_DYNAMIC_FRAMES_DFCC_CONTRACT_HANDLER_H
 
-#include "dfcc_contract_functions.h"
-#include "dfcc_contract_mode.h"
+#include <util/irep.h>
+#include <util/message.h>
+#include <util/namespace.h>
 
 #include <map>
+#include <optional>
 #include <set>
 
 class code_typet;
@@ -27,6 +29,9 @@ class dfcc_lift_memory_predicatest;
 class dfcc_spec_functionst;
 class goto_modelt;
 class goto_programt;
+class dfcc_contract_functionst;
+enum class dfcc_contract_modet;
+class symbolt;
 
 /// A contract is represented by a function declaration or definition
 /// with contract clauses attached to its signature:
@@ -91,8 +96,9 @@ public:
     goto_programt &dest,
     std::set<irep_idt> &function_pointer_contracts);
 
-  /// Returns the size assigns clause of the given contract in number of targets
-  const std::size_t get_assigns_clause_size(const irep_idt &contract_id);
+  /// Returns the number of targets of the largest assigns clause of the
+  /// contracts that this handler has instantiated so far
+  std::size_t get_max_assigns_clause_size() const;
 
   /// Searches for a symbol named "contract::contract_id" in the symbol table.
   /// If the "contract::contract_id" is found and \p function_id_opt is present,

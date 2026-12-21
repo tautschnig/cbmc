@@ -9,9 +9,13 @@ Author: Remi Delmas, delmarsd@amazon.com
 #include "dfcc.h"
 
 #include <util/config.h>
+#include <util/invariant.h>
 #include <util/prefix.h>
 #include <util/string_utils.h>
+#include <util/symbol_table_base.h>
 
+#include <goto-programs/goto_model.h>
+#include <goto-programs/initialize_function.h>
 #include <goto-programs/remove_skip.h>
 #include <goto-programs/remove_unused_functions.h>
 
@@ -25,6 +29,8 @@ Author: Remi Delmas, delmarsd@amazon.com
 
 #include "dfcc_lift_memory_predicates.h"
 #include "dfcc_utils.h"
+
+#include <algorithm>
 
 invalid_function_contract_pair_exceptiont::
   invalid_function_contract_pair_exceptiont(
@@ -163,8 +169,7 @@ dfcct::dfcct(
       library,
       instrument,
       spec_functions,
-      contract_handler),
-    max_assigns_clause_size(0)
+      contract_handler)
 {
   transform_goto_model();
 }
@@ -402,12 +407,6 @@ void dfcct::wrap_checked_function()
 
     if(other_symbols.find(wrapper_id) != other_symbols.end())
       other_symbols.erase(wrapper_id);
-
-    // update max contract size
-    const std::size_t assigns_clause_size =
-      contract_handler.get_assigns_clause_size(contract_id);
-    if(assigns_clause_size > max_assigns_clause_size)
-      max_assigns_clause_size = assigns_clause_size;
   }
 }
 
@@ -498,6 +497,22 @@ void dfcct::wrap_discovered_function_pointer_contracts()
   }
 }
 
+void dfcct::check_numbering(const std::string &stage)
+{
+  try
+  {
+    goto_model.goto_functions.validate_numbering(validation_modet::EXCEPTION);
+  }
+  catch(const incorrect_goto_program_exceptiont &exception)
+  {
+    INVARIANT_WITH_DIAGNOSTICS(
+      false,
+      "DFCC keeps valid instruction numbers between its stages",
+      "after stage " + stage,
+      exception.what());
+  }
+}
+
 void dfcct::instrument_other_functions()
 {
   // instrument all other remaining functions
@@ -515,6 +530,9 @@ void dfcct::instrument_other_functions()
       function_id, loop_contract_config, function_pointer_contracts);
   }
 
+  // Before the update() below, which would hide a stale body
+  check_numbering("instrument_other_functions");
+
   goto_model.goto_functions.update();
 }
 
@@ -522,17 +540,27 @@ void dfcct::transform_goto_model()
 {
   check_transform_goto_model_preconditions();
   link_model_and_load_dfcc_library();
+
+  // From here on, check after each stage the numbering invariant
+  // documented in dfcc_instrumentt::instrument_goto_function.
   lift_memory_predicates();
+  check_numbering("lift_memory_predicates");
   instrument_harness_function();
+  check_numbering("instrument_harness_function");
   wrap_checked_function();
+  check_numbering("wrap_checked_function");
   wrap_replaced_functions();
+  check_numbering("wrap_replaced_functions");
   wrap_discovered_function_pointer_contracts();
+  check_numbering("wrap_discovered_function_pointer_contracts");
   instrument_other_functions();
 
-  // take the max of function of loop contracts assigns clauses
-  auto assigns_clause_size = instrument.get_max_assigns_clause_size();
-  if(assigns_clause_size > max_assigns_clause_size)
-    max_assigns_clause_size = assigns_clause_size;
+  // The library functions that loop over a write set run over the targets of
+  // an assigns clause of a contract (checked, or replacing a call) or of a
+  // loop contract.
+  const std::size_t max_assigns_clause_size = std::max(
+    contract_handler.get_max_assigns_clause_size(),
+    instrument.get_max_assigns_clause_size());
 
   log.status() << "Specializing cprover_contracts functions for assigns "
                   "clauses of at most "

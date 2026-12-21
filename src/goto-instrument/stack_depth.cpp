@@ -18,8 +18,8 @@ Date: November 2011
 #include <util/c_types.h>
 
 #include <goto-programs/goto_model.h>
+#include <goto-programs/initialize_function.h>
 
-#include <ansi-c/goto-conversion/goto_convert_functions.h>
 #include <linking/static_lifetime_init.h>
 
 static symbol_exprt add_stack_depth_symbol(

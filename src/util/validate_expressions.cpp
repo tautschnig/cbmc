@@ -16,7 +16,6 @@ Author: Daniel Poetzl
 #include "bitvector_expr.h" // IWYU pragma: keep
 #include "pointer_expr.h"   // IWYU pragma: keep
 #include "ssa_expr.h"
-#include "std_expr.h"
 
 #define CALL_ON_EXPR(expr_type)                                                \
   C<exprt, expr_type>()(expr, std::forward<Args>(args)...)
@@ -99,6 +98,14 @@ void call_on_expr(const exprt &expr, Args &&... args)
   else if(expr.id() == ID_mod)
   {
     CALL_ON_EXPR(mod_exprt);
+  }
+  else if(expr.id() == ID_euclidean_mod)
+  {
+    CALL_ON_EXPR(euclidean_mod_exprt);
+  }
+  else if(expr.id() == ID_floor_mod)
+  {
+    CALL_ON_EXPR(floor_mod_exprt);
   }
   else if(expr.id() == ID_shl)
   {

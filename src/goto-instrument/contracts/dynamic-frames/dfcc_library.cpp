@@ -16,20 +16,17 @@ Author: Remi Delmas, delmarsd@amazon.com
 #include <util/message.h>
 #include <util/pointer_expr.h>
 #include <util/pointer_predicates.h>
-#include <util/std_code.h>
 #include <util/std_expr.h>
 
 #include <goto-programs/goto_function.h>
 #include <goto-programs/goto_model.h>
 #include <goto-programs/unwindset.h>
 
-#include <ansi-c/c_expr.h>
 #include <ansi-c/c_object_factory_parameters.h>
 #include <ansi-c/cprover_library.h>
 #include <ansi-c/goto-conversion/goto_convert_functions.h>
 #include <goto-instrument/generate_function_bodies.h>
 #include <goto-instrument/unwind.h>
-#include <linking/static_lifetime_init.h>
 
 #include "dfcc_utils.h"
 
@@ -470,7 +467,10 @@ static const std::map<dfcc_funt, int> to_unwind = {
   {dfcc_funt::WRITE_SET_CHECK_ARRAY_COPY, 0},
   {dfcc_funt::WRITE_SET_CHECK_ARRAY_REPLACE, 0},
   {dfcc_funt::WRITE_SET_CHECK_HAVOC_OBJECT, 0},
-  {dfcc_funt::WRITE_SET_RECORD_DEALLOCATED, 0}};
+  {dfcc_funt::WRITE_SET_RECORD_DEALLOCATED, 0},
+  // Loops over the targets of the candidate write set's assigns clause, which
+  // has at most as many as the largest assigns clause.
+  {dfcc_funt::WRITE_SET_CHECK_ASSIGNS_CLAUSE_INCLUSION, 0}};
 
 bool dfcc_libraryt::specialized = false;
 

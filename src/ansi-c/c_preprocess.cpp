@@ -291,6 +291,9 @@ bool c_preprocess_visual_studio(
     if(config.ansi_c.char_is_unsigned)
       command_file << "/J" << "\n"; // This causes _CHAR_UNSIGNED to be defined
 
+    for(const auto &define : config.ansi_c.arch_defines)
+      command_file << "/D" << shell_quote(define) << "\n";
+
     for(const auto &define : config.ansi_c.defines)
       command_file << "/D" << shell_quote(define) << "\n";
 
@@ -375,6 +378,9 @@ bool c_preprocess_codewarrior(
   std::vector<std::string> command = {
     "mwcceppc", "-E", "-P", "-D__CPROVER__", "-ppopt", "line", "-ppopt full"};
 
+  for(const auto &define : config.ansi_c.arch_defines)
+    command.push_back(" -D" + define);
+
   for(const auto &define : config.ansi_c.defines)
     command.push_back(" -D" + define);
 
@@ -425,6 +431,30 @@ bool c_preprocess_codewarrior(
   return false;
 }
 
+/// Whether gcc or clang for architecture \p host can preprocess for
+/// architecture \p arch when given the options that select the pointer
+/// width, as these options only select among the variants of one family.
+static bool same_architecture_family(const irep_idt &arch, const irep_idt &host)
+{
+  const auto family = [](const irep_idt &a) -> std::string
+  {
+    if(a == "i386" || a == "x86_64" || a == "x32")
+      return "x86";
+    else if(a.starts_with("mips"))
+      return "mips";
+    else if(a == "powerpc" || a == "ppc64" || a == "ppc64le")
+      return "powerpc";
+    else if(a == "s390" || a == "s390x")
+      return "s390";
+    else if(a == "sparc" || a == "sparc64")
+      return "sparc";
+    else
+      return id2string(a);
+  };
+
+  return family(arch) == family(host);
+}
+
 /// ANSI-C preprocessing
 bool c_preprocess_gcc_clang(
   const std::string &file,
@@ -453,14 +483,20 @@ bool c_preprocess_gcc_clang(
 
   const irep_idt &arch = config.ansi_c.arch;
 
-  if(config.ansi_c.pointer_width == 16)
+  // The preprocessor is the one of the host, which rejects the options of
+  // other architecture families, e.g., gcc for arm64 rejects -m64, and then
+  // preprocesses for its own architecture.
+  const bool select_pointer_width =
+    same_architecture_family(arch, configt::this_architecture());
+
+  if(select_pointer_width && config.ansi_c.pointer_width == 16)
   {
     if(arch == "i386" || arch == "x86_64" || arch == "x32")
       argv.push_back("-m16");
     else if(arch.starts_with("mips"))
       argv.push_back("-mips16");
   }
-  else if(config.ansi_c.pointer_width == 32)
+  else if(select_pointer_width && config.ansi_c.pointer_width == 32)
   {
     if(arch == "i386" || arch == "x86_64")
       argv.push_back("-m32");
@@ -475,7 +511,7 @@ bool c_preprocess_gcc_clang(
     else if(arch == "sparc" || arch == "sparc64")
       argv.push_back("-m32");
   }
-  else if(config.ansi_c.pointer_width == 64)
+  else if(select_pointer_width && config.ansi_c.pointer_width == 64)
   {
     if(arch == "i386" || arch == "x86_64" || arch == "x32")
       argv.push_back("-m64");
@@ -494,7 +530,13 @@ bool c_preprocess_gcc_clang(
     argv.push_back("-fshort-wchar");
 
   if(config.ansi_c.char_is_unsigned)
+  {
     argv.push_back("-funsigned-char");
+    // what Visual Studio's /J defines, and c_preprocess_visual_studio
+    // passes /J for
+    if(config.ansi_c.mode == configt::ansi_ct::flavourt::VISUAL_STUDIO)
+      argv.push_back("-D_CHAR_UNSIGNED");
+  }
 
   if(config.ansi_c.os == configt::ansi_ct::ost::NO_OS)
     argv.push_back("-nostdinc");
@@ -608,6 +650,19 @@ bool c_preprocess_gcc_clang(
     }
   }
 
+  for(const auto &define : config.ansi_c.arch_defines)
+    argv.push_back("-D" + define);
+
+  // gcc and clang define _LP64 and __LP64__ for the data model of the
+  // architecture they preprocess for, which differs from CBMC's when no
+  // option above selects the latter, e.g., for --32 on arm64 or --LLP64 on
+  // x86_64. Like gcc and clang, define them iff the data model is LP64.
+  const bool lp64 = config.ansi_c.int_width == 32 &&
+                    config.ansi_c.long_int_width == 64 &&
+                    config.ansi_c.pointer_width == 64;
+  for(const std::string macro : {"_LP64", "__LP64__"})
+    argv.push_back((lp64 ? "-D" : "-U") + macro);
+
   for(const auto &define : config.ansi_c.defines)
     argv.push_back("-D" + define);
 
@@ -712,6 +767,9 @@ bool c_preprocess_arm(
     argv.push_back("--c17");
     break;
   }
+
+  for(const auto &define : config.ansi_c.arch_defines)
+    argv.push_back("-D" + define);
 
   for(const auto &define : config.ansi_c.defines)
     argv.push_back("-D" + define);

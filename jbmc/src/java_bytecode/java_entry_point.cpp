@@ -12,12 +12,14 @@ Author: Daniel Kroening, kroening@kroening.com
 #include <util/expr_initializer.h>
 #include <util/journalling_symbol_table.h>
 #include <util/message.h>
+#include <util/namespace.h>
 #include <util/suffix.h>
 
 #include <goto-programs/class_identifier.h>
 #include <goto-programs/goto_functions.h>
+#include <goto-programs/initialize_function.h>
 
-#include <linking/static_lifetime_init.h>
+#include <ansi-c/allocate_objects.h>
 
 #include "java_bytecode_instrument.h"
 #include "java_bytecode_language.h"

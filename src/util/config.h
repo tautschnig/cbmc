@@ -23,7 +23,7 @@ class symbol_table_baset;
 // Options that are handled by configt are documented here.
 
 #define OPT_CONFIG_C_CPP                                                       \
-  "D:I:(include)(function)"                                                    \
+  "D:I:(include):(function)"                                                   \
   "(c89)(c99)(c11)(c17)(c23)(cpp98)(cpp03)(cpp11)"                             \
   "(unsigned-char)"                                                            \
   "(round-to-even)(round-to-nearest)"                                          \
@@ -110,9 +110,9 @@ class symbol_table_baset;
   " {y--arch} {uarch_name} \t "                                                \
   "set architecture (default: " +                                              \
     id2string(configt::this_architecture()) +                                  \
-    ") to one of: {yalpha}, {yarm}, {yarm64}, {yarmel}, {yarmhf}, {yhppa}, "   \
-    "{yi386}, {yia64}, {ymips}, {ymips64}, {ymips64el}, {ymipsel}, "           \
-    "{ymipsn32}, "                                                             \
+    ") to one of: {yalpha}, {yarm}, {yarm64}, {yarmel}, {yarmhf}, "            \
+    "{yemscripten}, {yhppa}, {yi386}, {yia64}, {yloongarch64}, {ymips}, "      \
+    "{ymips64}, {ymips64el}, {ymipsel}, {ymipsn32}, "                          \
     "{ymipsn32el}, {ypowerpc}, {yppc64}, {yppc64le}, {yriscv64}, {ys390}, "    \
     "{ys390x}, {ysh4}, {ysparc}, {ysparc64}, {yv850}, {yx32}, {yx86_64}, or "  \
     "{ynone}\n"                                                                \
@@ -126,7 +126,8 @@ class symbol_table_baset;
     "set architecture and operating system\n"                                  \
     " {y--LP64}, {y--ILP64}, {y--LLP64}, {y--ILP32}, {y--LP32} \t "            \
     "set width of int, long and pointers, but don't override default "         \
-    "architecture and operating system\n"                                      \
+    "architecture and operating system, except that a change of pointer "      \
+    "width selects {yi386} or {yx86_64} on {yi386}, {yx32} and {yx86_64}\n"    \
     " {y--16}, {y--32}, {y--64} \t "                                           \
     "equivalent to {y--LP32}, {y--ILP32}, {y--LP64} (on Windows: "             \
     "{y--LLP64})\n"                                                            \
@@ -322,7 +323,14 @@ public:
     };
     preprocessort preprocessor; // the preprocessor to use
 
+    /// Macros to define when preprocessing: the -D options and other
+    /// additions made by the tools
     std::list<std::string> defines;
+    /// Macros the target architecture predefines, set by the
+    /// set_arch_spec_* functions; each call replaces the previous ones.
+    /// The preprocessors receive them before \ref defines; with gcc and
+    /// clang, the later definition of a macro replaces the earlier one.
+    std::list<std::string> arch_defines;
     std::list<std::string> undefines;
     std::list<std::string> preprocessor_options;
     std::list<std::string> include_paths;

@@ -183,7 +183,8 @@ protected:
   void bounds_check_bit_count(const unary_exprt &, const guardt &);
   void div_by_zero_check(const div_exprt &, const guardt &);
   void float_div_by_zero_check(const div_exprt &, const guardt &);
-  void mod_by_zero_check(const mod_exprt &, const guardt &);
+  /// Check the divisor of \p expr, a mod_exprt or floor_mod_exprt.
+  void mod_by_zero_check(const binary_exprt &expr, const guardt &);
   void mod_overflow_check(const mod_exprt &, const guardt &);
   void enum_range_check(const exprt &, const guardt &, bool is_assigned);
   void undefined_shift_check(const shift_exprt &, const guardt &);
@@ -641,7 +642,7 @@ void goto_check_ct::undefined_shift_check(
 }
 
 void goto_check_ct::mod_by_zero_check(
-  const mod_exprt &expr,
+  const binary_exprt &expr,
   const guardt &guard)
 {
   if(!enable_div_by_zero_check)
@@ -649,8 +650,9 @@ void goto_check_ct::mod_by_zero_check(
 
   // add divison by zero subgoal
 
-  exprt zero = from_integer(0, expr.divisor().type());
-  const notequal_exprt inequality(expr.divisor(), std::move(zero));
+  const exprt &divisor = expr.op1();
+  exprt zero = from_integer(0, divisor.type());
+  const notequal_exprt inequality(divisor, std::move(zero));
 
   add_guarded_property(
     inequality,
@@ -934,11 +936,11 @@ void goto_check_ct::integer_overflow_check(
       // Overflow on unary- on unsigned integers happens for all operands
       // that are not zero.
 
-      notequal_exprt not_eq_zero(
+      equal_exprt eq_zero(
         to_unary_minus_expr(expr).op(), to_unsignedbv_type(type).zero_expr());
 
       add_guarded_property(
-        not_eq_zero,
+        eq_zero,
         "arithmetic overflow on unsigned unary minus",
         "overflow",
         false, // fatal
@@ -1000,14 +1002,16 @@ void goto_check_ct::integer_overflow_check(
       // that a '1' is shifted into the signed bit.
       // Assuming 32-bit integers, 1<<31 is implementation-defined
       // in ANSI C and C++98, but is explicitly undefined by C99,
-      // C11 and C++11.
+      // C11, C17, C23 and C++11.
       bool allow_shift_into_sign_bit = true;
 
       if(mode == ID_C)
       {
         if(
           config.ansi_c.c_standard == configt::ansi_ct::c_standardt::C99 ||
-          config.ansi_c.c_standard == configt::ansi_ct::c_standardt::C11)
+          config.ansi_c.c_standard == configt::ansi_ct::c_standardt::C11 ||
+          config.ansi_c.c_standard == configt::ansi_ct::c_standardt::C17 ||
+          config.ansi_c.c_standard == configt::ansi_ct::c_standardt::C23)
         {
           allow_shift_into_sign_bit = false;
         }
@@ -2053,6 +2057,11 @@ void goto_check_ct::check_rec(
   {
     mod_by_zero_check(to_mod_expr(expr), guard);
     mod_overflow_check(to_mod_expr(expr), guard);
+  }
+  else if(expr.id() == ID_floor_mod)
+  {
+    // The result of INT_MIN floor_mod -1 is zero, so there is no overflow.
+    mod_by_zero_check(to_floor_mod_expr(expr), guard);
   }
   else if(
     expr.id() == ID_plus || expr.id() == ID_minus || expr.id() == ID_mult ||

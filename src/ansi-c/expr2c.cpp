@@ -264,6 +264,25 @@ std::string expr2ct::convert_rec(
   {
     std::size_t width=to_floatbv_type(src).get_width();
 
+    // the interchange and extended types of ISO/IEC TS 18661-3, which
+    // share the format of a standard type on some targets, but are not
+    // that type
+    const irep_idt &c_type = src.get(ID_C_c_type);
+    if(c_type == ID_gcc_float16)
+      return q + "_Float16" + d;
+    else if(c_type == ID_gcc_float32)
+      return q + "_Float32" + d;
+    else if(c_type == ID_gcc_float32x)
+      return q + "_Float32x" + d;
+    else if(c_type == ID_gcc_float64)
+      return q + "_Float64" + d;
+    else if(c_type == ID_gcc_float64x)
+      return q + "_Float64x" + d;
+    else if(c_type == ID_gcc_float128)
+      return q + "_Float128" + d;
+    else if(c_type == ID_gcc_float128x)
+      return q + "_Float128x" + d;
+
     if(width==config.ansi_c.single_width)
       return q+"float"+d;
     else if(width==config.ansi_c.double_width)
@@ -274,7 +293,7 @@ std::string expr2ct::convert_rec(
     {
       std::string swidth = std::to_string(width);
       std::string fwidth=src.get_string(ID_f);
-      return q + CPROVER_PREFIX + "floatbv[" + swidth + "][" + fwidth + "]";
+      return q + CPROVER_PREFIX + "floatbv[" + swidth + "][" + fwidth + "]" + d;
     }
   }
   else if(src.id()==ID_fixedbv)
@@ -4149,6 +4168,7 @@ std::optional<std::string> expr2ct::convert_function(const exprt &src)
     {ID_floatbv_mult, "FLOAT*"},
     {ID_floatbv_plus, "FLOAT+"},
     {ID_floatbv_rem, "FLOAT%"},
+    {ID_floor_mod, "FLOOR_MOD"},
     {ID_gcc_builtin_va_arg, "gcc_builtin_va_arg"},
     {ID_get_may, CPROVER_PREFIX "get_may"},
     {ID_get_must, CPROVER_PREFIX "get_must"},

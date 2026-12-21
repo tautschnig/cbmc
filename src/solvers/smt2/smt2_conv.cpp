@@ -18,6 +18,7 @@ Author: Daniel Kroening, kroening@kroening.com
 #include <util/c_types.h>
 #include <util/config.h>
 #include <util/exception_utils.h>
+#include <util/expr_initializer.h>
 #include <util/expr_iterator.h>
 #include <util/expr_util.h>
 #include <util/find_symbols.h>
@@ -1752,6 +1753,10 @@ void smt2_convt::convert_expr(const exprt &expr)
   else if(expr.id() == ID_euclidean_mod)
   {
     convert_euclidean_mod(to_euclidean_mod_expr(expr));
+  }
+  else if(expr.id() == ID_floor_mod)
+  {
+    convert_floor_mod(to_floor_mod_expr(expr));
   }
   else if(expr.id()==ID_mult)
   {
@@ -4148,6 +4153,48 @@ void smt2_convt::convert_euclidean_mod(const euclidean_mod_exprt &expr)
       "unsupported type for euclidean_mod: " + expr.type().id_string());
 }
 
+void smt2_convt::convert_floor_mod(const floor_mod_exprt &expr)
+{
+  if(expr.type().id() == ID_unsignedbv || expr.type().id() == ID_signedbv)
+  {
+    // bvsmod is the signed remainder with the sign of the divisor
+    if(expr.type().id() == ID_unsignedbv)
+      out << "(bvurem ";
+    else
+      out << "(bvsmod ";
+
+    convert_expr(expr.op0());
+    out << " ";
+    convert_expr(expr.op1());
+    out << ")";
+  }
+  else if(expr.type().id() == ID_integer)
+  {
+    // SMT-LIB mod is Euclidean, i.e., never negative. The floored
+    // remainder is the same when the divisor is positive or the
+    // remainder is zero; otherwise it is the Euclidean remainder plus
+    // the divisor.
+    out << "(let ((?ma ";
+    convert_expr(expr.op0());
+    out << ") (?mb ";
+    convert_expr(expr.op1());
+    out << ")) (let ((?mr (mod ?ma ?mb)))";
+    out << " (ite (or (= ?mr 0) (> ?mb 0)) ?mr (+ ?mr ?mb))))";
+  }
+  else if(expr.type().id() == ID_natural)
+  {
+    // Naturals are non-negative, so SMT-LIB mod already matches.
+    out << "(mod ";
+    convert_expr(expr.op0());
+    out << " ";
+    convert_expr(expr.op1());
+    out << ")";
+  }
+  else
+    UNEXPECTEDCASE(
+      "unsupported type for floor_mod: " + expr.type().id_string());
+}
+
 void smt2_convt::convert_mod(const mod_exprt &expr)
 {
   if(expr.type().id()==ID_unsignedbv ||
@@ -5520,12 +5567,32 @@ void smt2_convt::unflatten(
       mp_integer size =
         numeric_cast_v<mp_integer>(to_constant_expr(array_type.size()));
 
-      for(mp_integer i = 1; i < size; ++i)
+      // cvc5 requires the argument of (as const ...) to be a value. Use a
+      // constant array of zeros as the base then, and store all elements, if
+      // there is a zero of the element type. Array constants are defined in
+      // find_symbols, which has not seen this one.
+      std::optional<exprt> zero =
+        use_as_const && solver == solvert::CVC5
+          ? zero_initializer(array_type.element_type(), source_locationt{}, ns)
+          : std::nullopt;
+      if(zero.has_value() && has_subexpr(*zero, ID_array))
+        zero.reset();
+      const mp_integer first_stored = zero.has_value() ? 0 : 1;
+
+      for(mp_integer i = first_stored; i < size; ++i)
         out << "(store ";
 
-      // Build a constant array filled with element 0 as the base, then
-      // overwrite indices 1..N-1 via (store ...).
-      if(use_as_const)
+      // Build a constant array filled with zeros or with element 0 as the
+      // base, then overwrite the other indices via (store ...).
+      if(zero.has_value())
+      {
+        out << "((as const ";
+        convert_type(array_type);
+        out << ") ";
+        convert_expr(*zero);
+        out << ") ";
+      }
+      else if(use_as_const)
       {
         out << "((as const ";
         convert_type(array_type);
@@ -5546,15 +5613,19 @@ void smt2_convt::unflatten(
         convert_type(array_type.index_type());
         out << ")) ";
       }
-      // use element at index 0 as default value
-      unflatten(wheret::BEGIN, array_type.element_type(), nesting + 1);
-      out << "((_ extract " << subtype_width - 1 << " "
-          << "0) ?ufop" << nesting << ")";
-      unflatten(wheret::END, array_type.element_type(), nesting + 1);
-      out << ") ";
+      if(!zero.has_value())
+      {
+        // use element at index 0 as default value
+        unflatten(wheret::BEGIN, array_type.element_type(), nesting + 1);
+        out << "((_ extract " << subtype_width - 1 << " 0) ?ufop" << nesting
+            << ")";
+        unflatten(wheret::END, array_type.element_type(), nesting + 1);
+        out << ") ";
+      }
 
-      std::size_t offset = subtype_width;
-      for(mp_integer i = 1; i < size; ++i, offset += subtype_width)
+      std::size_t offset =
+        numeric_cast_v<std::size_t>(first_stored) * subtype_width;
+      for(mp_integer i = first_stored; i < size; ++i, offset += subtype_width)
       {
         convert_expr(from_integer(i, array_type.index_type()));
         out << ' ';
