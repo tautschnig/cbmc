@@ -149,10 +149,11 @@ The AArch64 semantics cover:
   `orn`, `eon`, `lsl`, `lsr`, `asr`, `ror`, `cmp`, `cmn`, `tst`, and the
   conditional selects (`csel`, `csinc`, `csinv`, `csneg`, `cset`, `csetm`);
 - loads and stores of single registers (including acquire/release
-  variants), the LSE atomics
-  (`ldadd`, `ldclr`, `ldeor`, `ldset`, `ldsmax`, `ldsmin`, `ldumax`,
-  `ldumin`, their `st` forms, `swp`, `cas`), and load-exclusive/
-  store-exclusive (`ldxr`, `ldaxr`, `stxr`, `stlxr`, `clrex`);
+  variants) and of register pairs (`ldp`, `ldnp`, `ldpsw`, `stp`, `stnp`),
+  without writeback, the LSE atomics (`ldadd`, `ldclr`, `ldeor`, `ldset`,
+  `ldsmax`, `ldsmin`, `ldumax`, `ldumin`, their `st` forms, `swp`, `cas`),
+  and load-exclusive/store-exclusive (`ldxr`, `ldaxr`, `stxr`, `stlxr`,
+  `clrex`); the two accesses of a pair are not one atomic access;
 - branches within the statement and to the labels of `asm goto`, and flag
   outputs (`=@cc<cc>`);
 - barriers: `dmb` and `dsb` order the accesses that their option selects
@@ -220,6 +221,10 @@ syntax:
   modeled if it is the only store-exclusive of the statement, but a
   statement with a conditional load-exclusive, or with a conditional
   store-exclusive and another store-exclusive, is not interpreted;
+- loads and stores of multiple registers (`ldm`, `stm`, with the address
+  modes `ia`, `ib`, `da`, `db` and their stack aliases, with or without
+  writeback) of registers named in the list, or of a single operand
+  reference, and `push` and `pop` (also as `stmdb sp!` and `ldmia sp!`);
 - branches within the statement and to the labels of `asm goto` (`b`,
   `b<cc>`, `cbz`, `cbnz`), and flag outputs (`=@cc<cc>`);
 - barriers (`dmb`, `dsb`, `isb`, and their CP15 forms), `mrs` and `msr` of
@@ -244,14 +249,27 @@ Thumb-2 code as well.
 
 A statement that changes the interrupt masks or the processor mode with `msr`
 is not interpreted if it names any of the registers r8 to r14, which are
-banked by mode, or if it uses an operand, which the compiler may allocate to
+banked by mode, if it uses `push` or `pop`, which address the stack through
+the banked `sp`, or if it uses an operand, which the compiler may allocate to
 one of these registers, after the first such `msr` (the source of that `msr`
-may be an operand). The processor mode itself is not modeled: a statement
-that leaves the processor in another mode, such as `msr cpsr_c, #0x1f`, is
-interpreted as if the mode were unchanged, although the code after it uses
-the banked registers of the new mode (`sp` and `lr`, and r8 to r12 in FIQ
-mode), including the registers from which the compiler reads output
-operands. Reading or writing `pc` is not modeled.
+may be an operand). The processor mode itself is not modeled: a statement that
+leaves the processor in another mode, such as `msr cpsr_c, #0x1f`, is
+interpreted as if the mode were unchanged, although the code after it uses the
+banked registers of the new mode (`sp` and `lr`, and r8 to r12 in FIQ mode),
+including the registers from which the compiler reads output operands. Reading
+or writing `pc` is not modeled.
+
+The registers that `push` saves are kept on a stack of the statement's own:
+the memory below the stack pointer belongs to no C object. This requires the
+pushes and pops of a statement to be balanced, unconditional, and without a
+label or branch between a push and its pop, and the statement not to use `sp`
+or a memory operand (which the compiler may address relative to `sp`) while
+registers are pushed; other statements with `push` or `pop` are not
+interpreted. A register that is saved and restored must still be clobbered
+if the statement writes it in between, as the compiler may place an operand
+in it. Without `.syntax unified` or another sign that the statement is not
+Thumb-1 code, `ldm` and `stm` without writeback are not interpreted: in
+divided syntax for Thumb-1, `ldmia r0, {r1}` is assembled with writeback.
 
 ### Supported Instructions
 
