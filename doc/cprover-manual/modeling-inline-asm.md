@@ -12,10 +12,11 @@ all modes. Before verification, the `remove_asm` pass replaces each
 inline-assembly statement by goto-program instructions:
 
 - On x86 (`--arch i386`, `--arch x86_64`, or `--arch x32`, which uses the
-  x86-64 instructions with 32-bit pointers; the default on x86 hosts is one
-  of these), a GCC-style statement is **interpreted** if CBMC's x86
-  instruction semantics support all of its instructions (see "x86
-  Instruction Semantics" below): it is translated into goto-program
+  x86-64 instructions with 32-bit pointers) and AArch64 (`--arch arm64`), the
+  default being the host architecture, a GCC-style statement is
+  **interpreted** if CBMC's instruction semantics for the architecture
+  support all of its instructions (see "x86 Instruction Semantics" and
+  "AArch64 Instruction Semantics" below): it is translated into goto-program
   instructions with the same effect on the C program state.
 - Otherwise, if CBMC models every instruction of the statement (see
   "Supported Instructions" below, on any architecture), the statement is
@@ -135,6 +136,64 @@ instructions are listed in the tables below) if it:
 A lock-prefixed instruction (or `xchg` with a memory operand) is an atomic
 section with a full fence; the other instructions of the statement are not
 part of that atomic section.
+
+### AArch64 Instruction Semantics
+
+The AArch64 semantics cover:
+
+- data movement and processing on general-purpose registers, with the
+  condition flags: `mov`, `mvn`, `movz`, `movk`, `movn`, `neg`, `negs`,
+  `add`, `adds`, `sub`, `subs`, `and`, `ands`, `orr`, `eor`, `bic`, `bics`,
+  `orn`, `eon`, `lsl`, `lsr`, `asr`, `ror`, `cmp`, `cmn`, `tst`, and the
+  conditional selects (`csel`, `csinc`, `csinv`, `csneg`, `cset`, `csetm`);
+- loads and stores of single registers (including acquire/release
+  variants), the LSE atomics
+  (`ldadd`, `ldclr`, `ldeor`, `ldset`, `ldsmax`, `ldsmin`, `ldumax`,
+  `ldumin`, their `st` forms, `swp`, `cas`), and load-exclusive/
+  store-exclusive (`ldxr`, `ldaxr`, `stxr`, `stlxr`, `clrex`);
+- branches within the statement and to the labels of `asm goto`, and flag
+  outputs (`=@cc<cc>`);
+- barriers: `dmb` and `dsb` order the accesses that their option selects
+  (no option or one of `sy`, `ish`, `osh`, `nsh` orders all accesses, an
+  option ending in `ld` orders loads before later loads and stores, and an
+  option ending in `st` orders stores before later stores and, for `dsb`,
+  before later loads), and `isb` orders nothing by itself;
+- `mrs` and `msr` of the flags (`nzcv`), and `msr` of the interrupt masks
+  (`daif`, `daifset`, `daifclr`); `mrs` of other system registers produces
+  a nondeterministic value, and `msr` of other system registers (such as
+  `fpcr`, which sets the rounding mode) is not modeled;
+- instructions without effect on the C program state: `nop`, `yield`,
+  `wfe`, `wfi`, `sev`, `sevl`, `csdb`, `esb`, `sb`, `prfm`, and `hint #<n>`
+  with the number of one of these hints or of `dgh`, `psb csync`,
+  `tsb csync`, `gcsb dsync`, `clrbhb`, or a `bti` variant. Other numbers of
+  `hint`, such as those of the pointer authentication instructions (which
+  write x16, x17, or x30) and of `chkfeat` (which writes x16), are not
+  interpreted.
+
+A load-exclusive followed by a store-exclusive in the same statement, with
+no other memory access, branch, or label in between, is an atomic section.
+Otherwise the load-exclusive is a plain load, and a later store-exclusive is
+not atomic with it (for example, in a compare-and-swap loop that branches
+past the store-exclusive if the values differ): the architecture does not
+guarantee the reservation across another memory access, and a branch to a
+label between the two may bypass the load-exclusive.
+The store-exclusive succeeds or fails nondeterministically, as the
+architecture permits spurious failures, and so does a store-exclusive
+without a preceding load-exclusive in the statement (a load-exclusive may
+have executed before). Hence symbolic execution needs an unwinding bound for
+the loop that retries the sequence until the store succeeds, and unwinding
+assertions for that loop fail. If the retried code has no effect when the
+store fails (it only computes registers that the next attempt computes
+again), the executions with more retries reach the same states, so that
+bounding the loop (with `--unwindset`, without unwinding assertions) does not
+miss any state.
+
+A store-exclusive fails if the exclusive monitor is cleared, by `clrex` or
+by an earlier store-exclusive. CBMC decides the monitor state along the
+control flow: it takes the monitor to be cleared after `clrex` or a
+store-exclusive only until the next label, as a branch to the label may skip
+the clearing instruction; after a label, a store-exclusive succeeds or fails
+nondeterministically.
 
 ### Supported Instructions
 
