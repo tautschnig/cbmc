@@ -18,6 +18,7 @@ Date:   December 2014
 #include <util/arith_tools.h>
 #include <util/c_types.h>
 #include <util/config.h>
+#include <util/fresh_symbol.h>
 #include <util/message.h>
 #include <util/namespace.h>
 #include <util/pointer_expr.h>
@@ -32,6 +33,7 @@ Date:   December 2014
 #include <goto-programs/remove_skip.h>
 
 #include "asm_approximation.h"
+#include "asm_semantics.h"
 #include "assembler_parser.h"
 
 #include <algorithm>
@@ -51,7 +53,8 @@ public:
       goto_functions(_goto_functions),
       message_handler(message_handler),
       log(message_handler),
-      approximate(_symbol_table)
+      approximate(_symbol_table),
+      semantics(make_asm_semantics(config.ansi_c.arch))
   {
   }
 
@@ -67,6 +70,8 @@ protected:
   message_handlert &message_handler;
   messaget log;
   asm_approximationt approximate;
+  /// The instruction semantics of the architecture, if there are any
+  std::unique_ptr<asm_semanticst> semantics;
 
   using instructionst = std::list<assembler_parsert::instructiont>;
 
@@ -94,6 +99,25 @@ protected:
     goto_programt &dest);
 
   instructionst parse(const irep_idt &assembly, const irep_idt &flavor);
+
+  bool lower_gcc(
+    const irep_idt &function_id,
+    const code_asm_gcct &code,
+    goto_programt &dest,
+    std::string &failure);
+
+  bool lower_alternative(
+    const irep_idt &function_id,
+    const code_asm_gcct &code,
+    asm_operandst &operands,
+    const std::vector<asm_instructiont> &instructions,
+    goto_programt &dest,
+    std::string &failure);
+
+  bool lower_instructions(
+    const std::vector<asm_instructiont> &instructions,
+    asm_lowering_contextt &ctx,
+    std::string &failure);
 
   std::optional<irep_idt> process_asm(
     const instructionst &instructions,
@@ -547,6 +571,381 @@ static bool output_addresses_may_change(const code_asm_gcct &code)
   return false;
 }
 
+/// Translates the gcc-style statement \p code using the instruction semantics
+/// of the architecture.
+///
+/// \param function_id: Name of function being processed
+/// \param code: The inline assembly code statement to translate
+/// \param dest: The goto program to append the translation to
+/// \param [out] failure: Why \p code is not modeled, if it is not
+/// \return Whether all of \p code is modeled
+bool remove_asmt::lower_gcc(
+  const irep_idt &function_id,
+  const code_asm_gcct &code,
+  goto_programt &dest,
+  std::string &failure)
+{
+  PRECONDITION(semantics != nullptr);
+
+  if(code.asm_text().id() != ID_string_constant)
+  {
+    failure = "the template is not a string";
+    return false;
+  }
+
+  // the semantics read the default dialect (AT&T on x86)
+  const irep_idt &dialect = code.get(ID_asm_dialect);
+  if(!dialect.empty() && dialect != "att")
+  {
+    failure = "the template is in the " + id2string(dialect) +
+              " dialect (-masm=" + id2string(dialect) + ")";
+    return false;
+  }
+
+  asm_operandst operands;
+  if(!operands.parse(code, semantics.get(), failure))
+    return false;
+
+  std::vector<asm_instructiont> instructions;
+  if(!split_asm_template(
+       id2string(to_string_constant(code.asm_text()).value()),
+       semantics->syntax(),
+       operands.is_basic ? nullptr : &operands,
+       instructions,
+       failure))
+  {
+    return false;
+  }
+
+  // GCC may choose a register or memory for the operands whose constraint
+  // allows both (such as "rm" and "g"), and the effect of the instructions may
+  // depend on the choice: for example, a 32-bit write clears the upper half of
+  // a 64-bit register, but not of memory. Lower every combination of choices,
+  // and choose one of them nondeterministically.
+  std::vector<std::size_t> choices;
+  for(std::size_t i = 0; i < operands.operands.size(); ++i)
+  {
+    const asm_operandt &operand = operands.operands[i];
+    if(
+      operand.kind == asm_operandt::kindt::REGISTER && operand.may_be_memory &&
+      !operand.tied_output.has_value())
+    {
+      choices.push_back(i);
+    }
+  }
+  const std::size_t max_choices = 3;
+  if(choices.size() > max_choices)
+  {
+    failure = "more than " + std::to_string(max_choices) +
+              " operands may be in a register or in memory";
+    return false;
+  }
+
+  std::list<goto_programt> alternatives;
+  for(std::size_t mask = 0; mask < (std::size_t{1} << choices.size()); ++mask)
+  {
+    asm_operandst alternative = operands;
+    for(std::size_t j = 0; j < choices.size(); ++j)
+    {
+      if(
+        (mask & (std::size_t{1} << j)) != 0 &&
+        !alternative.memory_alternative(choices[j], failure))
+      {
+        return false;
+      }
+    }
+    alternatives.emplace_back();
+    if(!lower_alternative(
+         function_id,
+         code,
+         alternative,
+         instructions,
+         alternatives.back(),
+         failure))
+    {
+      return false;
+    }
+  }
+
+  if(alternatives.size() == 1)
+  {
+    dest.destructive_append(alternatives.front());
+    return true;
+  }
+
+  const source_locationt &location = code.source_location();
+  const symbolt *function_symbol = symbol_table.lookup(function_id);
+  const symbol_exprt choice =
+    get_fresh_aux_symbol(
+      bool_typet{},
+      id2string(function_id),
+      "asm_alternative",
+      location,
+      function_symbol == nullptr || function_symbol->mode.empty()
+        ? ID_C
+        : function_symbol->mode,
+      symbol_table)
+      .symbol_expr();
+  goto_programt end;
+  const auto end_target = end.add(goto_programt::make_skip(location));
+  dest.add(goto_programt::make_decl(choice, location));
+  while(!alternatives.empty())
+  {
+    if(alternatives.size() > 1)
+    {
+      // skip this alternative nondeterministically
+      goto_programt next;
+      const auto next_target = next.add(goto_programt::make_skip(location));
+      dest.add(goto_programt::make_assignment(
+        choice, side_effect_expr_nondett{bool_typet{}, location}, location));
+      dest.add(goto_programt::make_goto(next_target, choice, location));
+      dest.destructive_append(alternatives.front());
+      dest.add(goto_programt::make_goto(end_target, location));
+      dest.destructive_append(next);
+    }
+    else
+      dest.destructive_append(alternatives.front());
+    alternatives.pop_front();
+  }
+  dest.destructive_append(end);
+  dest.add(goto_programt::make_dead(choice, location));
+
+  return true;
+}
+
+/// Translates the gcc-style statement \p code, whose operands are
+/// \p operands and whose template consists of \p instructions, using the
+/// instruction semantics of the architecture.
+///
+/// \param function_id: Name of function being processed
+/// \param code: The inline assembly code statement to translate
+/// \param operands: The operands of \p code, with the kind of each chosen
+/// \param instructions: The instructions of the template of \p code
+/// \param dest: The goto program to append the translation to
+/// \param [out] failure: Why \p code is not modeled, if it is not
+/// \return Whether all of \p code is modeled
+bool remove_asmt::lower_alternative(
+  const irep_idt &function_id,
+  const code_asm_gcct &code,
+  asm_operandst &operands,
+  const std::vector<asm_instructiont> &instructions,
+  goto_programt &dest,
+  std::string &failure)
+{
+  asm_lowering_contextt ctx{
+    symbol_table, function_id, code.source_location(), operands, *semantics};
+  if(code.has_goto_target())
+    ctx.goto_target = code.goto_target();
+
+  if(!ctx.prepare(instructions))
+  {
+    failure = ctx.failure;
+    return false;
+  }
+
+  if(!lower_instructions(instructions, ctx, failure))
+    return false;
+
+  if(!ctx.finish(dest))
+  {
+    failure = ctx.failure;
+    return false;
+  }
+
+  for(const auto &function : ctx.called_functions)
+    goto_functions.function_map.emplace(function, goto_functiont{});
+
+  return true;
+}
+
+/// \return The name of the section that the `.section` or `.pushsection`
+///   directive \p instruction switches to
+static std::string section_name(const asm_instructiont &instruction)
+{
+  std::string name;
+  if(!instruction.operands.empty())
+  {
+    for(const auto &token : instruction.operands.front())
+      name += token.text;
+  }
+  return name;
+}
+
+/// \return The label of the statement that \p token of data in another
+///   section refers to, if any. \p labels are the labels that the statement
+///   defines.
+static std::optional<std::string>
+label_reference(const asm_tokent &token, const std::set<std::string> &labels)
+{
+  if(token.kind == asm_tokent::kindt::C_LABEL)
+    return "%l" + std::to_string(token.index);
+  if(token.kind == asm_tokent::kindt::LOCAL_LABEL)
+    return token.text + (token.backward ? "b" : "f");
+  if(token.kind == asm_tokent::kindt::IDENTIFIER && labels.count(token.text))
+    return token.text;
+  return {};
+}
+
+/// Lowers each of \p instructions into \p ctx.
+///
+/// Code in other sections (`.pushsection`/`.section` until `.popsection`/
+/// `.previous`) is not executed in sequence. Instructions there (such as
+/// exception fixups, which run when an instruction faults) are not modeled.
+/// Data there that refers to a label of the statement (or to a C label of
+/// `asm goto`) records the label for run-time patching, as do the Linux
+/// kernel's jump tables (`__jump_table`, by which a `jmp` may become a `nop`
+/// and vice versa), or as the continuation of a fault, as do exception tables
+/// (`__ex_table`); the effect of the statement then depends on data the
+/// instructions do not show, so it is not modeled. Exceptions are the lock
+/// prefixes recorded in `.smp_locks`, which the kernel replaces by a no-op
+/// prefix when it runs on a single processor, where this does not change the
+/// effect of the instruction, and sections that the linker discards
+/// (`.discard.*`, annotations for objtool). Other data in other sections has
+/// no effect on the statement.
+///
+/// \param instructions: The instructions of the statement
+/// \param ctx: The lowering context of the statement
+/// \param [out] failure: Why an instruction is not modeled, if one is not
+/// \return Whether all \p instructions are modeled
+bool remove_asmt::lower_instructions(
+  const std::vector<asm_instructiont> &instructions,
+  asm_lowering_contextt &ctx,
+  std::string &failure)
+{
+  static const std::set<std::string> no_effect = {
+    ".arch_extension",
+    ".arch",
+    ".cpu",
+    ".align",
+    ".balign",
+    ".p2align",
+    ".syntax",
+    ".att_syntax"};
+
+  std::set<std::string> labels;
+  for(const auto &instruction : instructions)
+    labels.insert(instruction.labels.begin(), instruction.labels.end());
+
+  std::vector<std::string> pending_prefixes;
+  // the names of the other sections that are active, innermost last
+  std::vector<std::string> sections;
+
+  for(const auto &original : instructions)
+  {
+    asm_instructiont instruction = original;
+    const std::string &m = instruction.mnemonic;
+
+    // in any section, as the syntax applies to what follows
+    if(m == ".intel_syntax")
+    {
+      failure = "'" + instruction.text + "' switches to Intel syntax";
+      return false;
+    }
+
+    if(m == ".pushsection" || m == ".section")
+    {
+      sections.push_back(section_name(instruction));
+      continue;
+    }
+    if(m == ".popsection" || m == ".previous")
+    {
+      if(sections.empty())
+      {
+        failure = "unbalanced " + m;
+        return false;
+      }
+      sections.pop_back();
+      continue;
+    }
+    if(!sections.empty())
+    {
+      if(!m.empty() && !instruction.is_directive())
+      {
+        failure = "instruction '" + instruction.text +
+                  "' in another section (such as an exception fixup)";
+        return false;
+      }
+      const std::string &section = sections.back();
+      if(section == ".smp_locks" || has_prefix(section, ".discard."))
+        continue;
+      for(const auto &tokens : instruction.operands)
+      {
+        for(const auto &token : tokens)
+        {
+          const auto label = label_reference(token, labels);
+          if(label.has_value())
+          {
+            failure = "data in section " + section + " refers to label " +
+                      *label +
+                      " (as do jump tables, by which the code may be patched "
+                      "at run time, and exception tables, by which a fault "
+                      "may continue at the label)";
+            return false;
+          }
+        }
+      }
+      continue;
+    }
+
+    for(const auto &label : instruction.labels)
+      ctx.define_label(label);
+    if(!ctx.failure.empty())
+    {
+      failure = ctx.failure;
+      return false;
+    }
+
+    if(m.empty())
+    {
+      // a prefix on its own, as in "lock; orq ..."
+      pending_prefixes.insert(
+        pending_prefixes.end(),
+        instruction.prefixes.begin(),
+        instruction.prefixes.end());
+      continue;
+    }
+
+    instruction.prefixes.insert(
+      instruction.prefixes.begin(),
+      pending_prefixes.begin(),
+      pending_prefixes.end());
+    pending_prefixes.clear();
+
+    if(instruction.is_directive())
+    {
+      if(no_effect.count(m) != 0)
+        continue;
+      failure = "unsupported directive '" + instruction.text + "'";
+      return false;
+    }
+
+    ctx.begin_instruction();
+    // semantics may also report a problem via ctx.fail and carry on
+    if(!semantics->lower(instruction, ctx) || !ctx.failure.empty())
+    {
+      failure = ctx.failure.empty()
+                  ? "unsupported instruction '" + instruction.text + "'"
+                  : ctx.failure + " in '" + instruction.text + "'";
+      return false;
+    }
+    ctx.end_instruction();
+  }
+
+  if(!pending_prefixes.empty())
+  {
+    failure = "prefix without instruction";
+    return false;
+  }
+
+  if(!sections.empty())
+  {
+    failure = "unterminated section";
+    return false;
+  }
+
+  return true;
+}
+
 /// Translates the given inline assembly code (in gcc style) to non-assembly
 /// goto program instructions, approximating it conservatively if it
 /// contains an instruction that is not modeled. If all instructions are
@@ -561,6 +960,18 @@ void remove_asmt::process_instruction_gcc(
   const code_asm_gcct &code,
   goto_programt &dest)
 {
+  // with the instruction semantics of the architecture
+  std::string lowering_failure;
+  if(semantics != nullptr)
+  {
+    goto_programt lowered;
+    if(lower_gcc(function_id, code, lowered, lowering_failure))
+    {
+      dest.destructive_append(lowered);
+      return;
+    }
+  }
+
   const instructionst instructions =
     parse(to_string_constant(code.asm_text()).value(), ID_gcc);
 
@@ -583,7 +994,12 @@ void remove_asmt::process_instruction_gcc(
 
   std::string reason;
   if(unknown.has_value())
-    reason = not_modeled(*unknown);
+  {
+    // why the instruction semantics of the architecture do not model the
+    // statement, if they were tried
+    reason =
+      lowering_failure.empty() ? not_modeled(*unknown) : lowering_failure;
+  }
   else if(output_addresses_may_change(code))
   {
     reason =
