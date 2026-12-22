@@ -88,7 +88,7 @@ Any version installed from the tap will need to be built from source locally.
 
 ## Notes
 
-* Bootstrapping the repository with `brew tap --new` created two github actions
+* Bootstrapping the repository with `brew tap-new` created two github actions
   `.github/workflows/publish.yml` and `.github/workflows/tests.yml` which we are
   not using at the moment but could serve to make future automation easier.
 
@@ -97,7 +97,7 @@ Any version installed from the tap will need to be built from source locally.
 * Different CBMC versions can co-exist in the same machine, but homebrew needs
   a symbolic link to be established because of how it manages the `$PATH` and
   installation directories for binaries.
-* If already have a version of CBMC from the tap installed, and you want to
+* If you already have a version of CBMC from the tap installed, and you want to
   install another version, then you need to take an extra step after installation
   to setup the appropriate symlinks by using the `brew link` instruction:
 

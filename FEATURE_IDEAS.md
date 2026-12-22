@@ -457,7 +457,7 @@ goto-instrument.
 
 C99 adds the `restrict` keyword to mark unaliased pointers. This can be discarded by
 the compiler and thus has no semantics, it is only an annotation. However, there are
-a number of thing we could do with:
+a number of things we could do with it:
 
 1. Insert checks in calling functions to make sure that the pointers really are unaliased.
 2. Add an instrumentation pass that adds assumptions that restricted pointers are not
