@@ -79,7 +79,7 @@ https://github.com/diffblue/cbmc/issues/265
 
 There is very limited knowledge about loop termination conditions
 and this could be improved. For example, the slicing could be
-improved with knoweldge regarding loop termination so that
+improved with knowledge regarding loop termination so that
 irrelevant loops can be more effectively sliced. Similarly, in
 goto-analyze assertions can only be false if reachable, adding
 termination can give crude reachability analysis.
@@ -281,7 +281,7 @@ things that could be achieved.
 
 To do some of these will require working out which functions are non-deterministic models
 of real functions and accounting for this. This would also be necessary for some of the
-preceeding ideas.
+preceding ideas.
 
 ### Trace as a GDB server
 

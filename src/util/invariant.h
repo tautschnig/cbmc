@@ -17,7 +17,7 @@ Author: Martin Brain, martin.brain@diffblue.com
 /*
 ** Invariants document conditions that the programmer believes to
 ** be always true as a consequence of the system architecture and / or
-** preceeding code.  In principle it should be possible to (machine
+** preceding code.  In principle it should be possible to (machine
 ** checked) verify them.  The condition should be side-effect free and
 ** evaluate to a boolean.
 **
