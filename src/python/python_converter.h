@@ -3246,6 +3246,45 @@ private:
   /// converted; the result is nil).
   std::optional<exprt> type_object_id(const jsont &node, bool convert = true);
 
+  /// `callable(argument)` for the expression \p callable of the program (a
+  /// function, a lambda, a built-in, a bound method), converted as a call
+  /// of it at \p site (python_converter_keyed.cpp).
+  exprt apply_callable(
+    const jsont &callable,
+    const exprt &argument,
+    const jsont &site);
+  /// The elements of a list copied, and the key of each, \p key called on
+  /// each element in order (library "Built-in Functions": a key function
+  /// is called once per element).
+  struct keyed_elementst
+  {
+    explicit keyed_elementst(symbol_exprt v) : values(std::move(v))
+    {
+    }
+    symbol_exprt values;
+    exprt length;
+    std::vector<symbol_exprt> keys;
+    std::size_t capacity = 0;
+    /// the length is known (capacity is it)
+    bool known_length = false;
+  };
+  std::optional<keyed_elementst>
+  keys_of_elements(const exprt &list, const jsont &key, const jsont &site);
+  /// sorted(list, key=key, reverse=reverse): stable, by the keys (PLR
+  /// 6.10.1 ordering of the keys). Empty when it is not modelled.
+  std::optional<exprt> sorted_by_key(
+    const exprt &list,
+    const jsont &key,
+    bool reverse,
+    const jsont &site);
+  /// max (\p is_max) or min of the list by key: the first element of the
+  /// greatest (least) key; ValueError for an empty list.
+  std::optional<exprt> extreme_by_key(
+    const exprt &list,
+    const jsont &key,
+    bool is_max,
+    const jsont &site);
+
   /// The names of the math module of CPython 3.12 (dir(math)).
   static const std::set<std::string> &math_module_names();
 

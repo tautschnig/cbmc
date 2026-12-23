@@ -4001,11 +4001,27 @@ std::optional<exprt> python_convertert::try_builtin_call_impl(
           }
         }
       }
+      // A key: called on each element, the list ordered by the keys
+      // (sorted_by_key), whatever its form
+      if(sorted_key_present && is_python_list_type(arg.type()))
+        for(const auto &k : as_array(sorted_kw))
+          if(json_string(json_member(k, "arg")) == "key")
+            if(
+              auto r = sorted_by_key(
+                arg, json_member(k, "value"), sorted_reverse, expr))
+              return *r;
       if(
         sorted_key_present && sorted_key_index < 0 && sorted_key_attr.empty() &&
         !sorted_key_len)
       {
-        // key= present but not one of the two modelled shapes.
+        if(is_python_list_type(arg.type()))
+          for(const auto &k : as_array(sorted_kw))
+            if(json_string(json_member(k, "arg")) == "key")
+              if(
+                auto r = sorted_by_key(
+                  arg, json_member(k, "value"), sorted_reverse, expr))
+                return *r;
+        // key= present but not modelled
         return side_effect_expr_nondett{
           is_python_list_type(arg.type())
             ? arg.type()
@@ -6634,6 +6650,15 @@ std::optional<exprt> python_convertert::try_builtin_call_impl(
         if(key_present)
         {
           exprt arg = convert_expression(*as_array(args).begin());
+          // a key of any form, of one iterable: called on each element,
+          // the first element of the extreme key (extreme_by_key)
+          if(as_array(args).size() == 1 && is_python_list_type(arg.type()))
+            for(const auto &k : as_array(mm_kw))
+              if(json_string(json_member(k, "arg")) == "key")
+                if(
+                  auto r = extreme_by_key(
+                    arg, json_member(k, "value"), func_name == "max", expr))
+                  return *r;
           // Resolve a Name-bound literal.
           if(arg.id() == ID_symbol)
           {
@@ -6802,6 +6827,15 @@ std::optional<exprt> python_convertert::try_builtin_call_impl(
             if(best.has_value())
               return elems[*best];
           }
+          // Any other key, of one iterable: called on each element, the
+          // first element of the extreme key (extreme_by_key)
+          if(as_array(args).size() == 1 && is_python_list_type(arg.type()))
+            for(const auto &k : as_array(mm_kw))
+              if(json_string(json_member(k, "arg")) == "key")
+                if(
+                  auto r = extreme_by_key(
+                    arg, json_member(k, "value"), func_name == "max", expr))
+                  return *r;
           // key= present but not foldable: nondet (never ignore the key).
           return side_effect_expr_nondett{
             python_value_type(), get_location(expr)};

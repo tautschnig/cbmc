@@ -1,0 +1,18 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+sorted(), min() and max() with key= call the key once per element, in
+order, and order the elements by the keys (stable, reverse= by
+descending keys; min and max the first element of the extreme key;
+ValueError for an empty sequence): apply_callable, keys_of_elements,
+sorted_by_key, extreme_by_key (python_converter_keyed.cpp). A key outside
+three recognised shapes gave some list, a user key function was never
+called (its effects and exceptions lost), and key=len of ints raised
+nothing. The negations of lines 14, 17, 28 and 34 were proven at
+43e67a737c5 and before this change (false proofs).

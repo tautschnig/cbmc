@@ -974,9 +974,21 @@ exprt python_convertert::convert_call_impl(const jsont &expr)
             }
             equal_exprt eq{key_expr, kexpr};
             const symbolt &cs = symbol_table.lookup_ref(callables[i]);
+            // each argument as the callee's parameter takes it (a
+            // parameter may be tagged: an annotation not trusted)
+            const auto &ps = to_code_type(cs.type).parameters();
+            if(ps.size() != call_args.size())
+            {
+              key_types_ok = false;
+              break;
+            }
+            exprt::operandst bound;
+            for(std::size_t j = 0; j < ps.size(); ++j)
+              bound.push_back(coerce_call_argument(
+                call_args[j], ps[j].type(), ps[j].get_identifier()));
             side_effect_expr_function_callt call{
               cs.symbol_expr(),
-              call_args,
+              std::move(bound),
               to_code_type(cs.type).return_type(),
               get_location(expr)};
             exprt cv = call;

@@ -2861,6 +2861,54 @@ bool python_convertert::convert()
     }
     // Pass 2: every call site, with the final agreement of the names.
     each_node(body, record_call);
+    // A module function whose value escapes (passed, stored, returned:
+    // `sorted(xs, key=f)`, `cb = f`) is called at sites this inference
+    // does not see: its parameters are not inferred and its scalar
+    // annotations not trusted.
+    {
+      std::set<const jsont *> callees;
+      each_node(
+        body,
+        [&](const jsont &n)
+        {
+          if(is_node_type(n, "Call"))
+            callees.insert(&json_member(n, "func"));
+        });
+      each_node(
+        body,
+        [&](const jsont &n)
+        {
+          if(!is_node_type(n, "Name") || callees.count(&n) != 0)
+            return;
+          if(json_string(json_member(json_member(n, "ctx"), "_type")) != "Load")
+            return;
+          const std::string nm = json_string(json_member(n, "id"));
+          // (the function, not a variable of its name)
+          if(name_key(nm, false) != std::string{"\x1f"} + nm)
+            return;
+          const auto fp = func_param_unannotated.find(nm);
+          if(fp == func_param_unannotated.end())
+            return;
+          const auto an = func_param_annotation.find(nm);
+          for(std::size_t i = 0; i < fp->second.size(); ++i)
+          {
+            if(fp->second[i])
+            {
+              uninferable_sites[nm].insert(i);
+              conflict[nm].insert(i);
+              agreed[nm].erase(i);
+            }
+            else if(an != func_param_annotation.end() && i < an->second.size())
+            {
+              const typet &t = an->second[i];
+              if(
+                t == python_int_type() || t == double_type() ||
+                t == bool_typet{} || is_python_string_type(t))
+                violated_annotation_params[nm].insert(i);
+            }
+          }
+        });
+    }
     // Move agreed inferences into the persistent map. A class-instance
     // inference requires EVERY call site to pass an instance of that class
     // (an unknown argument could be anything; treating it as the class
