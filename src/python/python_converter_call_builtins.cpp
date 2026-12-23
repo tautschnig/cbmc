@@ -6408,6 +6408,35 @@ std::optional<exprt> python_convertert::try_builtin_call_impl(
         // Evaluate-once: abs() duplicates its operand across the tag/sign
         // dispatch branches; a side-effecting call operand must run once.
         arg = materialize_call_operand(arg);
+        // abs() of a str, a container or None: TypeError ("bad operand
+        // type for abs()")
+        if(
+          is_python_string_type(arg.type()) ||
+          is_python_list_type(arg.type()) || is_python_tuple_type(arg.type()) ||
+          is_python_dict_type(arg.type()) || is_python_set_type(arg.type()) ||
+          is_python_none(arg, symbol_table))
+        {
+          emit_conditional_exception(true_exprt{}, "TypeError");
+          return side_effect_expr_nondett{
+            python_int_type(), get_location(expr)};
+        }
+        if(is_python_value_type(arg.type()))
+        {
+          using T = python_type_tagt;
+          exprt::operandst bad;
+          for(T tag :
+              {T::NONE,
+               T::STR,
+               T::LIST,
+               T::TUPLE,
+               T::DICT,
+               T::SET,
+               T::CLOSURE,
+               T::MODULE,
+               T::NOT_IMPLEMENTED})
+            bad.push_back(python_value_is(arg, tag));
+          emit_conditional_exception(disjunction(bad), "TypeError");
+        }
         // PLib builtins: abs(complex) = sqrt(real² + imag²)
         if(
           arg.type().id() == ID_struct &&

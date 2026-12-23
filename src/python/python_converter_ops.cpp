@@ -2880,6 +2880,49 @@ exprt python_convertert::convert_unary_op(const jsont &expr)
   if(op == "Not")
     return not_exprt{safe_typecast(operand, bool_typet{})};
 
+  // PLR 6.6: -, + and ~ are defined for numbers (~ for integers): of a
+  // str, a container or None they raise TypeError, as ~ of a float or a
+  // complex does
+  if(!is_python_value_type(operand.type()))
+  {
+    const typet &t = operand.type();
+    const bool complex =
+      t.id() == ID_struct && to_struct_type(t).get_tag() == "python_complex";
+    const bool builtin_value =
+      is_python_string_type(t) || is_python_list_type(t) ||
+      is_python_tuple_type(t) || is_python_dict_type(t) ||
+      is_python_set_type(t) || is_python_none(operand, symbol_table);
+    if(builtin_value || (op == "Invert" && (t.id() == ID_floatbv || complex)))
+    {
+      emit_conditional_exception(true_exprt{}, "TypeError");
+      return side_effect_expr_nondett{python_int_type(), get_location(expr)};
+    }
+  }
+  else if(op == "USub" || op == "UAdd" || op == "Invert")
+  {
+    // (a tagged value of such a kind: TypeError by its tag)
+    using T = python_type_tagt;
+    exprt::operandst bad;
+    for(T tag :
+        {T::NONE,
+         T::STR,
+         T::LIST,
+         T::TUPLE,
+         T::DICT,
+         T::SET,
+         T::CLOSURE,
+         T::MODULE,
+         T::NOT_IMPLEMENTED})
+      bad.push_back(python_value_is(operand, tag));
+    if(op == "Invert")
+    {
+      bad.push_back(python_value_is(operand, T::FLOAT));
+      bad.push_back(python_value_is(operand, T::COMPLEX));
+    }
+    operand = evaluate_once(operand);
+    emit_conditional_exception(disjunction(bad), "TypeError");
+  }
+
   // Unwrap tagged-union values
   // PLR 6.6: -x and +x of a tagged number follow its runtime type: 0 - x
   // and 0 + x by the tag-dispatched arithmetic (an int view for int and

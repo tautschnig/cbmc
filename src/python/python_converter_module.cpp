@@ -2534,6 +2534,24 @@ bool python_convertert::convert()
           // annotation's makes the parameter tagged.
           if(!inferred.id().empty() && inferred != ann_it->second[i])
             violated_annotation_params[callee].insert(i);
+          // a container, a comprehension or a function for a scalar
+          // annotation (`f((1, 2))` with `x: int`): not the annotated type
+          const typet &ann = ann_it->second[i];
+          static const std::set<std::string> non_scalar = {
+            "List",
+            "Tuple",
+            "Set",
+            "Dict",
+            "ListComp",
+            "SetComp",
+            "DictComp",
+            "GeneratorExp",
+            "Lambda"};
+          if(
+            (ann == python_int_type() || ann == double_type() ||
+             ann == bool_typet{} || is_python_string_type(ann)) &&
+            non_scalar.count(json_string(json_member(a, "_type"))) != 0)
+            violated_annotation_params[callee].insert(i);
         }
         ++i;
       }
