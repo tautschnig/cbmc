@@ -36,27 +36,33 @@ exprt python_convertert::emit_listcomp_loop(
   typet elem_in_t = idata_t.element_type();
   typet len_t = signedbv_typet{64};
 
-  // Loop variable symbol (qualified into the enclosing scope, matching
-  // the converter's existing comprehension-variable handling) so the
-  // element expression's references to it resolve.
-  irep_idt var_id{qualify_name(var_name)};
-  if(symbol_table.lookup(var_id) == nullptr)
+  // The loop variable: the comprehension's own (PLR 6.2.4: it does not
+  // bind the name around the comprehension), the name redirected to it
+  // while the element and the conditions are converted.
+  static unsigned lv_ctr = 0;
+  const std::string lv_name = var_name + "$lc_" + std::to_string(lv_ctr++);
+  irep_idt var_id{qualify_name(lv_name)};
   {
     symbolt vs{var_id, elem_in_t, "python"};
-    vs.base_name = var_name;
+    vs.base_name = lv_name;
     vs.is_lvalue = true;
     vs.is_state_var = true;
     vs.is_static_lifetime = current_function.empty();
     symbol_table.add(vs);
   }
-  else
-    symbol_table.get_writeable_ref(var_id).type = elem_in_t;
   symbol_exprt var = symbol_table.lookup_ref(var_id).symbol_expr();
+  const auto shadowed = comprehension_var_redirect.find(var_name);
+  const std::optional<irep_idt> previous =
+    shadowed == comprehension_var_redirect.end()
+      ? std::optional<irep_idt>{}
+      : std::optional<irep_idt>{shadowed->second};
+  comprehension_var_redirect[var_name] = var_id;
 
   // Convert the element expression (and any filter conditions) with the
   // loop variable in scope, capturing their checks so they land INSIDE
   // the loop body (guarded by the iteration) rather than at the
-  // comprehension site.
+  // comprehension site. The conditions are evaluated in order, each only
+  // when the earlier ones hold, and the element only when all hold.
   std::vector<codet> saved;
   saved.swap(pending_checks);
   exprt elt_val = convert_expression(elt);
@@ -70,14 +76,28 @@ exprt python_convertert::emit_listcomp_loop(
       exprt cv = convert_expression(c);
       std::vector<codet> cc;
       cc.swap(pending_checks);
-      for(auto &s : cc)
-        cond_checks.push_back(std::move(s));
+      if(!cc.empty())
+      {
+        code_blockt b;
+        for(auto &s : cc)
+          b.add(std::move(s));
+        if(cond == true_exprt{})
+          cond_checks.push_back(std::move(b));
+        else
+          cond_checks.push_back(code_ifthenelset{cond, std::move(b)});
+      }
       if(!cv.is_nil())
-        cond = (cond == true_exprt{})
-                 ? safe_typecast(cv, bool_typet{})
-                 : exprt{and_exprt{cond, safe_typecast(cv, bool_typet{})}};
+      {
+        const exprt truth =
+          cv.type() == bool_typet{} ? cv : python_truthiness(cv);
+        cond = (cond == true_exprt{}) ? truth : exprt{and_exprt{cond, truth}};
+      }
     }
   saved.swap(pending_checks);
+  if(previous.has_value())
+    comprehension_var_redirect[var_name] = *previous;
+  else
+    comprehension_var_redirect.erase(var_name);
   if(elt_val.is_nil())
     return nil_exprt{};
 
@@ -233,11 +253,11 @@ exprt python_convertert::emit_listcomp_loop(
     exprt bound =
       (slot.type() != elem_in_t) ? safe_typecast(slot, elem_in_t) : slot;
     body.add(code_frontend_assignt{var, bound});
-    for(auto &s : elt_checks)
-      body.add(std::move(s));
     for(auto &s : cond_checks)
       body.add(std::move(s));
     code_blockt store;
+    for(auto &s : elt_checks)
+      store.add(std::move(s));
     emit_capacity_guard(store, ni, PYTHON_MAX_LIST_LENGTH, loc, true);
     exprt sval =
       (elt_val.type() != et_out) ? safe_typecast(elt_val, et_out) : elt_val;
@@ -1609,6 +1629,64 @@ exprt python_convertert::convert_list_comp(const jsont &expr)
   // the abandoned partial unroll's side-effect checks are rolled back.
   bool symbolic_filter = false;
   const std::size_t pc_snapshot = pending_checks.size();
+  // PLR 6.2.4: the first iterable is evaluated once, before the first
+  // element (a display of calls: all its calls first, in order)
+  if(!gens.empty() && !gens[0].values.empty())
+  {
+    bool effects = false;
+    for(const jsont *v : gens[0].values)
+      effects = effects || has_effectful_call(*v);
+    if(effects)
+    {
+      std::vector<exprt> vals;
+      static unsigned iter_val_ctr = 0;
+      for(const jsont *v : gens[0].values)
+      {
+        exprt e = convert_expression(*v);
+        if(!e.is_constant() && !e.is_nil())
+        {
+          // (its value now: a later value's call may change what it reads)
+          const std::string nm =
+            "__comp_iter_" + std::to_string(iter_val_ctr++);
+          const irep_idt id{qualify_name(nm)};
+          symbolt ts{id, e.type(), "python"};
+          ts.base_name = nm;
+          ts.is_lvalue = true;
+          ts.is_state_var = true;
+          ts.is_static_lifetime = current_function.empty();
+          symbol_table.add(ts);
+          const symbol_exprt t = symbol_table.lookup_ref(id).symbol_expr();
+          pending_checks.push_back(code_frontend_assignt{t, e});
+          e = t;
+        }
+        vals.push_back(std::move(e));
+      }
+      gens[0].const_values = std::move(vals);
+      gens[0].values.clear();
+    }
+  }
+  // PLR 6.2.4: a comprehension's iteration variables are its own, and
+  // each element is evaluated with them bound. Each element binds them to
+  // symbols of its own (assigned before the element is converted, so that
+  // what the conversion emits beside the value -- a call's temporary, a
+  // walrus's assignment -- reads the element's values: substituting the
+  // value into the converted expression alone left `g(v)` called with an
+  // unassigned v); the converted value is then substituted as before, for
+  // the folds.
+  std::map<std::string, std::optional<irep_idt>> shadowed_redirects;
+  for(const auto &gi : gens)
+    if(
+      std::find(
+        comp_redirect_keys.begin(), comp_redirect_keys.end(), gi.var_name) ==
+        comp_redirect_keys.end() &&
+      shadowed_redirects.count(gi.var_name) == 0)
+    {
+      auto r = comprehension_var_redirect.find(gi.var_name);
+      shadowed_redirects[gi.var_name] = r == comprehension_var_redirect.end()
+                                          ? std::optional<irep_idt>{}
+                                          : std::optional<irep_idt>{r->second};
+    }
+  static unsigned element_binding_ctr = 0;
   for(const auto &combo : combos)
   {
     // Convert each iteration variable's value
@@ -1620,7 +1698,23 @@ exprt python_convertert::convert_list_comp(const jsont &expr)
         val = convert_expression(*gens[g].values[combo[g]]);
       else
         val = gens[g].const_values[combo[g]];
-      bindings.push_back({irep_idt{qualify_name(gens[g].var_name)}, val});
+      irep_idt bound_id{qualify_name(gens[g].var_name)};
+      if(shadowed_redirects.count(gens[g].var_name) != 0)
+      {
+        const std::string nm =
+          gens[g].var_name + "$elt" + std::to_string(element_binding_ctr++);
+        bound_id = irep_idt{qualify_name(nm)};
+        symbolt bs{bound_id, val.type(), "python"};
+        bs.base_name = nm;
+        bs.is_lvalue = true;
+        bs.is_state_var = true;
+        bs.is_static_lifetime = current_function.empty();
+        symbol_table.add(bs);
+        pending_checks.push_back(code_frontend_assignt{
+          symbol_table.lookup_ref(bound_id).symbol_expr(), val});
+        comprehension_var_redirect[gens[g].var_name] = bound_id;
+      }
+      bindings.push_back({bound_id, val});
     }
 
     // Bind types and string-constant values for THIS combination BEFORE
@@ -1640,25 +1734,8 @@ exprt python_convertert::convert_list_comp(const jsont &expr)
         string_constants.erase(sym_id);
     }
 
-    // Evaluate elt and substitute
-    exprt elt_expr = convert_expression(elt);
-    for(const auto &binding : bindings)
-    {
-      // Named locals rather than a structured binding: capturing a
-      // structured binding in a lambda is a C++20 extension AppleClang
-      // rejects under -Werror in this C++17 build.
-      const irep_idt &b_sym = binding.first;
-      const exprt &b_val = binding.second;
-      std::function<void(exprt &)> subst = [&](exprt &e)
-      {
-        if(e.id() == ID_symbol && to_symbol_expr(e).get_identifier() == b_sym)
-          e = b_val;
-        else
-          for(auto &op : e.operands())
-            subst(op);
-      };
-      subst(elt_expr);
-    }
+    // PLR 6.2.4: the conditions first; the element only for a combination
+    // that passes them (its effects do not happen otherwise)
     // Check if conditions (filters) for this combination
     bool passes_filter = true;
     for(std::size_t g = 0; g < gens.size() && passes_filter; g++)
@@ -1797,6 +1874,29 @@ exprt python_convertert::convert_list_comp(const jsont &expr)
       break;
     if(!passes_filter)
       continue;
+    // Evaluate elt and substitute
+    const std::size_t before_elt = pending_checks.size();
+    exprt elt_expr = convert_expression(elt);
+    // what the conversion emitted may change state a later element reads
+    // (a walrus's name): the value now, in a temporary
+    const bool elt_effects = pending_checks.size() > before_elt;
+    for(const auto &binding : bindings)
+    {
+      // Named locals rather than a structured binding: capturing a
+      // structured binding in a lambda is a C++20 extension AppleClang
+      // rejects under -Werror in this C++17 build.
+      const irep_idt &b_sym = binding.first;
+      const exprt &b_val = binding.second;
+      std::function<void(exprt &)> subst = [&](exprt &e)
+      {
+        if(e.id() == ID_symbol && to_symbol_expr(e).get_identifier() == b_sym)
+          e = b_val;
+        else
+          for(auto &op : e.operands())
+            subst(op);
+      };
+      subst(elt_expr);
+    }
     // PLR §6.2.7: if the element expression is `str(<iter-var>)`,
     // fold it to a concrete python_string_literal at conversion
     // time. (Mirrors the dict-comp constant-folding for the same
@@ -1821,16 +1921,10 @@ exprt python_convertert::convert_list_comp(const jsont &expr)
       if(!is_node_type(arg, "Name"))
         return nil_exprt{};
       std::string aname = json_string(json_member(arg, "id"));
-      irep_idt qid{qualify_name(aname)};
       const exprt *bound = nullptr;
-      for(const auto &[sid, val] : binds)
-      {
-        if(sid == qid)
-        {
-          bound = &val;
-          break;
-        }
-      }
+      for(std::size_t g = 0; g < gens.size() && g < binds.size(); ++g)
+        if(gens[g].var_name == aname)
+          bound = &binds[g].second;
       if(bound == nullptr || !bound->is_constant())
         return nil_exprt{};
       mp_integer iv;
@@ -1844,7 +1938,29 @@ exprt python_convertert::convert_list_comp(const jsont &expr)
     };
     if(exprt folded = try_fold_str_call(elt, bindings); folded.is_not_nil())
       elt_expr = std::move(folded);
+    if(elt_effects && has_subexpr(elt_expr, ID_symbol))
+    {
+      const std::string nm =
+        "__comp_elt_" + std::to_string(element_binding_ctr++);
+      const irep_idt id{qualify_name(nm)};
+      symbolt es{id, elt_expr.type(), "python"};
+      es.base_name = nm;
+      es.is_lvalue = true;
+      es.is_state_var = true;
+      es.is_static_lifetime = current_function.empty();
+      symbol_table.add(es);
+      const symbol_exprt e = symbol_table.lookup_ref(id).symbol_expr();
+      pending_checks.push_back(code_frontend_assignt{e, elt_expr});
+      elt_expr = e;
+    }
     elements.push_back(elt_expr);
+  }
+  for(const auto &[name, previous] : shadowed_redirects)
+  {
+    if(previous.has_value())
+      comprehension_var_redirect[name] = *previous;
+    else
+      comprehension_var_redirect.erase(name);
   }
 
   // Clear the per-combination string-constant bindings of the

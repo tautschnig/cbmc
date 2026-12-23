@@ -1,0 +1,17 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+Built-ins any() and all() stop at the first element that decides the
+result: the later elements are not evaluated (their effects and
+exceptions do not happen). The lowering evaluated every element
+(`any(1 // v > 0 for v in [1, 0])` raised ZeroDivisionError), bound the
+generator's variable to the name of the enclosing scope, and took an
+element's truth value by a cast (a str element crashed). The negations of
+lines 11, 14, 16, 17 and 18 were proven at 43e67a737c5 and before this
+change (false proofs).

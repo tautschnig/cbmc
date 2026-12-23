@@ -5523,14 +5523,41 @@ std::optional<exprt> python_convertert::try_builtin_call_impl(
                 // would see the LAST element's binding for every
                 // disjunct (a false-proof bug caught by ground-truth
                 // probes during development).
-                symbol_table.get_writeable_ref(iter_sym_id).type = val.type();
+                // PLR, built-ins any/all: the first element that decides
+                // stops the iteration; the later ones are not evaluated
+                // (their effects and exceptions do not happen). An
+                // element's statements run only while the result is
+                // undecided; its contribution is neutral otherwise.
+                const exprt undecided =
+                  func_name == "all" ? result : exprt{not_exprt{result}};
+                const std::size_t element_start = pending_checks.size();
+                // (the generator's own variable, one per element: its
+                // type is the element's)
+                const std::string vn =
+                  iter_var + "$genexp" + std::to_string(genexp_unroll_ctr++);
+                const irep_idt vid{qualify_name(vn)};
+                {
+                  symbolt vs{vid, val.type(), "python"};
+                  vs.base_name = vn;
+                  vs.is_lvalue = true;
+                  vs.is_state_var = true;
+                  vs.is_static_lifetime = current_function.empty();
+                  symbol_table.add(vs);
+                }
                 symbol_exprt var_sym =
-                  symbol_table.lookup_ref(iter_sym_id).symbol_expr();
+                  symbol_table.lookup_ref(vid).symbol_expr();
                 pending_checks.push_back(code_frontend_assignt{var_sym, val});
+                const auto shadowed = comprehension_var_redirect.find(iter_var);
+                const std::optional<irep_idt> previous =
+                  shadowed == comprehension_var_redirect.end()
+                    ? std::optional<irep_idt>{}
+                    : std::optional<irep_idt>{shadowed->second};
+                comprehension_var_redirect[iter_var] = vid;
                 exprt elt_expr = convert_expression(elt);
 
+                // (the element's truth value, PLR 6.11)
                 if(elt_expr.type() != bool_typet{})
-                  elt_expr = typecast_exprt{elt_expr, bool_typet{}};
+                  elt_expr = python_truthiness(elt_expr);
 
                 // PLR §6.2.4: apply 'if' filter clauses. The
                 // generator only yields when all 'if' predicates
@@ -5545,10 +5572,14 @@ std::optional<exprt> python_convertert::try_builtin_call_impl(
                     if(fp.is_nil())
                       continue;
                     if(fp.type() != bool_typet{})
-                      fp = safe_typecast(fp, bool_typet{});
+                      fp = python_truthiness(fp);
                     filter_pred = and_exprt{filter_pred, fp};
                   }
                 }
+                if(previous.has_value())
+                  comprehension_var_redirect[iter_var] = *previous;
+                else
+                  comprehension_var_redirect.erase(iter_var);
 
                 // Fresh per-element temporary, assigned while this
                 // element's binding is live.
@@ -5568,6 +5599,14 @@ std::optional<exprt> python_convertert::try_builtin_call_impl(
                     : exprt{and_exprt{filter_pred, elt_expr}};
                 pending_checks.push_back(
                   code_frontend_assignt{tmp_expr, contribution});
+                guard_pending_checks(element_start, undecided);
+                // (the neutral value when the element is not evaluated)
+                pending_checks.insert(
+                  pending_checks.begin() + element_start,
+                  code_frontend_assignt{
+                    tmp_expr,
+                    func_name == "all" ? exprt{true_exprt{}}
+                                       : exprt{false_exprt{}}});
 
                 if(func_name == "all")
                   result = and_exprt{result, tmp_expr};
@@ -5673,8 +5712,33 @@ std::optional<exprt> python_convertert::try_builtin_call_impl(
                 symbol_table.add(sym);
               }
 
+              // PLR 6.2.4, built-ins any/all: each element is evaluated
+              // with the generator's own variable bound to it (assigned,
+              // so what the element's conversion emits reads it), and the
+              // first element that decides stops the iteration: the later
+              // ones' statements are guarded, their contribution neutral
               exprt result = (func_name == "all") ? exprt{true_exprt{}}
                                                   : exprt{false_exprt{}};
+              static unsigned genexp_scan_ctr = 0;
+              const std::string vn =
+                iter_var + "$genexp" + std::to_string(genexp_scan_ctr++);
+              const irep_idt vid{qualify_name(vn)};
+              {
+                symbolt vs{vid, data_type.element_type(), "python"};
+                vs.base_name = vn;
+                vs.is_lvalue = true;
+                vs.is_state_var = true;
+                vs.is_static_lifetime = current_function.empty();
+                symbol_table.add(vs);
+              }
+              const symbol_exprt local_var =
+                symbol_table.lookup_ref(vid).symbol_expr();
+              const auto shadowed = comprehension_var_redirect.find(iter_var);
+              const std::optional<irep_idt> previous =
+                shadowed == comprehension_var_redirect.end()
+                  ? std::optional<irep_idt>{}
+                  : std::optional<irep_idt>{shadowed->second};
+              comprehension_var_redirect[iter_var] = vid;
               for(std::size_t i = 0;
                   i < std::min(
                         static_cast<std::size_t>(16),
@@ -5683,91 +5747,58 @@ std::optional<exprt> python_convertert::try_builtin_call_impl(
               {
                 exprt idx = from_integer(i, signedbv_typet{64});
                 exprt in_range = binary_relation_exprt{idx, ID_lt, length};
-                exprt elem = index_exprt{data, idx};
-
-                // PLR §6.2.4: generator expressions only iterate
-                // over the first `length` items. Pending checks
-                // emitted while converting the element expression
-                // (e.g. ZeroDivisionError on `1 % x`) must be
-                // guarded by `i < length`, otherwise they fire
-                // for buffer slots beyond the iterable's actual
-                // length (where x = 0 from zero-init), producing
-                // spurious exceptions on empty lists.
-                std::size_t pc_before = pending_checks.size();
+                const exprt undecided =
+                  func_name == "all" ? result : exprt{not_exprt{result}};
+                const std::size_t element_start = pending_checks.size();
+                pending_checks.push_back(
+                  code_frontend_assignt{local_var, index_exprt{data, idx}});
                 exprt elt_expr = convert_expression(elt);
-                std::function<void(exprt &)> subst = [&](exprt &e)
-                {
-                  if(
-                    e.id() == ID_symbol &&
-                    to_symbol_expr(e).get_identifier() == iter_sym_id)
-                    e = elem;
-                  else
-                    for(auto &op : e.operands())
-                      subst(op);
-                };
-                subst(elt_expr);
-                // Wrap each newly-added pending check in a guard:
-                // only fire if `i < length`. Substitute the iter
-                // symbol with the indexed element first.
-                for(std::size_t pi = pc_before; pi < pending_checks.size();
-                    pi++)
-                {
-                  codet &pc = pending_checks[pi];
-                  // Substitute iter symbol → data[i] inside the
-                  // check too.
-                  std::function<void(exprt &)> esubst = [&](exprt &e)
-                  {
-                    if(
-                      e.id() == ID_symbol &&
-                      to_symbol_expr(e).get_identifier() == iter_sym_id)
-                      e = elem;
-                    else
-                      for(auto &op : e.operands())
-                        esubst(op);
-                  };
-                  for(auto &op : pc.operands())
-                    esubst(op);
-                  // Wrap the entire pc as: if(in_range) { pc }
-                  pc = code_ifthenelset{in_range, std::move(pc)};
-                }
-
                 if(elt_expr.type() != bool_typet{})
-                  elt_expr = safe_typecast(elt_expr, bool_typet{});
-
-                // PLR §6.2.4: apply the optional 'if' filter
-                // clauses. AND all filters together; element
-                // contributes only when filter is true.
+                  elt_expr = python_truthiness(elt_expr);
                 exprt filter_pred = true_exprt{};
                 if(gen_ifs.is_array())
-                {
                   for(const auto &if_node : as_array(gen_ifs))
                   {
                     exprt fp = convert_expression(if_node);
-                    // Substitute iter_var → elem in the filter
-                    std::function<void(exprt &)> fsubst = [&](exprt &e)
-                    {
-                      if(
-                        e.id() == ID_symbol &&
-                        to_symbol_expr(e).get_identifier() == iter_sym_id)
-                        e = elem;
-                      else
-                        for(auto &op : e.operands())
-                          fsubst(op);
-                    };
-                    fsubst(fp);
+                    if(fp.is_nil())
+                      continue;
                     if(fp.type() != bool_typet{})
-                      fp = safe_typecast(fp, bool_typet{});
+                      fp = python_truthiness(fp);
                     filter_pred = and_exprt{filter_pred, fp};
                   }
-                }
-                exprt eff_in_range = and_exprt{in_range, filter_pred};
-
+                const std::string tn =
+                  "__genexp_elt_s" + std::to_string(genexp_scan_ctr++);
+                const irep_idt tid{qualify_name(tn)};
+                symbolt ts{tid, bool_typet{}, "python"};
+                ts.base_name = tn;
+                ts.is_lvalue = true;
+                ts.is_state_var = true;
+                ts.is_static_lifetime = current_function.empty();
+                symbol_table.add(ts);
+                const symbol_exprt tmp =
+                  symbol_table.lookup_ref(tid).symbol_expr();
+                pending_checks.push_back(code_frontend_assignt{
+                  tmp,
+                  func_name == "all"
+                    ? exprt{or_exprt{not_exprt{filter_pred}, elt_expr}}
+                    : exprt{and_exprt{filter_pred, elt_expr}}});
+                guard_pending_checks(
+                  element_start, and_exprt{in_range, undecided});
+                pending_checks.insert(
+                  pending_checks.begin() + element_start,
+                  code_frontend_assignt{
+                    tmp,
+                    func_name == "all" ? exprt{true_exprt{}}
+                                       : exprt{false_exprt{}}});
                 if(func_name == "all")
-                  result = and_exprt{
-                    result, or_exprt{not_exprt{eff_in_range}, elt_expr}};
+                  result = and_exprt{result, tmp};
                 else
-                  result = or_exprt{result, and_exprt{eff_in_range, elt_expr}};
+                  result = or_exprt{result, tmp};
               }
+              if(previous.has_value())
+                comprehension_var_redirect[iter_var] = *previous;
+              else
+                comprehension_var_redirect.erase(iter_var);
               return result;
             }
 
