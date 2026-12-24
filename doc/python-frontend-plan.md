@@ -3881,6 +3881,10 @@ and the re-check of 01-08: on 2026-12-14 (HEAD `97a9867fbe7`, CPython
 | `[(f(v), f(-v)) for v in [1]] == [(1, -1)]` and `[f(v) for v in range(f(3))]` are not decided (both the assertion and its negation fail) | 6.2.4 | imprecision | OPEN |
 | The try statement's tracking of values: each handler started from the state before the try statement (a store of the try body before the raise was not seen there), the else clause was converted with the last handler's state, and a store into a container in the else or finally clause was kept for the code after it | 8.4 | **false proofs** (also at 43e67a737c5) | CLOSED 2026-12-23: handlers start from the state before the try statement without what the try body may change, the else clause continues the success arm, the finally clause is converted from the merged state without what any arm may change partway, and the code after it from the merged state without what the finally clause changes (`try-statement-tracking`) |
 | Built-ins with effects (setattr, delattr, print, next, open, input, exec and the like) were treated as pure by has_effectful_call, so a keyword argument of a built-in the lowering does not model (`print(..., end=str(setattr(o, "a", 7)))`) was not evaluated | 6.3.4 | **false proof** | CLOSED 2026-12-23: only a list of pure built-ins without a key= is effect-free (`block-changes-in-every-construct`). OPEN: a pure built-in of an instance may call its dunders (str(), len()), which are not counted as effects |
+| PLR 8.8: the statements of a class body other than definitions and class attributes were dropped (`registry.append(C)` in a class body never ran) | 8.8 | **false proofs** (also at 43e67a737c5) | CLOSED 2026-12-23 for statements that change something outside the class (class_body_effects, `class-body-runs-at-definition`); OPEN: a class-body statement that binds or reads the class's own names (`for i in range(3): ...`), and a class attribute whose value calls a function of the program, are reported as not encoded; class bodies of imported user modules are not run |
+| PLR 8.7: decorators of the program were not applied: a decorator returning its argument was never called (effects lost), a factory (`@times(3)`) or a decorator returning something else was ignored (`c(1) != 6` proven) | 8.7 | **false proofs** (also at 43e67a737c5) | CLOSED 2026-12-23: decorator_kind and decorator_effects (python_converter_decorators.cpp): an identity decorator is called with the function at the definition, a nested-wrapper decorator keeps the wrapper lowering for functions, any other decorator of the program is reported as not encoded (`decorators-applied-at-definition`, `decorator-factory-not-encoded`). OPEN: decorator factories and other decorators need function values (fat closures) to be followed; a wrapper decorator of a method is not encoded; decorators from imported user modules are treated as library decorators (not checked) |
+| PLR 4.2.2: a call reads the name's binding when it runs. A module function whose name is bound to something else too (`f = g`, `f = lambda: 5`, `global f` and a binding in a function) was called through its definition from function bodies, and from module code when a function rebinds it (`user() != 2` proven) | 4.2.2 | **false proofs** (also at 43e67a737c5) | CLOSED 2026-12-23 by failing closed: such a call is reported as not encoded (collect_rebound_function_names, `rebound-function-name-not-encoded`). OPEN: a binding state per rebound name (an index of the def, the lambdas and the functions bound to it, set at each binding) would let calls dispatch on it |
+| An attribute of an imported module assigned by the program (`math.floor = lambda x: 7`) is not seen by calls of it: `user() != 7` is proven | 4.2.2, 5.4 | **false proof** (also at 43e67a737c5) | OPEN: report a store into an attribute of a library module as not encoded, or dispatch as for rebound function names |
 | Slicing a runtime-typed list by runtime-typed bounds (`f(xs)[f(1):f(3)]` with a polymorphic f) raises a spurious exception; round(), a subscript and an f-string of runtime-typed values are unknown | 6.3.2, 6.3.3 | spurious failure; imprecision | OPEN |
 | A built-in call with one effectful positional argument is lowered as before, the argument converted where the lowering reads it (some lowerings read the call node itself: `tuple(h(xs))` of a temporary was unknown); a call with a display or comprehension argument holding a call is not pre-evaluated (its lowering decomposes the display) | 6.3.4 | residual order risk | OPEN: the lowerings that inspect an argument's AST (16.2 note (j)) |
 | **Type objects are held as ints** (class ids near 2^62: `type(x)`, a class name, a variable holding either): they compare by identity correctly, but a type object is not a value kind of its own: `isinstance(type(c), type)`, `type(c)()` (instantiation through a type object), `type(d).__mro__`, a type object stored in a container next to ints, hash/str of a type in a tagged slot, are unknown or treated as ints | 3.1, 3.2 (type objects) | imprecision; an int equal to a class id would compare equal to the class (only ints near 2^62) | OPEN: a TYPE tag of python_value with the class id as payload (16.2 note (h)) |
@@ -4388,8 +4392,8 @@ the try statement, and collect_function_global_mutations walks every
 node with a complete list of mutating methods. A battery of 363 programs
 (twelve state changes, each in statement and expression contexts,
 checked against CPython) had 53 false proofs at 43e67a737c5, 29 before
-this change and 21 after it (class bodies and decorators, the next
-change).
+this change and 21 after it (class bodies and decorators), 0 once class
+bodies and decorators run at their definition.
 
 (j) **Operands read by a lowering.** A lowering that reads its operands
 as it needs them (a built-in's keyword, the index of a subscript in each
@@ -4412,6 +4416,20 @@ symbols the name is redirected to (comprehension_var_redirect), as a
 key function's lambda parameter is (apply_callable). The closed-form and
 quantified encodings keep substitution, gated on an element whose
 conversion emits no statements (quantifier_safe_term).
+
+(l) **Calls bound to definitions at conversion time.** A call `f(x)` of a
+name is bound to the def statement of f when it is converted, and a
+def or class statement is converted as a declaration. Python binds both
+when the code runs (PLR 4.2.2, 8.7, 8.8): a class body is code run at
+its definition, a decorator is a call whose result is bound to the name,
+and a name may be rebound (`f = g`, `global f`, a module attribute
+assigned). Each of these was a false proof. Running class bodies and
+identity decorators at their definition closes the cases whose result
+is the function itself; the others (a decorator factory, a rebound
+function name, a patched library attribute, a dict of functions) are
+reported as not encoded or remain open, since they need a function to
+be a value (the CLOSURE variant of the fat-closure plan) with calls
+dispatching on it.
 
 ### 16.3 A type analysis before conversion (proposal, 2026-12-07)
 

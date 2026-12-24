@@ -1,0 +1,16 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 8.8: a class body runs when the class is defined. Its statements
+other than definitions and class attributes were dropped: `registry.
+append("K")`, `d["k"] = 2` and `o.a = 7` in a class body never ran, also
+in a class defined in a function. They run in the scope around the class
+now (class_body_effects); a statement that binds or reads the class's
+own names is reported as not encoded. The negations of lines 26, 27, 28
+and 31 were proven at 43e67a737c5 and before this change (false proofs).

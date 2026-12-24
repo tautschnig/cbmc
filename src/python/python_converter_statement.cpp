@@ -269,9 +269,36 @@ codet python_convertert::convert_statement_body(const jsont &stmt)
   else if(node_type == "Return")
     result = convert_return(stmt);
   else if(node_type == "FunctionDef" || node_type == "AsyncFunctionDef")
+  {
     result = convert_function_def(stmt);
+    // PLR 8.7: its decorators are applied when the definition runs
+    const symbolt *fs = symbol_table.lookup(
+      irep_idt{qualify_name(json_string(json_member(stmt, "name")))});
+    code_blockt effects = decorator_effects(
+      stmt, fs != nullptr ? fs->symbol_expr() : exprt{nil_exprt{}}, false);
+    if(!effects.statements().empty())
+    {
+      code_blockt both;
+      both.add(std::move(result));
+      for(auto &c : effects.statements())
+        both.add(std::move(c));
+      result = std::move(both);
+    }
+  }
   else if(node_type == "ClassDef")
+  {
     result = convert_class_def(stmt);
+    // PLR 8.8: the rest of the class body runs now
+    code_blockt effects = class_body_effects(stmt);
+    if(!effects.statements().empty())
+    {
+      code_blockt both;
+      both.add(std::move(result));
+      for(auto &c : effects.statements())
+        both.add(std::move(c));
+      result = std::move(both);
+    }
+  }
   else if(node_type == "Expr")
     result = convert_expr_stmt(stmt);
   else if(node_type == "CbmcFusedYield")

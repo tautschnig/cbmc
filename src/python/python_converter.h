@@ -1622,6 +1622,46 @@ private:
     bool calls = false;
   };
   block_writest block_writes(const jsont &body) const;
+  /// The kinds of a function decorator (python_converter_decorators.cpp):
+  /// one the model handles itself (built-in, library, imported), a function
+  /// of the program returning its parameter, one returning a nested wrapper
+  /// of it, any other of the program (a factory call, another body).
+  enum class decorator_kindt
+  {
+    LIBRARY,
+    IDENTITY,
+    WRAPPER,
+    OTHER
+  };
+  decorator_kindt decorator_kind(const jsont &decorator) const;
+  /// The module functions whose names are bound to something else too (an
+  /// assignment, an import, a for or with target at module level, or a
+  /// function's `global` declaration with a binding): a call of such a
+  /// name in a function (or, rebound by a function, anywhere) reads the
+  /// binding at call time, which the static binding of calls to the
+  /// definition does not follow (PLR 4.2.2). Such a call is reported as not
+  /// encoded. rebound_by_functions: those a function rebinds.
+  std::set<std::string> rebound_function_names;
+  std::set<std::string> rebound_by_functions;
+  void collect_rebound_function_names(const jsont &module_body);
+  /// Whether \p node calls a function defined in the program (not a
+  /// class, a built-in or a library function).
+  bool calls_program_function(const jsont &node) const;
+  /// What the decorators of the definition \p def do when it runs: an
+  /// identity decorator called with \p function for its effects, any other
+  /// decorator of the program reported as not encoded (a wrapper decorator
+  /// of a function is convert_function_def's alias; of a method it is not
+  /// encoded).
+  code_blockt
+  decorator_effects(const jsont &def, const exprt &function, bool is_method);
+  /// The statements of the class body of \p class_def that are not
+  /// declarations (PLR 8.8: the body runs when the class is defined): a
+  /// statement that changes something outside the class (`REG.append(C)`,
+  /// `o.a = 1`) is converted in the scope around the class; one that binds
+  /// or reads the class's own names, or a class attribute whose value calls
+  /// a function of the program, is reported as not encoded
+  /// (python-not-encoded).
+  code_blockt class_body_effects(const jsont &class_def);
   /// Forget what the tracking maps know of everything \p body may change
   /// (block_writes): the code after it, or a handler entered partway
   /// through it, must not fold against values from before it.

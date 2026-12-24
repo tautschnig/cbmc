@@ -433,6 +433,33 @@ exprt python_convertert::convert_call(const jsont &expr)
 
 exprt python_convertert::convert_call_impl(const jsont &expr)
 {
+  // A module function whose name is bound to something else too: the
+  // binding at call time is not followed (collect_rebound_function_names)
+  if(!rebound_function_names.empty())
+  {
+    const jsont &cf = json_member(expr, "func");
+    if(is_node_type(cf, "Name"))
+    {
+      const std::string n = json_string(json_member(cf, "id"));
+      const bool local =
+        !current_function.empty() &&
+        symbol_table.lookup(
+          irep_idt{"python::" + current_function + "::" + n}) != nullptr;
+      if(
+        rebound_function_names.count(n) != 0 && !local &&
+        (!current_function.empty() || rebound_by_functions.count(n) != 0))
+      {
+        source_locationt nloc = get_location(expr);
+        nloc.set_property_class("python-not-encoded");
+        nloc.set_comment(
+          "a call of a module function whose name is also bound to another "
+          "value");
+        code_assertt a{false_exprt{}};
+        a.add_source_location() = nloc;
+        pending_checks.push_back(std::move(a));
+      }
+    }
+  }
   // SPIKE structure-of-arrays: a call may mutate a dict/list the
   // TypedDict-field read memo has materialised a copy of (method
   // calls like apps.append(...) mutate the boxed target in place;

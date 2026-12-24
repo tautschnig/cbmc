@@ -1,0 +1,16 @@
+CORE
+main.py
+
+^EXIT=10$
+^SIGNAL=0$
+^\[python-not-encoded\.\d+\] file main.py line 10 a call of a module function whose name is also bound to another value: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+PLR 4.2.2: a call reads the name's binding when it runs. A module
+function whose name is bound to something else too (`f = g`, `global f`
+in a function, `f = lambda: ...`) was called through its definition from
+function bodies: `user() != 2` was proven (false proof, also at
+43e67a737c5). Such a call is reported as not encoded
+(collect_rebound_function_names).

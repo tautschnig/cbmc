@@ -3380,6 +3380,95 @@ python_convertert::block_writes(const jsont &body) const
   return w;
 }
 
+code_blockt python_convertert::class_body_effects(const jsont &class_def)
+{
+  code_blockt out;
+  const jsont &body = json_member(class_def, "body");
+  if(!body.is_array())
+    return out;
+  // the class's own names (its scope)
+  const block_writest own = block_writes(body);
+  std::function<bool(const jsont &)> reads_own = [&](const jsont &n) -> bool
+  {
+    if(n.is_array())
+    {
+      for(const auto &e : as_array(n))
+        if(reads_own(e))
+          return true;
+      return false;
+    }
+    if(!n.is_object())
+      return false;
+    if(
+      is_node_type(n, "Name") &&
+      own.names.count(json_string(json_member(n, "id"))) != 0)
+      return true;
+    for(const auto &[k, v] : to_json_object(n))
+      if((v.is_object() || v.is_array()) && reads_own(v))
+        return true;
+    return false;
+  };
+  auto not_encoded = [&](const jsont &s)
+  {
+    source_locationt nloc = get_location(s);
+    nloc.set_property_class("python-not-encoded");
+    nloc.set_comment(
+      "a statement of a class body that binds or reads the class's names, "
+      "or a class attribute whose value has effects");
+    code_assertt a{false_exprt{}};
+    a.add_source_location() = nloc;
+    out.add(std::move(a));
+  };
+  for(const auto &s : as_array(body))
+  {
+    const std::string type = json_string(json_member(s, "_type"));
+    if(type == "FunctionDef" || type == "AsyncFunctionDef")
+    {
+      // its decorators run now (PLR 8.7)
+      const std::string cls = json_string(json_member(class_def, "name"));
+      const symbolt *m = symbol_table.lookup(irep_idt{
+        "python::" + cls + "::" + json_string(json_member(s, "name"))});
+      const exprt fn = m != nullptr ? m->symbol_expr() : exprt{nil_exprt{}};
+      const code_blockt effects = decorator_effects(s, fn, true);
+      for(const auto &c : effects.statements())
+        out.add(c);
+      continue;
+    }
+    if(type == "ClassDef" || type == "Pass")
+      continue;
+    if(type == "Expr" && is_node_type(json_member(s, "value"), "Constant"))
+      continue;
+    bool attribute = false;
+    if(type == "Assign" || type == "AnnAssign")
+    {
+      attribute = true;
+      const jsont &ts = type == "Assign" ? json_member(s, "targets") : jsont{};
+      if(type == "AnnAssign")
+        attribute = is_node_type(json_member(s, "target"), "Name");
+      else if(ts.is_array())
+        for(const auto &t : as_array(ts))
+          attribute = attribute && is_node_type(t, "Name");
+      if(attribute)
+      {
+        // a class attribute (the class's own value, an instance or a library
+        // value modelled as such); a call of the program's own function in
+        // it is not run
+        const jsont &v = json_member(s, "value");
+        if(v.is_object() && calls_program_function(v))
+          not_encoded(s);
+        continue;
+      }
+    }
+    if(!block_writes(s).names.empty() || reads_own(s))
+    {
+      not_encoded(s);
+      continue;
+    }
+    out.add(convert_statement(s));
+  }
+  return out;
+}
+
 void python_convertert::forget_block_writes(const jsont &body)
 {
   const block_writest w = block_writes(body);

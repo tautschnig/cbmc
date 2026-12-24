@@ -30,20 +30,30 @@ exprt python_convertert::apply_callable(
 {
   // `callable(argument)`: a call of the callable's expression with one
   // argument, a name bound to the value
-  static unsigned ctr = 0;
-  const std::string nm = "__callable_arg_" + std::to_string(ctr++);
-  const irep_idt id{qualify_name(nm)};
-  symbolt ts{id, argument.type(), "python"};
-  ts.base_name = nm;
-  ts.is_lvalue = true;
-  ts.is_state_var = true;
-  ts.is_static_lifetime = current_function.empty();
-  symbol_table.add(ts);
+  // (a function, a decorator's argument, is passed as its symbol)
+  const bool function_value =
+    argument.type().id() == ID_code && argument.id() == ID_symbol;
+  irep_idt id;
+  if(function_value)
+    id = to_symbol_expr(argument).get_identifier();
+  else
+  {
+    static unsigned ctr = 0;
+    const std::string nm = "__callable_arg_" + std::to_string(ctr++);
+    id = irep_idt{qualify_name(nm)};
+    symbolt ts{id, argument.type(), "python"};
+    ts.base_name = nm;
+    ts.is_lvalue = true;
+    ts.is_state_var = true;
+    ts.is_static_lifetime = current_function.empty();
+    symbol_table.add(ts);
+    pending_checks.push_back(code_frontend_assignt{
+      symbol_table.lookup_ref(id).symbol_expr(), argument});
+  }
   const symbol_exprt a = symbol_table.lookup_ref(id).symbol_expr();
-  pending_checks.push_back(code_frontend_assignt{a, argument});
   // a constant argument is known to the folds (len("ab"), -3)
-  const bool constant =
-    !has_subexpr(argument, ID_symbol) && !has_subexpr(argument, ID_side_effect);
+  const bool constant = !function_value && !has_subexpr(argument, ID_symbol) &&
+                        !has_subexpr(argument, ID_side_effect);
   if(constant)
   {
     if(const auto sv = extract_string_value(argument))
@@ -86,7 +96,7 @@ exprt python_convertert::apply_callable(
   }
   json_objectt name;
   name["_type"] = json_stringt{"Name"};
-  name["id"] = json_stringt{nm};
+  name["id"] = json_stringt{id2string(a.get_identifier())};
   json_objectt ctx;
   ctx["_type"] = json_stringt{"Load"};
   name["ctx"] = ctx;

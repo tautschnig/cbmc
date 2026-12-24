@@ -250,6 +250,15 @@ code_blockt python_convertert::convert_module_body(const jsont &body)
         for(const auto &s : cb.statements())
           block.add(s);
       }
+      // PLR 8.7: then its decorators are applied
+      {
+        const symbolt *fs = symbol_table.lookup(
+          irep_idt{"python::" + json_string(json_member(stmt, "name"))});
+        const code_blockt effects = decorator_effects(
+          stmt, fs != nullptr ? fs->symbol_expr() : exprt{nil_exprt{}}, false);
+        for(const auto &s : effects.statements())
+          block.add(s);
+      }
       continue;
     }
     if(is_node_type(stmt, "ClassDef"))
@@ -268,6 +277,10 @@ code_blockt python_convertert::convert_module_body(const jsont &body)
         code_frontend_assignt init{cls_sym->symbol_expr(), cls_sym->value};
         block.add(std::move(init));
       }
+      // PLR 8.8: the rest of the class body runs now
+      const code_blockt effects = class_body_effects(stmt);
+      for(const auto &c : effects.statements())
+        block.add(c);
       // PLR §8.7: method default argument values are evaluated when the class
       // body executes (class-def time); evaluate each method's defaults at this
       // source-order position.
@@ -1316,6 +1329,7 @@ bool python_convertert::convert()
   // function actually mutates (never-mutated globals keep their
   // conversion-time folding). Must run before any function body /
   // module statement is converted.
+  collect_rebound_function_names(body);
   collect_function_global_mutations(body);
   collect_assigned_attr_names(body);
   collect_presence_tracked_attrs(body);
