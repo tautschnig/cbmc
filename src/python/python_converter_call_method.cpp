@@ -3027,6 +3027,29 @@ std::optional<exprt> python_convertert::try_method_call(
           return std::move(*r);
       }
 
+      // PLR 3.2: a frozenset has no methods that change it
+      if(
+        (is_python_set_type(obj_base_type) ||
+         is_python_list_type(obj_base_type)) &&
+        container_kind_through_pointer(obj) == "frozenset")
+      {
+        static const std::set<std::string> changing = {
+          "add",
+          "remove",
+          "discard",
+          "pop",
+          "clear",
+          "update",
+          "intersection_update",
+          "difference_update",
+          "symmetric_difference_update"};
+        if(changing.count(method_name) != 0)
+        {
+          emit_conditional_exception(true_exprt{}, "AttributeError");
+          return python_none_value();
+        }
+      }
+
       // Python set methods. Extracted to
       // python_converter_call_set_methods.cpp for clarity.
       if(is_python_set_type(obj_base_type))

@@ -7293,6 +7293,8 @@ codet python_convertert::convert_heap_container_binding(
   invalidate_reassigned_symbol(id);
   list_literals.erase(id);
   alias_targets.erase(id);
+  // (what the object is: a list, or a set held in a list)
+  track_container_kind(id, rhs);
   code_frontend_assignt a{symbol_table.lookup_ref(id).symbol_expr(), p};
   a.add_source_location() = loc;
   block.add(std::move(a));

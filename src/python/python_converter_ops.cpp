@@ -189,8 +189,88 @@ bool python_convertert::binop_operand_type_error(
   const exprt &left,
   const exprt &right) const
 {
+  // (an immutable left operand: `x op= y` is `x = x op y`, so the table of
+  // the binary operators decides; a list, set or dict has in-place forms)
+  using K = builtin_kindt;
+  const K lk = builtin_operand_kind(left), rk = builtin_operand_kind(right);
+  const bool immutable = lk == K::BOOL || lk == K::INT || lk == K::FLOAT ||
+                         lk == K::COMPLEX || lk == K::STR || lk == K::TUPLE ||
+                         lk == K::NONE;
+  if(immutable && rk != K::UNKNOWN && !builtin_binop_defined(op, lk, rk))
+    return true;
   return compute_binop_verdict(op, left, right, ref_mutables) ==
          binop_verdict::error;
+}
+
+python_convertert::builtin_kindt
+python_convertert::builtin_operand_kind(const exprt &e) const
+{
+  using K = builtin_kindt;
+  const typet &t = e.type();
+  if(is_python_none_constant(e))
+    return K::NONE;
+  if(is_python_value_type(t) || is_python_string_handle_type(t))
+    return K::UNKNOWN;
+  if(t.id() == ID_bool)
+    return K::BOOL;
+  if(t.id() == ID_signedbv || t.id() == ID_integer)
+    return K::INT;
+  if(t.id() == ID_floatbv)
+    return K::FLOAT;
+  if(t.id() == ID_struct && to_struct_type(t).get_tag() == "python_complex")
+    return K::COMPLEX;
+  if(is_python_string_type(t))
+    return K::STR;
+  if(is_python_tuple_type(t))
+    return K::TUPLE;
+  if(is_python_dict_type(t))
+    return K::DICT;
+  if(is_python_set_type(t))
+    return K::SET;
+  if(is_python_list_type(t))
+  {
+    // a list, a set held in a list, or bytes: by what the converter knows of
+    // the value (a display, a variable's tracked kind)
+    const std::string k = container_kind_through_pointer(e);
+    return k == "list"                      ? K::LIST
+           : k == "set" || k == "frozenset" ? K::SET
+                                            : K::UNKNOWN;
+  }
+  return K::UNKNOWN;
+}
+
+bool python_convertert::builtin_binop_defined(
+  const std::string &op,
+  builtin_kindt l,
+  builtin_kindt r)
+{
+  using K = builtin_kindt;
+  const auto intl = [](K k) { return k == K::BOOL || k == K::INT; };
+  const auto real = [&](K k) { return intl(k) || k == K::FLOAT; };
+  const auto num = [&](K k) { return real(k) || k == K::COMPLEX; };
+  const auto seq = [](K k)
+  { return k == K::STR || k == K::TUPLE || k == K::LIST; };
+  const bool sets = l == K::SET && r == K::SET;
+  if(op == "Add")
+    return (num(l) && num(r)) || (seq(l) && l == r);
+  if(op == "Sub")
+    return (num(l) && num(r)) || sets;
+  if(op == "Mult")
+    return (num(l) && num(r)) || (seq(l) && intl(r)) || (intl(l) && seq(r));
+  if(op == "Div" || op == "Pow")
+    return num(l) && num(r);
+  if(op == "FloorDiv")
+    return real(l) && real(r);
+  if(op == "Mod")
+    return (real(l) && real(r)) || l == K::STR;
+  if(op == "LShift" || op == "RShift")
+    return intl(l) && intl(r);
+  if(op == "BitAnd" || op == "BitXor")
+    return (intl(l) && intl(r)) || sets;
+  if(op == "BitOr")
+    return (intl(l) && intl(r)) || sets || (l == K::DICT && r == K::DICT);
+  // `@`: no built-in type has it
+  return false;
 }
 
 exprt python_convertert::convert_bin_op(const jsont &expr)
@@ -334,6 +414,21 @@ exprt python_convertert::convert_bin_op_values(
   if(auto r = instance_binary_operation(op, left, right, expr))
     return std::move(*r);
 
+  // PLR 3.3.8, 6.7-6.9: operands of known built-in types: the operator is
+  // defined for the pairs builtin_binop_defined lists; any other pair raises
+  // TypeError
+  {
+    const builtin_kindt lk = builtin_operand_kind(left),
+                        rk = builtin_operand_kind(right);
+    if(
+      lk != builtin_kindt::UNKNOWN && rk != builtin_kindt::UNKNOWN &&
+      !builtin_binop_defined(op, lk, rk))
+    {
+      emit_conditional_exception(true_exprt{}, "TypeError");
+      return side_effect_expr_nondett{python_int_type(), get_location(expr)};
+    }
+  }
+
   // Set operators on a set held in a list (sets of strings).
   {
     const exprt set_result = list_set_binary_operation(expr, op, left, right);
@@ -344,14 +439,28 @@ exprt python_convertert::convert_bin_op_values(
   // PLR §6.3.2: tuple + tuple concatenation. The arithmetic paths below do not
   // handle it -- falling through builds a plus_exprt on tuple STRUCTS, which
   // trips the CBMC-core "add/sub with mixed types" invariant (a crash) when the
-  // two tuple types differ (e.g. `tuple(xs) + (3,)`). Fold precisely when both
-  // operands are constant tuple struct_exprts; otherwise return a sound nondet
-  // tuple (matching the already-sound behaviour of `(1,2)+(3,)`).
+  // two tuple types differ (e.g. `tuple(xs) + (3,)`). A tuple's type gives
+  // its length and its elements' types: the result's elements are the
+  // operands' members (each operand read once). A nondet tuple of the left
+  // operand's type was a false proof: `(1,) + (2,) != (1, 2)`.
+  const auto tuple_members = [&](const exprt &t) -> exprt::operandst
+  {
+    if(t.id() == ID_struct)
+      return t.operands();
+    const exprt b = t.id() == ID_symbol || !has_subexpr(t, ID_side_effect)
+                      ? t
+                      : evaluate_once(t);
+    exprt::operandst ms;
+    for(const auto &c : to_struct_type(b.type()).components())
+      ms.push_back(member_exprt{b, c.get_name(), c.type()});
+    return ms;
+  };
   if(
     op == "Add" && is_python_tuple_type(left.type()) &&
     is_python_tuple_type(right.type()))
   {
-    if(left.id() == ID_struct && right.id() == ID_struct)
+    left = struct_exprt{tuple_members(left), left.type()};
+    right = struct_exprt{tuple_members(right), right.type()};
     {
       struct_typet::componentst comps;
       exprt::operandst vals;
@@ -372,7 +481,6 @@ exprt python_convertert::convert_bin_op_values(
       tt.set_tag("python_tuple");
       return struct_exprt{std::move(vals), tt};
     }
-    return side_effect_expr_nondett{left.type(), get_location(expr)};
   }
 
   // PLR §6.3.2: tuple * int repetition. Unmodelled, the arithmetic path returned
@@ -400,9 +508,9 @@ exprt python_convertert::convert_bin_op_values(
         tval = &it->second;
     }
     mp_integer n;
-    if(
-      tval->id() == ID_struct && cnt.is_constant() &&
-      !to_integer(to_constant_expr(cnt), n))
+    const exprt tmembers = struct_exprt{tuple_members(*tval), tval->type()};
+    tval = &tmembers;
+    if(cnt.is_constant() && !to_integer(to_constant_expr(cnt), n))
     {
       if(n < 0)
         n = 0;
@@ -421,6 +529,14 @@ exprt python_convertert::convert_bin_op_values(
       tt.set_tag("python_tuple");
       return struct_exprt{std::move(vals), tt};
     }
+    // a count known at run time only: a tuple of that length, which a
+    // tuple's type cannot hold
+    source_locationt nloc = get_location(expr);
+    nloc.set_property_class("python-not-encoded");
+    nloc.set_comment("a tuple repeated by a count not known statically");
+    code_assertt na{false_exprt{}};
+    na.add_source_location() = nloc;
+    pending_checks.push_back(std::move(na));
     return side_effect_expr_nondett{tup.type(), get_location(expr)};
   }
 
@@ -436,8 +552,13 @@ exprt python_convertert::convert_bin_op_values(
     binop_verdict v = compute_binop_verdict(op, left, right, ref_mutables);
     if(v != binop_verdict::ok)
     {
-      if(v == binop_verdict::error)
-        emit_conditional_exception(true_exprt{}, "TypeError");
+      // (an operand whose type the representation does not decide: the
+      // operator may raise)
+      emit_conditional_exception(
+        v == binop_verdict::error
+          ? exprt{true_exprt{}}
+          : exprt{side_effect_expr_nondett{bool_typet{}, get_location(expr)}},
+        "TypeError");
       log_overapprox(
         "BinOp " + op + " on incompatible types — returning nondet");
       return side_effect_expr_nondett{python_int_type(), get_location(expr)};
@@ -513,8 +634,17 @@ exprt python_convertert::convert_bin_op_values(
     else if(
       (op == "Sub" || op == "Div" || op == "FloorDiv" || op == "Pow") &&
       l_val && r_val)
+    {
       non_numeric =
         not_exprt{and_exprt{tag_is_numeric(left), tag_is_numeric(right)}};
+      // (the difference of two sets, PLR 3.2)
+      if(op == "Sub")
+        non_numeric = and_exprt{
+          non_numeric,
+          not_exprt{and_exprt{
+            python_value_is(left, python_type_tagt::SET),
+            python_value_is(right, python_type_tagt::SET)}}};
+    }
     if(!non_numeric.is_nil())
     {
       const symbolt *exc_sym =
@@ -973,9 +1103,12 @@ exprt python_convertert::convert_bin_op_values(
   // PLR 6.1, 6.7: arithmetic with a tagged operand dispatches on the
   // operand's runtime type (tagged_arithmetic); the scalar lowering is
   // convert_scalar_bin_op.
+  const bool bitwise_or_matmul = op == "LShift" || op == "RShift" ||
+                                 op == "BitAnd" || op == "BitOr" ||
+                                 op == "BitXor" || op == "MatMult";
   if(
     (op == "Add" || op == "Sub" || op == "Mult" || op == "Div" ||
-     op == "FloorDiv" || op == "Mod" || op == "Pow") &&
+     op == "FloorDiv" || op == "Mod" || op == "Pow" || bitwise_or_matmul) &&
     (is_python_value_type(left.type()) || is_python_value_type(right.type())))
   {
     // A str or a list operand with a tagged one: + and * (concatenation,
@@ -994,6 +1127,19 @@ exprt python_convertert::convert_bin_op_values(
     };
     if(numeric_or_tagged(left.type()) && numeric_or_tagged(right.type()))
       return tagged_arithmetic(op, left, right, expr);
+    // a bitwise operator or `@` of a tagged value and a container: a set
+    // or dict operation when the tagged value is one, else TypeError
+    if(bitwise_or_matmul)
+    {
+      source_locationt nloc = get_location(expr);
+      nloc.set_property_class("python-not-encoded");
+      nloc.set_comment(
+        "a bitwise operator of a runtime-typed value and a container");
+      code_assertt na{false_exprt{}};
+      na.add_source_location() = nloc;
+      pending_checks.push_back(std::move(na));
+      return side_effect_expr_nondett{python_value_type(), get_location(expr)};
+    }
     // `v % x` with a tagged v and x neither a number nor tagged (a tuple, a
     // dict, a str): printf-style formatting when v is a str (a format the
     // converter does not know, as for a str variable), a TypeError for the
@@ -1205,13 +1351,50 @@ exprt python_convertert::tagged_arithmetic(
   const auto lv = views_of(left), rv = views_of(right);
   // The result of each combination, tagged.
   std::vector<std::pair<exprt, exprt>> results;
+  // (and unboxed: all of one type, as a shift's ints, they are returned as
+  // they are)
+  std::vector<std::pair<exprt, exprt>> raw_numeric;
   auto is_seq = [](const typet &t)
   { return is_python_string_type(t) || is_python_list_type(t); };
+  // PLR 6.8, 6.9: the shifts and bitwise operators of numbers take ints
+  // (a bool is one); & | ^ of two bools is a bool; `@` has no number type
+  const bool bitwise = op == "LShift" || op == "RShift" || op == "BitAnd" ||
+                       op == "BitOr" || op == "BitXor";
+  const bool bool_logical = op == "BitAnd" || op == "BitOr" || op == "BitXor";
+  if(bool_logical)
+  {
+    auto bool_view = [&](const exprt &e) -> std::optional<viewt>
+    {
+      if(e.type().id() == ID_bool)
+        return viewt{true_exprt{}, e};
+      if(!is_python_value_type(e.type()))
+        return std::nullopt;
+      return viewt{
+        python_value_is(e, python_type_tagt::BOOL),
+        notequal_exprt{
+          python_value_bool(e), from_integer(0, python_value_bool(e).type())}};
+    };
+    const auto lb = bool_view(left), rb = bool_view(right);
+    if(lb.has_value() && rb.has_value())
+    {
+      const irep_idt bid = op == "BitAnd"  ? ID_and
+                           : op == "BitOr" ? ID_or
+                                           : ID_xor;
+      exprt v{bid, bool_typet{}, {lb->value, rb->value}};
+      results.emplace_back(
+        simplify_expr(and_exprt{lb->cond, rb->cond}, namespacet{symbol_table}),
+        wrap_value(v));
+    }
+  }
   for(const auto &l : lv)
     for(const auto &r : rv)
     {
       // a str or a list operand: below
       if(is_seq(l.value.type()) || is_seq(r.value.type()))
+        continue;
+      if(
+        op == "MatMult" || (bitwise && (l.value.type().id() == ID_floatbv ||
+                                        r.value.type().id() == ID_floatbv)))
         continue;
       const exprt cond = and_exprt{l.cond, r.cond};
       const std::size_t before = pending_checks.size();
@@ -1232,8 +1415,9 @@ exprt python_convertert::tagged_arithmetic(
       guard_pending_checks(before, cond);
       if(v.is_nil())
         continue;
-      results.emplace_back(
-        simplify_expr(cond, namespacet{symbol_table}), wrap_value(v));
+      const exprt simple = simplify_expr(cond, namespacet{symbol_table});
+      raw_numeric.emplace_back(simple, v);
+      results.emplace_back(simple, wrap_value(v));
     }
   // The combinations above (numbers) are valid.
   exprt valid = false_exprt{};
@@ -1361,8 +1545,9 @@ exprt python_convertert::tagged_arithmetic(
     // complex number is numeric there.
     const bool both_tagged =
       is_python_value_type(left.type()) && is_python_value_type(right.type());
-    const bool own_obligation = both_tagged || op == "Mult" ||
-                                is_seq(left.type()) || is_seq(right.type());
+    const bool own_obligation = both_tagged || op == "Mult" || bitwise ||
+                                op == "MatMult" || is_seq(left.type()) ||
+                                is_seq(right.type());
     auto opaque = [&](const exprt &e) -> exprt
     {
       if(!is_python_value_type(e.type()))
@@ -1375,6 +1560,19 @@ exprt python_convertert::tagged_arithmetic(
         python_value_is(e, python_type_tagt::CLASS)};
     };
     exprt not_encoded = or_exprt{opaque(left), opaque(right)};
+    // PLR 3.2: - & | ^ of two sets, | of two dicts (not encoded here)
+    auto both_are = [&](python_type_tagt t) -> exprt
+    {
+      if(
+        !is_python_value_type(left.type()) ||
+        !is_python_value_type(right.type()))
+        return false_exprt{};
+      return and_exprt{python_value_is(left, t), python_value_is(right, t)};
+    };
+    if(op == "Sub" || bool_logical)
+      not_encoded = or_exprt{not_encoded, both_are(python_type_tagt::SET)};
+    if(op == "BitOr")
+      not_encoded = or_exprt{not_encoded, both_are(python_type_tagt::DICT)};
     if(op == "Mod" && is_python_value_type(left.type()))
       not_encoded =
         or_exprt{not_encoded, python_value_is(left, python_type_tagt::STR)};
@@ -1383,14 +1581,28 @@ exprt python_convertert::tagged_arithmetic(
     source_locationt nloc = get_location(expr);
     nloc.set_property_class("python-not-encoded");
     nloc.set_comment(
-      "arithmetic on a tagged complex number or instance, or str "
-      "formatting of a tagged value");
+      "arithmetic on a tagged complex number or instance, str formatting "
+      "of a tagged value, or an operator of two tagged sets or dicts");
     code_assertt na{not_exprt{not_encoded}};
     na.add_source_location() = nloc;
     pending_checks.push_back(std::move(na));
     if(own_obligation)
       emit_conditional_exception(
         and_exprt{not_exprt{valid}, not_exprt{not_encoded}}, "TypeError");
+  }
+  {
+    bool numeric_one_type = !raw_numeric.empty() && raw_results.empty() &&
+                            raw_numeric.size() == results.size();
+    for(const auto &r : raw_numeric)
+      numeric_one_type = numeric_one_type &&
+                         r.second.type() == raw_numeric.front().second.type();
+    if(numeric_one_type)
+    {
+      exprt raw = raw_numeric.back().second;
+      for(std::size_t i = raw_numeric.size() - 1; i-- > 0;)
+        raw = if_exprt{raw_numeric[i].first, raw_numeric[i].second, raw};
+      return raw;
+    }
   }
   bool one_type = !numeric_results && !raw_results.empty();
   for(const auto &r : raw_results)

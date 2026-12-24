@@ -1,0 +1,15 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 3.3.8, 6.7-6.9: a binary operator of two built-in types is defined for
+the pairs their number and sequence methods define (builtin_binop_defined);
+any other pair raises TypeError. `[1] | [2]`, `{1} + {2}`, `"s" | "t"`,
+`(1,) - (2,)`, `3 | (2,)` and `3 @ 4` computed some value (a set union of
+two lists, bit operations on structs). The negation of `k == 9` was
+proven at 43e67a737c5 and before this change (a false proof).

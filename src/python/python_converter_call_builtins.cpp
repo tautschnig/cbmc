@@ -395,6 +395,15 @@ std::optional<exprt> python_convertert::try_builtin_call(
   const std::string &func_name,
   const jsont &args)
 {
+  // PLR 3.2: a frozenset has the elements set() gives; the converter holds
+  // it as a set, of the kind frozenset (known_container_kind)
+  if(func_name == "frozenset")
+  {
+    auto r = try_builtin_call(expr, "set", args);
+    if(r.has_value())
+      r->set("#python_frozenset", true);
+    return r;
+  }
   if(auto r = tagged_builtin_dispatch(expr, func_name, args))
     return r;
   return try_builtin_call_impl(expr, func_name, args);
@@ -3388,8 +3397,19 @@ std::optional<exprt> python_convertert::try_builtin_call_impl(
         return struct_exprt{
           {bm, from_integer(0, signedbv_typet{64})}, python_set_type()};
       }
+      // (a set held in a list: a set of the same elements)
       if(is_python_list_type(arg.type()))
+      {
+        const std::string ck = container_kind_through_pointer(arg);
+        if(ck == "set" || ck == "frozenset")
+        {
+          exprt copy = arg;
+          copy.set("#python_frozenset", false);
+          copy.set("#python_set_semantic", true);
+          return copy;
+        }
         return set_of_list(arg, get_location(expr));
+      }
     }
     // PLR 4.10.2: set(iterable) has the iterable's elements. An argument
     // not expanded above (a dict, a str that is not constant, a set, an
@@ -7980,6 +8000,7 @@ enum class value_kindt
   TUPLE,
   DICT,
   SET,
+  FROZENSET,
   FUNC,
   INSTANCE
 };
@@ -8013,22 +8034,26 @@ std::optional<bool> builtin_isinstance(value_kindt k, const std::string &c)
     {"dict", {K::DICT}},
     {"Dict", {K::DICT}},
     {"set", {K::SET}},
-    {"frozenset", {}},
-    {"FrozenSet", {}},
+    {"frozenset", {K::FROZENSET}},
+    {"FrozenSet", {K::FROZENSET}},
     {"bytes", {}},
     {"bytearray", {}},
-    {"Iterable", {K::STR, K::BYTES, K::LIST, K::TUPLE, K::DICT, K::SET}},
-    {"Sized", {K::STR, K::BYTES, K::LIST, K::TUPLE, K::DICT, K::SET}},
-    {"Container", {K::STR, K::BYTES, K::LIST, K::TUPLE, K::DICT, K::SET}},
-    {"Collection", {K::STR, K::BYTES, K::LIST, K::TUPLE, K::DICT, K::SET}},
+    {"Iterable",
+     {K::STR, K::BYTES, K::LIST, K::TUPLE, K::DICT, K::SET, K::FROZENSET}},
+    {"Sized",
+     {K::STR, K::BYTES, K::LIST, K::TUPLE, K::DICT, K::SET, K::FROZENSET}},
+    {"Container",
+     {K::STR, K::BYTES, K::LIST, K::TUPLE, K::DICT, K::SET, K::FROZENSET}},
+    {"Collection",
+     {K::STR, K::BYTES, K::LIST, K::TUPLE, K::DICT, K::SET, K::FROZENSET}},
     {"Reversible", {K::STR, K::BYTES, K::LIST, K::TUPLE, K::DICT}},
     {"Sequence", {K::STR, K::BYTES, K::LIST, K::TUPLE}},
     {"MutableSequence", {K::LIST}},
     {"ByteString", {K::BYTES}},
     {"Mapping", {K::DICT}},
     {"MutableMapping", {K::DICT}},
-    {"Set", {K::SET}},
-    {"AbstractSet", {K::SET}},
+    {"Set", {K::SET, K::FROZENSET}},
+    {"AbstractSet", {K::SET, K::FROZENSET}},
     {"MutableSet", {K::SET}},
     {"Hashable",
      {K::NONE,
@@ -8038,6 +8063,7 @@ std::optional<bool> builtin_isinstance(value_kindt k, const std::string &c)
       K::COMPLEX,
       K::STR,
       K::TUPLE,
+      K::FROZENSET,
       K::FUNC}},
     {"Callable", {K::FUNC}},
     {"Iterator", {}},
@@ -8485,6 +8511,10 @@ exprt python_convertert::isinstance_of(
         .element_type();
     const bool bytes =
       et.id() == ID_unsignedbv && to_unsignedbv_type(et).get_width() == 8;
+    // (a set of elements that are not small ints is held in a list)
+    const std::string ck = container_kind_through_pointer(obj);
+    if(ck == "set" || ck == "frozenset")
+      return of_kind(ck == "set" ? value_kindt::SET : value_kindt::FROZENSET);
     return of_kind(bytes ? value_kindt::BYTES : value_kindt::LIST);
   }
   if(is_python_tuple_type(obj.type()))
@@ -8492,7 +8522,10 @@ exprt python_convertert::isinstance_of(
   if(is_python_dict_type(obj.type()))
     return of_kind(value_kindt::DICT);
   if(is_python_set_type(obj.type()))
-    return of_kind(value_kindt::SET);
+    return of_kind(
+      container_kind_through_pointer(obj) == "frozenset"
+        ? value_kindt::FROZENSET
+        : value_kindt::SET);
   if(t.id() == ID_struct && to_struct_type(t).get_tag() == "python_complex")
     return of_kind(value_kindt::COMPLEX);
   return unknown();

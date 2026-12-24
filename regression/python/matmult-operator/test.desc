@@ -8,3 +8,8 @@ main.py
 ^warning: ignoring
 ^Unsupported binary operator
 ^Unsupported augmented assignment operator
+--
+PLR 6.7: no built-in type implements `@`, so `int @ int` and `y @= 5` of an
+int raise TypeError (the operator table builtin_binop_defined). The test
+asserted 3 @ 4 == 12, a scalar product CPython does not compute; at
+43e67a737c5 the negations of both assertions are proven.

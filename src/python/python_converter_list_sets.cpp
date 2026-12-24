@@ -47,6 +47,8 @@ bool python_convertert::may_hold_set(const exprt &e) const
 
 std::string python_convertert::known_container_kind(const exprt &e) const
 {
+  if(e.get_bool("#python_frozenset"))
+    return "frozenset";
   if(e.get_bool("#python_set_semantic"))
     return "set";
   if(e.get_bool("#python_list_display"))
@@ -58,6 +60,22 @@ std::string python_convertert::known_container_kind(const exprt &e) const
       return it->second;
   }
   return {};
+}
+
+std::string
+python_convertert::container_kind_through_pointer(const exprt &e) const
+{
+  std::string k = known_container_kind(e);
+  if(!k.empty())
+    return k;
+  exprt v = e;
+  while(v.id() == ID_typecast)
+    v = to_typecast_expr(v).op();
+  if(
+    v.id() == ID_dereference &&
+    to_dereference_expr(v).pointer().id() == ID_symbol)
+    return known_container_kind(to_dereference_expr(v).pointer());
+  return v == e ? std::string{} : known_container_kind(v);
 }
 
 void python_convertert::mark_set_temporary(const symbol_exprt &set)

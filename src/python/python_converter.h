@@ -2880,6 +2880,9 @@ private:
   /// "set" or "list" when \p e is known to hold one: a display, or a
   /// variable in container_kinds; empty otherwise.
   std::string known_container_kind(const exprt &e) const;
+  /// known_container_kind of \p e, or of the variable a dereference of it
+  /// reads (a list held by reference).
+  std::string container_kind_through_pointer(const exprt &e) const;
   /// Records in container_kinds what the variable \p id holds after an
   /// assignment of \p value.
   void track_container_kind(const irep_idt &id, const exprt &value);
@@ -3691,6 +3694,33 @@ private:
     const std::string &op,
     const exprt &left,
     const exprt &right) const;
+
+  /// The built-in type of an operand when its representation says which
+  /// it is (PLR 3.2); UNKNOWN for a tagged value, an instance, a list that
+  /// may hold a set or bytes, and a string handle.
+  enum class builtin_kindt
+  {
+    BOOL,
+    INT,
+    FLOAT,
+    COMPLEX,
+    STR,
+    TUPLE,
+    LIST,
+    SET,
+    DICT,
+    NONE,
+    UNKNOWN
+  };
+  builtin_kindt builtin_operand_kind(const exprt &e) const;
+  /// Whether the built-in types \p l and \p r define the binary operator
+  /// \p op (an ast operator name: their number and sequence methods, PLR
+  /// 3.3.8, 6.7-6.9). For any other pair of built-in types the operator
+  /// raises TypeError.
+  static bool builtin_binop_defined(
+    const std::string &op,
+    builtin_kindt l,
+    builtin_kindt r);
 
   /// Orderable category of an operand for the mixed-type ordering TypeError
   /// check: 1 = numeric (int/float/bool), 2 = str, 0 = unknown/not-flaggable.

@@ -680,46 +680,32 @@ exprt python_convertert::convert_user_call(
     // program that merely mentions them.
     //
     // Each entry maps the Python name to the type of the nondet
-    // value returned. A nil typet means: use python_int_type().
-    static const std::map<std::string, typet> known_nondet_builtins = {
-      {"getattr", typet{}},
-      {"setattr", typet{}},
-      {"hasattr", bool_typet{}},
-      {"callable", bool_typet{}},
-      {"issubclass", bool_typet{}},
-      {"id", typet{}},
-      {"hash", typet{}},
-      {"iter", typet{}},
-      {"next", typet{}},
-      {"tuple", typet{}},
-      {"list", typet{}},
-      {"set", typet{}},
-      {"frozenset", typet{}},
-      {"dict", typet{}},
-      {"bytes", typet{}},
-      {"bytearray", typet{}},
-      {"memoryview", typet{}},
-      {"super", typet{}},
-      {"object", typet{}},
-      {"classmethod", typet{}},
-      {"staticmethod", typet{}},
-      {"property", typet{}},
-      {"vars", typet{}},
-      {"dir", typet{}},
-      {"globals", typet{}},
-      {"locals", typet{}},
-      {"open", typet{}},
-      {"type", typet{}},
+    // value returned. A nil typet means: use python_int_type(); a
+    // python_value: a value of any type (PLR 3.2: an int stood for a
+    // frozenset, a tuple or an iterator, so `isinstance(frozenset(), int)`
+    // held and the operators of ints applied to it).
+    const typet any_value = python_value_type();
+    static const std::map<std::string, bool> known_nondet_builtins = {
+      {"getattr", true},   {"setattr", true},     {"hasattr", false},
+      {"callable", false}, {"issubclass", false}, {"id", false},
+      {"hash", false},     {"iter", true},        {"next", true},
+      {"tuple", true},     {"list", true},        {"set", true},
+      {"frozenset", true}, {"dict", true},        {"bytes", true},
+      {"bytearray", true}, {"memoryview", true},  {"super", true},
+      {"object", true},    {"classmethod", true}, {"staticmethod", true},
+      {"property", true},  {"vars", true},        {"dir", true},
+      {"globals", true},   {"locals", true},      {"open", true},
+      {"type", true},
     };
+    static const std::set<std::string> boolean_results = {
+      "hasattr", "callable", "issubclass"};
     auto builtin_it = known_nondet_builtins.find(func_name);
     if(builtin_it != known_nondet_builtins.end())
     {
-      // A default-constructed typet in the table means "use the
-      // generic python_int_type()"; otherwise use the explicit type.
-      // typet{}.is_nil() is false (the default id is empty, not
-      // ID_nil), so check for an empty id instead.
-      const typet t = builtin_it->second.id().empty() ? python_int_type()
-                                                      : builtin_it->second;
+      const typet t = builtin_it->second ? any_value
+                      : boolean_results.count(func_name) != 0
+                        ? typet{bool_typet{}}
+                        : python_int_type();
       side_effect_expr_nondett nondet{t, get_location(expr)};
       return std::move(nondet);
     }
