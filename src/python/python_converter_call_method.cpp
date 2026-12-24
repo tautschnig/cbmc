@@ -623,13 +623,26 @@ bool python_convertert::has_effectful_call(const jsont &node) const
     return true;
   if(is_node_type(node, "Call"))
   {
+    // the built-ins without effects of their own (setattr, print, next,
+    // open, input, exec, ... have them; a key= calls a function)
+    static const std::set<std::string> pure_builtins = {
+      "abs",      "all",        "any",        "ascii", "bin",    "bool",
+      "callable", "chr",        "complex",    "dict",  "divmod", "enumerate",
+      "float",    "format",     "frozenset",  "hash",  "hex",    "id",
+      "int",      "isinstance", "issubclass", "len",   "list",   "max",
+      "min",      "oct",        "ord",        "pow",   "range",  "repr",
+      "reversed", "round",      "set",        "slice", "sorted", "str",
+      "sum",      "tuple",      "type",       "zip"};
     const jsont &f = json_member(node, "func");
-    const bool builtin =
-      is_node_type(f, "Name") &&
-      is_python_builtin_name(json_string(json_member(f, "id"))) &&
-      symbol_table.lookup(
-        irep_idt{"python::" + json_string(json_member(f, "id"))}) == nullptr;
-    if(!builtin)
+    const std::string fname =
+      is_node_type(f, "Name") ? json_string(json_member(f, "id")) : "";
+    bool pure = !fname.empty() && pure_builtins.count(fname) != 0 &&
+                symbol_table.lookup(irep_idt{"python::" + fname}) == nullptr;
+    if(pure && json_member(node, "keywords").is_array())
+      for(const auto &k : as_array(json_member(node, "keywords")))
+        if(json_string(json_member(k, "arg")) == "key")
+          pure = false;
+    if(!pure)
       return true;
   }
   // (a lambda's body runs when it is called)

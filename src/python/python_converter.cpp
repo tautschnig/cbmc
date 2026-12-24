@@ -3005,6 +3005,7 @@ void python_convertert::collect_empty_list_inferred_types(const jsont &body)
 void python_convertert::collect_function_global_mutations(
   const jsont &module_body)
 {
+  // the methods of the built-in containers that change them in place
   static const std::set<std::string> mutating_methods{
     "append",
     "extend",
@@ -3016,16 +3017,47 @@ void python_convertert::collect_function_global_mutations(
     "reverse",
     "update",
     "setdefault",
-    "popitem"};
-  static const char *fields[] = {
-    "body",           "orelse",  "handlers",    "finalbody", "test",  "value",
-    "values",         "targets", "target",      "iter",      "args",  "elts",
-    "keys",           "left",    "right",       "func",      "slice", "elt",
-    "generators",     "ifs",     "comparators", "ops",       "exc",   "returns",
-    "decorator_list", nullptr};
-
-  // Within a function body: collect names mutated such that a later
-  // module/global read could go stale across a call to this function.
+    "popitem",
+    "add",
+    "discard",
+    "difference_update",
+    "intersection_update",
+    "symmetric_difference_update",
+    "__setitem__",
+    "__delitem__",
+    "__iadd__"};
+  // x of `x`, `x[i]`, `x.a`, `x.a[i][j]`
+  auto base_name = [](const jsont &t) -> std::string
+  {
+    const jsont *b = &t;
+    while(b->is_object() && ((*b)["_type"].value == "Subscript" ||
+                             (*b)["_type"].value == "Attribute"))
+      b = &(*b)["value"];
+    return b->is_object() && (*b)["_type"].value == "Name" ? (*b)["id"].value
+                                                           : std::string{};
+  };
+  // Within a function or lambda body (every node of it, nested ones
+  // included): the names whose global values a call of it may change.
+  std::function<void(const jsont &)> note_target = [&](const jsont &t)
+  {
+    if(!t.is_object())
+      return;
+    const std::string tt = t["_type"].value;
+    if(tt == "Subscript" || tt == "Attribute")
+    {
+      const std::string b = base_name(t);
+      if(!b.empty())
+        globals_mutated_in_functions.insert(b);
+    }
+    else if(tt == "Tuple" || tt == "List")
+    {
+      if(t["elts"].is_array())
+        for(const auto &e : to_json_array(t["elts"]))
+          note_target(e);
+    }
+    else if(tt == "Starred")
+      note_target(t["value"]);
+  };
   std::function<void(const jsont &)> scan_fn_body = [&](const jsont &node)
   {
     if(node.is_array())
@@ -3051,48 +3083,34 @@ void python_convertert::collect_function_global_mutations(
         for(const auto &n : to_json_array(names))
           nonlocal_declared_names.insert(n.value);
     }
-    else if(nt == "Assign" || nt == "AnnAssign" || nt == "AugAssign")
+    else if(nt == "Assign" || nt == "Delete")
     {
-      auto note_target = [&](const jsont &t)
-      {
-        if(t.is_object() && t["_type"].value == "Subscript")
-        {
-          const jsont &b = t["value"];
-          if(b.is_object() && b["_type"].value == "Name")
-            globals_mutated_in_functions.insert(b["id"].value);
-        }
-      };
-      if(nt == "Assign")
-      {
-        const jsont &targets = node["targets"];
-        if(targets.is_array())
-          for(const auto &t : to_json_array(targets))
-            note_target(t);
-      }
-      else
-        note_target(node["target"]);
+      if(node["targets"].is_array())
+        for(const auto &t : to_json_array(node["targets"]))
+          note_target(t);
     }
-    else if(nt == "Expr")
+    else if(nt == "AnnAssign" || nt == "AugAssign")
+      note_target(node["target"]);
+    else if(nt == "Call")
     {
-      const jsont &val = node["value"];
-      if(val.is_object() && val["_type"].value == "Call")
+      // a mutating method call wherever it is (a statement, a return
+      // value, an argument, a condition)
+      const jsont &f = node["func"];
+      if(
+        f.is_object() && f["_type"].value == "Attribute" &&
+        mutating_methods.count(f["attr"].value))
       {
-        const jsont &f = val["func"];
-        if(
-          f.is_object() && f["_type"].value == "Attribute" &&
-          mutating_methods.count(f["attr"].value) && f["value"].is_object() &&
-          f["value"]["_type"].value == "Name")
-          globals_mutated_in_functions.insert(f["value"]["id"].value);
+        const std::string b = base_name(f["value"]);
+        if(!b.empty())
+          globals_mutated_in_functions.insert(b);
       }
     }
-    for(const char **fp = fields; *fp; ++fp)
-    {
-      const jsont &child = node[*fp];
-      if(!child.is_null())
+    for(const auto &[k, child] : to_json_object(node))
+      if(child.is_object() || child.is_array())
         scan_fn_body(child);
-    }
   };
 
+  // every function and lambda of the module, at any depth
   std::function<void(const jsont &)> scan = [&](const jsont &node)
   {
     if(node.is_array())
@@ -3104,14 +3122,11 @@ void python_convertert::collect_function_global_mutations(
     if(!node.is_object())
       return;
     const std::string nt = node["_type"].value;
-    if(nt == "FunctionDef" || nt == "AsyncFunctionDef")
+    if(nt == "FunctionDef" || nt == "AsyncFunctionDef" || nt == "Lambda")
       scan_fn_body(node["body"]);
-    for(const char **fp = fields; *fp; ++fp)
-    {
-      const jsont &child = node[*fp];
-      if(!child.is_null())
+    for(const auto &[k, child] : to_json_object(node))
+      if(child.is_object() || child.is_array())
         scan(child);
-    }
   };
   scan(module_body);
 }
@@ -3158,107 +3173,44 @@ void python_convertert::invalidate_global_value_tracking(
     prune(dict_literals);
 }
 
-void python_convertert::invalidate_loop_writes(const jsont &body)
+python_convertert::block_writest
+python_convertert::block_writes(const jsont &body) const
 {
-  // Walk the body recursively, collect names assigned via Assign /
-  // AnnAssign / AugAssign / For (target) / NamedExpr (walrus), then
-  // invalidate the corresponding entries in the constant-tracking
-  // maps so the body conversion doesn't fold against stale values.
-  std::set<std::string> assigned;
-
-  std::function<void(const jsont &)> scan = [&](const jsont &b)
-  {
-    if(!b.is_array())
-      return;
-    for(const auto &s : as_array(b))
-    {
-      if(is_node_type(s, "Assign"))
-      {
-        const jsont &targets = json_member(s, "targets");
-        if(targets.is_array())
-        {
-          for(const auto &t : as_array(targets))
-          {
-            if(is_node_type(t, "Name"))
-              assigned.insert(json_string(json_member(t, "id")));
-            else if(is_node_type(t, "Tuple") || is_node_type(t, "List"))
-            {
-              const jsont &elts = json_member(t, "elts");
-              if(elts.is_array())
-              {
-                for(const auto &e : as_array(elts))
-                {
-                  if(is_node_type(e, "Name"))
-                    assigned.insert(json_string(json_member(e, "id")));
-                  if(is_node_type(e, "Starred"))
-                  {
-                    const jsont &inner = json_member(e, "value");
-                    if(is_node_type(inner, "Name"))
-                      assigned.insert(json_string(json_member(inner, "id")));
-                  }
-                }
-              }
-            }
-          }
-        }
-      }
-      if(is_node_type(s, "AnnAssign") || is_node_type(s, "AugAssign"))
-      {
-        const jsont &t = json_member(s, "target");
-        if(is_node_type(t, "Name"))
-          assigned.insert(json_string(json_member(t, "id")));
-      }
-      if(is_node_type(s, "For"))
-      {
-        const jsont &t = json_member(s, "target");
-        if(is_node_type(t, "Name"))
-          assigned.insert(json_string(json_member(t, "id")));
-        else if(is_node_type(t, "Tuple") || is_node_type(t, "List"))
-        {
-          const jsont &elts = json_member(t, "elts");
-          if(elts.is_array())
-          {
-            for(const auto &e : as_array(elts))
-              if(is_node_type(e, "Name"))
-                assigned.insert(json_string(json_member(e, "id")));
-          }
-        }
-      }
-      // Recurse into nested control-flow.
-      if(
-        is_node_type(s, "If") || is_node_type(s, "While") ||
-        is_node_type(s, "For") || is_node_type(s, "With") ||
-        is_node_type(s, "Try") || is_node_type(s, "CbmcFusedYield"))
-      {
-        scan(json_member(s, "body"));
-        scan(json_member(s, "orelse"));
-        scan(json_member(s, "finalbody"));
-        const jsont &handlers = json_member(s, "handlers");
-        if(handlers.is_array())
-        {
-          for(const auto &h : as_array(handlers))
-            scan(json_member(h, "body"));
-        }
-      }
-      // Don't recurse into nested FunctionDef / ClassDef bodies —
-      // those have their own scopes.
-    }
-  };
-  scan(body);
-  forget_tracked_values(assigned);
-  // The lists and dicts the body mutates in place: `d[k] = v`, `del
-  // d[k]`, `x.attr = v` on a name, `d[k] += v`, and a method call on a
-  // name (`a.append(x)`); their literal contents, known keys and minimum
-  // lengths hold only until the first iteration's mutation.
-  std::set<std::string> mutated;
-  auto base_name = [&](const jsont &t) -> std::string
+  block_writest w;
+  // The name a store goes through: x of `x`, `x[i]`, `x.a`, `x.a[i]`.
+  auto base_name = [this](const jsont &t) -> std::string
   {
     const jsont *b = &t;
     while(is_node_type(*b, "Subscript") || is_node_type(*b, "Attribute"))
       b = &json_member(*b, "value");
-    return is_node_type(*b, "Name") && b != &t
-             ? json_string(json_member(*b, "id"))
-             : std::string{};
+    return is_node_type(*b, "Name") ? json_string(json_member(*b, "id"))
+                                    : std::string{};
+  };
+  // A store target: a Name binds, a subscript or attribute mutates its base.
+  std::function<void(const jsont &)> target = [&](const jsont &t)
+  {
+    if(is_node_type(t, "Name"))
+      w.names.insert(json_string(json_member(t, "id")));
+    else if(is_node_type(t, "Tuple") || is_node_type(t, "List"))
+    {
+      const jsont &es = json_member(t, "elts");
+      if(es.is_array())
+        for(const auto &e : as_array(es))
+          target(e);
+    }
+    else if(is_node_type(t, "Starred"))
+      target(json_member(t, "value"));
+    else if(is_node_type(t, "Subscript") || is_node_type(t, "Attribute"))
+    {
+      const std::string b = base_name(t);
+      if(!b.empty())
+        w.containers.insert(b);
+    }
+  };
+  auto bind_name = [&](const jsont &n)
+  {
+    if(n.is_string() && !n.value.empty())
+      w.names.insert(n.value);
   };
   std::function<void(const jsont &)> walk = [&](const jsont &n)
   {
@@ -3270,37 +3222,192 @@ void python_convertert::invalidate_loop_writes(const jsont &body)
     }
     if(!n.is_object())
       return;
-    if(
-      is_node_type(n, "FunctionDef") || is_node_type(n, "AsyncFunctionDef") ||
-      is_node_type(n, "ClassDef") || is_node_type(n, "Lambda"))
+    const std::string type = json_string(json_member(n, "_type"));
+    if(type == "FunctionDef" || type == "AsyncFunctionDef" || type == "Lambda")
+    {
+      // the definition binds the name; decorators and defaults run now
+      bind_name(json_member(n, "name"));
+      walk(json_member(n, "decorator_list"));
+      const jsont &args = json_member(n, "args");
+      walk(json_member(args, "defaults"));
+      walk(json_member(args, "kw_defaults"));
       return;
-    if(is_node_type(n, "Assign") || is_node_type(n, "Delete"))
+    }
+    if(type == "ClassDef")
+    {
+      // its body runs now; the names it binds are the class's
+      bind_name(json_member(n, "name"));
+      walk(json_member(n, "decorator_list"));
+      walk(json_member(n, "bases"));
+      walk(json_member(n, "keywords"));
+      const block_writest inner = block_writes(json_member(n, "body"));
+      w.containers.insert(inner.containers.begin(), inner.containers.end());
+      w.calls = w.calls || inner.calls;
+      return;
+    }
+    if(type == "Assign" || type == "Delete")
     {
       const jsont &ts = json_member(n, "targets");
       if(ts.is_array())
         for(const auto &t : as_array(ts))
-          if(const std::string b = base_name(t); !b.empty())
-            mutated.insert(b);
+          target(t);
     }
-    if(is_node_type(n, "AugAssign") || is_node_type(n, "AnnAssign"))
-      if(const std::string b = base_name(json_member(n, "target")); !b.empty())
-        mutated.insert(b);
-    if(
-      is_node_type(n, "Call") &&
-      is_node_type(json_member(n, "func"), "Attribute"))
+    else if(type == "AugAssign" || type == "AnnAssign")
     {
-      const jsont &recv = json_member(json_member(n, "func"), "value");
-      if(is_node_type(recv, "Name"))
-        mutated.insert(json_string(json_member(recv, "id")));
-      else if(const std::string b = base_name(recv); !b.empty())
-        mutated.insert(b);
+      // (an annotation alone binds nothing)
+      if(type == "AugAssign" || !json_member(n, "value").is_null())
+        target(json_member(n, "target"));
     }
-    for(const auto &kv : to_json_object(n))
-      walk(kv.second);
+    else if(type == "For" || type == "AsyncFor" || type == "NamedExpr")
+      target(json_member(n, "target"));
+    else if(type == "withitem")
+      target(json_member(n, "optional_vars"));
+    else if(type == "ExceptHandler" || type == "MatchAs" || type == "MatchStar")
+      bind_name(json_member(n, "name"));
+    else if(type == "MatchMapping")
+      bind_name(json_member(n, "rest"));
+    else if(type == "Import" || type == "ImportFrom")
+    {
+      const jsont &names = json_member(n, "names");
+      if(names.is_array())
+        for(const auto &al : as_array(names))
+        {
+          const std::string as = json_member(al, "asname").is_string()
+                                   ? json_string(json_member(al, "asname"))
+                                   : json_string(json_member(al, "name"));
+          if(as != "*")
+            w.names.insert(as.substr(0, as.find('.')));
+        }
+    }
+    else if(type == "Global" || type == "Nonlocal")
+    {
+      // (the names are bound where they are assigned)
+    }
+    else if(type == "Call")
+    {
+      const jsont &f = json_member(n, "func");
+      // a method call may mutate its receiver
+      if(is_node_type(f, "Attribute"))
+      {
+        const std::string b = base_name(json_member(f, "value"));
+        if(!b.empty())
+          w.containers.insert(b);
+      }
+      const bool builtin =
+        is_node_type(f, "Name") &&
+        is_python_builtin_name(json_string(json_member(f, "id"))) &&
+        symbol_table.lookup(
+          irep_idt{"python::" + json_string(json_member(f, "id"))}) == nullptr;
+      // setattr and delattr change their object
+      if(
+        builtin &&
+        (json_string(json_member(f, "id")) == "setattr" ||
+         json_string(json_member(f, "id")) == "delattr") &&
+        json_member(n, "args").is_array() &&
+        !as_array(json_member(n, "args")).empty())
+      {
+        const std::string b =
+          base_name(*as_array(json_member(n, "args")).begin());
+        if(!b.empty())
+          w.containers.insert(b);
+      }
+      if(!builtin)
+      {
+        // a callee may mutate what it is passed, and the globals
+        w.calls = true;
+        auto passed = [&](const jsont &a)
+        {
+          const jsont &v =
+            is_node_type(a, "Starred") ? json_member(a, "value") : a;
+          const std::string b = base_name(v);
+          if(!b.empty())
+            w.containers.insert(b);
+        };
+        if(json_member(n, "args").is_array())
+          for(const auto &a : as_array(json_member(n, "args")))
+            passed(a);
+        if(json_member(n, "keywords").is_array())
+          for(const auto &k : as_array(json_member(n, "keywords")))
+            passed(json_member(k, "value"));
+      }
+    }
+    // comprehensions: their own variables are local, everything else in
+    // them (a walrus, a mutation, a call) is the block's
+    if(
+      type == "ListComp" || type == "SetComp" || type == "DictComp" ||
+      type == "GeneratorExp")
+    {
+      block_writest inner;
+      for(const auto &[k, v] : to_json_object(n))
+        if(v.is_object() || v.is_array())
+        {
+          const block_writest sub = block_writes(v);
+          inner.names.insert(sub.names.begin(), sub.names.end());
+          inner.containers.insert(sub.containers.begin(), sub.containers.end());
+          inner.calls = inner.calls || sub.calls;
+        }
+      std::set<std::string> own;
+      const jsont &gens = json_member(n, "generators");
+      if(gens.is_array())
+        for(const auto &g : as_array(gens))
+        {
+          std::function<void(const jsont &)> tn = [&](const jsont &x)
+          {
+            if(is_node_type(x, "Name"))
+              own.insert(json_string(json_member(x, "id")));
+            else if(json_member(x, "elts").is_array())
+              for(const auto &e : as_array(json_member(x, "elts")))
+                tn(e);
+            else if(is_node_type(x, "Starred"))
+              tn(json_member(x, "value"));
+          };
+          tn(json_member(g, "target"));
+        }
+      for(const auto &nm : inner.names)
+        if(own.count(nm) == 0)
+          w.names.insert(nm);
+      for(const auto &c : inner.containers)
+        if(own.count(c) == 0)
+          w.containers.insert(c);
+      w.calls = w.calls || inner.calls;
+      return;
+    }
+    for(const auto &[k, v] : to_json_object(n))
+      if(v.is_object() || v.is_array())
+        walk(v);
   };
   walk(body);
-  for(const std::string &m : mutated)
-    forget_container_value(irep_idt{qualify_name(m)});
+  return w;
+}
+
+void python_convertert::forget_block_writes(const jsont &body)
+{
+  const block_writest w = block_writes(body);
+  forget_tracked_values(w.names);
+  for(const std::string &n : w.names)
+    invalidate_reassigned_symbol(irep_idt{qualify_name(n)});
+  for(const std::string &c : w.containers)
+  {
+    const irep_idt id{qualify_name(c)};
+    forget_container_value(id);
+    // (a container it aliases, and the aliases of it)
+    const auto at = alias_targets.find(id);
+    if(at != alias_targets.end())
+      forget_container_value(at->second);
+    for(const auto &[a, t] : alias_targets)
+      if(t == id)
+        forget_container_value(a);
+  }
+  if(w.calls)
+    invalidate_global_value_tracking(true);
+}
+
+void python_convertert::invalidate_loop_writes(const jsont &body)
+{
+  // What an iteration may change holds only until its first execution:
+  // the body and its conversion must not fold against the values before
+  // the loop (block_writes reads every node of the body)
+  forget_block_writes(body);
 }
 
 bool python_convertert::loop_body_breaks(const jsont &body) const

@@ -1,0 +1,15 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+What a block may change is read from every node of it (block_writes): a
+store into a dict in a match case of a function, a mutating method
+called in a return value, setattr in a keyword argument (the keyword of
+a built-in the lowering does not model is evaluated: setattr, print,
+next and the like have effects). The negations of lines 21 and 25 were
+proven at 43e67a737c5 and before this change (false proofs).

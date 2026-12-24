@@ -1,0 +1,18 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 8.4: a handler is entered after the try body ran partway, the else
+clause continues the try body's path, and the finally clause runs on
+every path. The conversion-time tracking of values restored the state
+from before the try statement for each handler (`d["k"]` and `s` read
+their old values there), converted the else clause with the last
+handler's state, and kept for the code after the statement nothing of a
+store into a container in the finally clause. The negations of lines 6,
+12, 27 and 35 were proven at 43e67a737c5 and before this change (false
+proofs). block_writes reads what each part may change.

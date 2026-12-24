@@ -1606,6 +1606,26 @@ private:
   /// body to remove tracked constants for assignment / for-target /
   /// AugAssign targets that appear anywhere in the body.
   void invalidate_loop_writes(const jsont &body);
+  /// What executing the statements or expression \p body may change, read
+  /// from every node of it (a nested function's or lambda's body runs
+  /// later and is not part of it; a class body runs now and is): the names
+  /// it binds (assignments of every form, for and with targets, walrus,
+  /// handlers' names, imports, definitions, deletions, match captures),
+  /// the containers it mutates (the base name of a subscript, attribute or
+  /// method-call receiver it stores through or calls on, a name passed to
+  /// a call that is not a built-in), and whether it calls something that
+  /// is not a built-in.
+  struct block_writest
+  {
+    std::set<std::string> names;
+    std::set<std::string> containers;
+    bool calls = false;
+  };
+  block_writest block_writes(const jsont &body) const;
+  /// Forget what the tracking maps know of everything \p body may change
+  /// (block_writes): the code after it, or a handler entered partway
+  /// through it, must not fold against values from before it.
+  void forget_block_writes(const jsont &body);
   /// Does \p body (a loop's) break out of that loop?
   bool loop_body_breaks(const jsont &body) const;
   /// The facts that hold after the loop statement \p loop (a For or a

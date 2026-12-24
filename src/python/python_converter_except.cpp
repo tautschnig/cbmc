@@ -1304,12 +1304,8 @@ codet python_convertert::convert_try(const jsont &stmt)
     }
     if_else_depth--;
   }
-  arm_states.push_back(snapshot_tracking());
   try_depth--;
   active_exception_handlers.pop_back();
-
-  // Check for except handlers
-  const jsont &handlers = json_member(stmt, "handlers");
 
   // PLR §8.4: the else clause runs iff no exception was raised
   // in the try body. Snapshot __exception_active BEFORE the
@@ -1317,6 +1313,17 @@ codet python_convertert::convert_try(const jsont &stmt)
   // so we can test the pre-handler state.
   const jsont &orelse = json_member(stmt, "orelse");
   bool has_else = orelse.is_array() && !as_array(orelse).empty();
+  // The else clause continues the success path: converted with the
+  // tracking state the try body left (not the last handler's), outside
+  // this statement's handlers; its code is placed below.
+  code_blockt else_code;
+  if(has_else)
+    for(const auto &s : as_array(orelse))
+      else_code.add(convert_statement(s));
+  arm_states.push_back(snapshot_tracking());
+
+  // Check for except handlers
+  const jsont &handlers = json_member(stmt, "handlers");
 
   if(handlers.is_array() && !as_array(handlers).empty() && exc_sym != nullptr)
   {
@@ -1494,8 +1501,10 @@ codet python_convertert::convert_try(const jsont &stmt)
       if(handler_body.is_array())
       {
         // Restore snapshot so this handler sees pre-try state, not
-        // the leaked state from the try body or previous handlers.
+        // the leaked state from the try body or previous handlers; the
+        // try body may have run partway: what it changes is not known.
         restore_tracking(pre_try_tracking);
+        forget_block_writes(body);
         std::optional<caught_exceptiont> shadowed;
         if(!bound.empty())
         {
@@ -1619,9 +1628,7 @@ codet python_convertert::convert_try(const jsont &stmt)
     // propagates it).
     if(has_else && exc_sym != nullptr)
     {
-      code_blockt else_block;
-      for(const auto &s : as_array(orelse))
-        else_block.add(convert_statement(s));
+      code_blockt else_block = std::move(else_code);
       code_ifthenelset dispatch{
         exc_sym->symbol_expr(),
         std::move(handler_chain),
@@ -1644,9 +1651,7 @@ codet python_convertert::convert_try(const jsont &stmt)
     // raise in try propagates past and else is skipped).
     if(has_else)
     {
-      code_blockt else_block;
-      for(const auto &s : as_array(orelse))
-        else_block.add(convert_statement(s));
+      code_blockt else_block = std::move(else_code);
       if(exc_sym != nullptr)
         block.add(code_ifthenelset{
           not_exprt{exc_sym->symbol_expr()}, std::move(else_block)});
@@ -1656,6 +1661,47 @@ codet python_convertert::convert_try(const jsont &stmt)
   }
 
   // Execute finally block (always runs)
+  // Merge arm states: try-success (arm_states[0]) plus each
+  // except-handler post-state (arm_states[1..]). Path-dependent
+  // entries (assigned inconsistently across arms) are dropped.
+  if(arm_states.empty())
+  {
+    // No body and no handlers — nothing to merge; restore.
+    restore_tracking(pre_try_tracking);
+  }
+  else if(arm_states.size() == 1)
+  {
+    // Only the try body executed. Path-dependent entries are
+    // those that differ from pre-try — merge with snapshot.
+    merge_tracking(arm_states[0], pre_try_tracking);
+  }
+  else
+  {
+    restore_tracking(arm_states[0]);
+    for(std::size_t i = 1; i < arm_states.size(); i++)
+    {
+      tracking_snapshott current = snapshot_tracking();
+      merge_tracking(current, arm_states[i]);
+    }
+  }
+
+  // The finally clause runs on every path, also when the try body, a
+  // handler or the else clause was left partway by an exception: it is
+  // converted from the merged state without what they may change. After
+  // it (reached only on the paths that completed), the merged state
+  // without what the finally clause changes.
+  const tracking_snapshott merged_tracking = snapshot_tracking();
+  const jsont &finalbody_json = json_member(stmt, "finalbody");
+  const bool has_finally =
+    finalbody_json.is_array() && !as_array(finalbody_json).empty();
+  if(has_finally)
+  {
+    forget_block_writes(body);
+    forget_block_writes(orelse);
+    if(handlers.is_array())
+      for(const auto &h : as_array(handlers))
+        forget_block_writes(json_member(h, "body"));
+  }
   const jsont &finalbody = json_member(stmt, "finalbody");
   if(finalbody.is_array() && !as_array(finalbody).empty())
   {
@@ -1757,90 +1803,10 @@ codet python_convertert::convert_try(const jsont &stmt)
     }
   }
 
-  // Merge arm states: try-success (arm_states[0]) plus each
-  // except-handler post-state (arm_states[1..]). Path-dependent
-  // entries (assigned inconsistently across arms) are dropped.
-  if(arm_states.empty())
+  if(has_finally)
   {
-    // No body and no handlers — nothing to merge; restore.
-    restore_tracking(pre_try_tracking);
-  }
-  else if(arm_states.size() == 1)
-  {
-    // Only the try body executed. Path-dependent entries are
-    // those that differ from pre-try — merge with snapshot.
-    merge_tracking(arm_states[0], pre_try_tracking);
-  }
-  else
-  {
-    restore_tracking(arm_states[0]);
-    for(std::size_t i = 1; i < arm_states.size(); i++)
-    {
-      tracking_snapshott current = snapshot_tracking();
-      merge_tracking(current, arm_states[i]);
-    }
-  }
-
-  // PLR §8.4 / §8.4.2: both the finally body (runs on ALL paths, LAST) and the
-  // else clause (runs on the no-exception path) apply tracking updates that the
-  // arm-merge above DISCARDS -- the merge reflects only the try/except
-  // post-states. So a stale constant survived (`b=4; try: ... finally: b=len(s);
-  // range(b)` folded range() on b=4; `b=1; try: ... else: b=9; t[b]` folded t[b]
-  // on b=1 -- both false proofs found by the mutation-oracle). Clear the
-  // constant/literal tracking for every name they (re)assign, so later reads use
-  // the runtime value.
-  {
-    std::function<void(const jsont &)> clear_assigned = [&](const jsont &node)
-    {
-      if(!node.is_object() && !node.is_array())
-        return;
-      if(node.is_array())
-      {
-        for(const auto &e : as_array(node))
-          clear_assigned(e);
-        return;
-      }
-      auto clear_target = [&](const jsont &tgt)
-      {
-        std::function<void(const jsont &)> ct = [&](const jsont &t)
-        {
-          if(is_node_type(t, "Name"))
-          {
-            const irep_idt id{qualify_name(json_string(json_member(t, "id")))};
-            invalidate_reassigned_symbol(id);
-          }
-          else if(
-            (is_node_type(t, "Tuple") || is_node_type(t, "List")) &&
-            json_member(t, "elts").is_array())
-            for(const auto &e : as_array(json_member(t, "elts")))
-              ct(e);
-          else if(is_node_type(t, "Starred"))
-            ct(json_member(t, "value"));
-        };
-        ct(tgt);
-      };
-      if(
-        is_node_type(node, "Assign") && json_member(node, "targets").is_array())
-        for(const auto &tg : as_array(json_member(node, "targets")))
-          clear_target(tg);
-      else if(
-        is_node_type(node, "AnnAssign") || is_node_type(node, "AugAssign"))
-        clear_target(json_member(node, "target"));
-      // Recurse into nested compound statements (if/for/while/with/try).
-      for(const char *child : {"body", "orelse", "finalbody", "handlers"})
-      {
-        const jsont &c = json_member(node, child);
-        if(c.is_array())
-          for(const auto &e : as_array(c))
-            clear_assigned(e);
-      }
-    };
-    if(orelse.is_array())
-      for(const auto &s : as_array(orelse))
-        clear_assigned(s);
-    if(finalbody.is_array())
-      for(const auto &s : as_array(finalbody))
-        clear_assigned(s);
+    restore_tracking(merged_tracking);
+    forget_block_writes(finalbody_json);
   }
 
   block.set(ID_python_exc_try, true);

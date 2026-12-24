@@ -3879,6 +3879,8 @@ and the re-check of 01-08: on 2026-12-14 (HEAD `97a9867fbe7`, CPython
 | Key functions, residue: sorted of a list whose length is not known at conversion time with tagged keys is some permutation (the keys are computed, with their effects and exceptions); a key that raises for some elements (`key=second` of ints) is not decided (36 of 426 battery cases imprecise); a key of two or more iterables of min/max (`max(a, b, key=f)`) gives some value | builtins sorted, min, max | imprecision | OPEN |
 | A module function referenced as a value (a key, a callback, a dict of functions) has its parameters' inference and scalar annotations distrusted, since it is called where the call-site inference does not see: its parameters are tagged (cost; a stored callable's call coerces its arguments) | 3.1 (annotations), cost | cost | OPEN: infer from the apply sites the converter itself creates |
 | `[(f(v), f(-v)) for v in [1]] == [(1, -1)]` and `[f(v) for v in range(f(3))]` are not decided (both the assertion and its negation fail) | 6.2.4 | imprecision | OPEN |
+| The try statement's tracking of values: each handler started from the state before the try statement (a store of the try body before the raise was not seen there), the else clause was converted with the last handler's state, and a store into a container in the else or finally clause was kept for the code after it | 8.4 | **false proofs** (also at 43e67a737c5) | CLOSED 2026-12-23: handlers start from the state before the try statement without what the try body may change, the else clause continues the success arm, the finally clause is converted from the merged state without what any arm may change partway, and the code after it from the merged state without what the finally clause changes (`try-statement-tracking`) |
+| Built-ins with effects (setattr, delattr, print, next, open, input, exec and the like) were treated as pure by has_effectful_call, so a keyword argument of a built-in the lowering does not model (`print(..., end=str(setattr(o, "a", 7)))`) was not evaluated | 6.3.4 | **false proof** | CLOSED 2026-12-23: only a list of pure built-ins without a key= is effect-free (`block-changes-in-every-construct`). OPEN: a pure built-in of an instance may call its dunders (str(), len()), which are not counted as effects |
 | Slicing a runtime-typed list by runtime-typed bounds (`f(xs)[f(1):f(3)]` with a polymorphic f) raises a spurious exception; round(), a subscript and an f-string of runtime-typed values are unknown | 6.3.2, 6.3.3 | spurious failure; imprecision | OPEN |
 | A built-in call with one effectful positional argument is lowered as before, the argument converted where the lowering reads it (some lowerings read the call node itself: `tuple(h(xs))` of a temporary was unknown); a call with a display or comprehension argument holding a call is not pre-evaluated (its lowering decomposes the display) | 6.3.4 | residual order risk | OPEN: the lowerings that inspect an argument's AST (16.2 note (j)) |
 | **Type objects are held as ints** (class ids near 2^62: `type(x)`, a class name, a variable holding either): they compare by identity correctly, but a type object is not a value kind of its own: `isinstance(type(c), type)`, `type(c)()` (instantiation through a type object), `type(d).__mro__`, a type object stored in a container next to ints, hash/str of a type in a tagged slot, are unknown or treated as ints | 3.1, 3.2 (type objects) | imprecision; an int equal to a class id would compare equal to the class (only ints near 2^62) | OPEN: a TYPE tag of python_value with the class id as payload (16.2 note (h)) |
@@ -4379,6 +4381,15 @@ call site and binding it missed. It now visits every node with its scope
 (python_converter_module.cpp: each_node, scopes, name_key). The other
 walkers (about 80 `std::function` traversals) have the same shape; a
 shared scoped visitor would close the group.
+2026-12-23: block_writes (python_converter.cpp) reads what a statement or
+expression may change from every node (names bound, containers mutated,
+calls); forget_block_writes is now the one invalidation of loops and of
+the try statement, and collect_function_global_mutations walks every
+node with a complete list of mutating methods. A battery of 363 programs
+(twelve state changes, each in statement and expression contexts,
+checked against CPython) had 53 false proofs at 43e67a737c5, 29 before
+this change and 21 after it (class bodies and decorators, the next
+change).
 
 (j) **Operands read by a lowering.** A lowering that reads its operands
 as it needs them (a built-in's keyword, the index of a subscript in each
