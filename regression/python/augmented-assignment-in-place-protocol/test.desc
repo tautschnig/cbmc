@@ -1,0 +1,18 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 7.2.1, 3.3.8: `x op= y` is x's in-place method, then the binary
+operator (NotImplemented falls back), and the built-in mutable types
+change in place: list += extends by any iterable, list *= repeats,
+set |= and dict |= update; immutable types rebind
+(aug_assign_by_kind, special_protocolt::iop_name). An __iadd__ returning
+NotImplemented was kept as the value, `xs += (2,)` and `s |= {2}` did not
+reach the aliases, `d |= 5` did not raise, `t += (2,)` of a tuple gave the
+wrong tuple. The negations of lines 28, 38 and 42 were proven at
+43e67a737c5 (false proofs).

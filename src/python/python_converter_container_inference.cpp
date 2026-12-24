@@ -1051,6 +1051,12 @@ void python_convertert::infer_container_element_classes(const jsont &body)
         store_display(s, v, true);
         return;
       }
+      // (the elements of a str are strs)
+      if(is_node_type(v, "Constant") && json_member(v, "value").is_string())
+      {
+        store(s, v);
+        return;
+      }
       if(s.empty())
         return;
       mutated.insert(s);

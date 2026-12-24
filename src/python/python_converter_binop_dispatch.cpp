@@ -52,6 +52,8 @@ std::optional<exprt> python_convertert::instance_binary_operation(
   special_protocolt spec;
   spec.op_name = du->second.first;
   spec.rop_name = du->second.second;
+  if(inplace_binops.count(&expr) != 0)
+    spec.iop_name = "__i" + spec.op_name.substr(2);
   spec.str_mod_formats = op == "Mod";
   spec.index_rule = op == "Mult";
   return special_method_protocol(
@@ -144,6 +146,7 @@ std::optional<exprt> python_convertert::special_method_protocol(
   auto defines_op = [&](const std::string &c)
   {
     return !owner(c, op_name).empty() || !owner(c, rop_name).empty() ||
+           (!spec.iop_name.empty() && !owner(c, spec.iop_name).empty()) ||
            (spec.ne_from_eq && !owner(c, "__eq__").empty());
   };
   auto relevant = [&](const std::string &c)
@@ -413,6 +416,14 @@ std::optional<exprt> python_convertert::special_method_protocol(
       if(spec.ne_from_eq)
         reflected_first = !L.empty() && !R.empty() && !same &&
                           subclass_of(R, L) && refl.has_value();
+      // PLR 3.3.8: `x op= y` calls x's in-place method first; it returning
+      // NotImplemented falls back to the binary operator
+      if(!spec.iop_name.empty() && !L.empty())
+      {
+        const std::string iop_l = owner(L, spec.iop_name);
+        if(!iop_l.empty())
+          attempts.push_back(attemptt{iop_l, spec.iop_name, true, false});
+      }
       if(reflected_first && refl.has_value())
         attempts.push_back(*refl);
       if(const auto direct = attempt_of(L, op_l, op_name, true))

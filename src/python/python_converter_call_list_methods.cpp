@@ -934,6 +934,53 @@ std::optional<exprt> python_convertert::lower_list_method(
     if(args.is_array() && !as_array(args).empty())
     {
       exprt arg = convert_expression(*as_array(args).begin());
+      // PLib list.extend(iterable): the iterable's elements, as a list (a
+      // tuple's members, a dict's keys, a runtime-typed iterable's view);
+      // other iterables were ignored (`xs.extend((2,))` left xs as it was)
+      bool listed = true;
+      if(is_python_tuple_type(arg.type()))
+      {
+        const exprt l = tuple_as_list(arg);
+        if(l.is_not_nil())
+          arg = l;
+        else
+          listed = false;
+      }
+      else if(is_python_dict_type(arg.type()))
+        arg = dict_keys_list(arg, get_location(expr));
+      else if(is_python_value_type(arg.type()))
+      {
+        code_blockt header;
+        arg = lower_pv_iterable(arg, header, get_location(expr));
+        for(auto &c : header.statements())
+          pending_checks.push_back(std::move(c));
+      }
+      else if(
+        !is_python_list_type(arg.type()) &&
+        !(is_python_string_type(arg.type()) &&
+          (extract_string_value(arg).has_value() ||
+           (arg.id() == ID_symbol &&
+            string_constants.count(to_symbol_expr(arg).get_identifier()) !=
+              0))) &&
+        !provably_non_iterable_scalar(arg))
+        listed = false;
+      if(provably_non_iterable_scalar(arg))
+      {
+        // PLR 3.2: a number, a bool or None is not iterable
+        emit_conditional_exception(true_exprt{}, "TypeError");
+        return from_integer(0, python_int_type());
+      }
+      if(!listed)
+      {
+        // (a str known at run time only, a set of ints, another iterable)
+        source_locationt nloc = get_location(expr);
+        nloc.set_property_class("python-not-encoded");
+        nloc.set_comment("list.extend of an iterable of this kind");
+        code_assertt na{false_exprt{}};
+        na.add_source_location() = nloc;
+        pending_checks.push_back(std::move(na));
+        return from_integer(0, python_int_type());
+      }
       // MATERIALISE a non-symbol argument (PLR §6.2 evaluation-once +
       // whole-group perf): the per-slot copy loop below uses `arg` ~35
       // times (16 element reads + lengths + guard); embedding a CALL
@@ -987,6 +1034,39 @@ std::optional<exprt> python_convertert::lower_list_method(
         // corrupt the value on read-back. coerce_element unwraps/wraps as
         // needed (python_value <-> scalar) so the stored value is faithful.
         const typet &dst_elem = data_type.element_type();
+        // PLR 3.2: elements of a type the list's element slots do not hold
+        // (a str into a list of ints, a number into a list of strs) cannot
+        // be represented: the model bound when there is one
+        {
+          using K = builtin_kindt;
+          const K k = builtin_operand_kind(
+            exprt{ID_symbol, arg_data_type.element_type()});
+          const bool number_slot = (dst_elem.id() == ID_signedbv &&
+                                    !is_python_string_handle_type(dst_elem)) ||
+                                   dst_elem.id() == ID_integer ||
+                                   dst_elem.id() == ID_floatbv ||
+                                   dst_elem.id() == ID_bool;
+          const bool str_slot = is_python_string_type(dst_elem) ||
+                                is_python_string_handle_type(dst_elem);
+          const bool number = k == K::BOOL || k == K::INT || k == K::FLOAT;
+          if(
+            (number_slot && k == K::STR) ||
+            (str_slot && number &&
+             !is_python_string_handle_type(arg_data_type.element_type())))
+          {
+            source_locationt aloc = get_location(expr);
+            aloc.set_property_class("python-model-bound");
+            aloc.set_comment(
+              "value of another type in a slot of a scalar type (verifier "
+              "model bound)");
+            const exprt some = binary_relation_exprt{
+              arg_len, ID_gt, from_integer(0, signedbv_typet{64})};
+            code_assertt a{not_exprt{some}};
+            a.add_source_location() = aloc;
+            pending_checks.push_back(std::move(a));
+            pending_checks.push_back(code_assumet{not_exprt{some}});
+          }
+        }
         for(std::size_t i = 0; i < PYTHON_MAX_LIST_LENGTH; i++)
         {
           exprt idx = from_integer(i, signedbv_typet{64});
@@ -1022,6 +1102,24 @@ std::optional<exprt> python_convertert::lower_list_method(
                 static_cast<long long>(sv.value().size()), signedbv_typet{64})},
             PYTHON_MAX_LIST_LENGTH,
             get_location(expr));
+          // (a str element in a slot of a number: the model bound)
+          const typet &de = data_type.element_type();
+          if(
+            !sv->empty() &&
+            ((de.id() == ID_signedbv && !is_python_string_handle_type(de)) ||
+             de.id() == ID_integer || de.id() == ID_floatbv ||
+             de.id() == ID_bool))
+          {
+            source_locationt aloc = get_location(expr);
+            aloc.set_property_class("python-model-bound");
+            aloc.set_comment(
+              "value of another type in a slot of a scalar type (verifier "
+              "model bound)");
+            code_assertt a{false_exprt{}};
+            a.add_source_location() = aloc;
+            pending_checks.push_back(std::move(a));
+            pending_checks.push_back(code_assumet{false_exprt{}});
+          }
           // Constant string: add each char as a single-char string
           for(std::size_t i = 0; i < sv.value().size(); i++)
           {

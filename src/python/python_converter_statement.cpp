@@ -75,6 +75,13 @@ codet python_convertert::convert_statement(const jsont &stmt)
         if(!top)
           return; // its own scope
       }
+      // `x op= y` keeps what x is: a list extended in place, a set or a
+      // frozenset (its kind; the value is read by the lowering)
+      if(type == "AugAssign")
+      {
+        forget(json_member(node, "value"), false);
+        return;
+      }
       if(type == "Global" || type == "Nonlocal")
       {
         const jsont &names = json_member(node, "names");

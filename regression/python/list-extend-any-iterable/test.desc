@@ -1,0 +1,13 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLib list.extend takes any iterable: a tuple's members, a dict's keys,
+a str's characters; a number raises TypeError. Other iterables than a
+list and a constant str were ignored, and `extend(3)` did not raise: the
+negations of lines 3, 6 and 12 were proven at 43e67a737c5 (false proofs).

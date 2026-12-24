@@ -1315,6 +1315,10 @@ void python_convertert::handle_alias_mutation_channels(const jsont &stmt)
     if(extracted_container_alias.count(id) == 0)
       continue;
     const symbolt *sym = symbol_table.lookup(id);
+    // (`x op= y` of a runtime-typed x is not lowered as a change in place:
+    // aug_assign_by_kind reports a list, set or dict as not encoded)
+    if(sym != nullptr && nt == "AugAssign" && is_python_value_type(sym->type))
+      continue;
     if(sym != nullptr)
       invalidate_extracted_alias_inplace_mutation(sym->symbol_expr());
   }

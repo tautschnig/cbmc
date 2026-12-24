@@ -16,6 +16,7 @@
 #include <util/json.h>
 #include <util/pointer_expr.h>
 #include <util/pointer_offset_size.h>
+#include <util/simplify_expr.h>
 #include <util/std_code.h>
 #include <util/std_expr.h>
 #include <util/std_types.h>
@@ -620,7 +621,7 @@ codet python_convertert::convert_ann_assign(const jsont &stmt)
   if(
     rhs_is_direct_name && rhs.id() == ID_symbol &&
     (is_python_list_type(rhs.type()) || is_python_dict_type(rhs.type()) ||
-     rhs_is_instance_struct))
+     is_python_set_type(rhs.type()) || rhs_is_instance_struct))
   {
     irep_idt rhs_id = to_symbol_expr(rhs).get_identifier();
     auto chain = alias_targets.find(rhs_id);
@@ -1345,6 +1346,34 @@ codet python_convertert::convert_assign(const jsont &stmt)
       json_string(json_member(*as_array(targets).begin(), "id"));
     if(heap_container_slots.count(irep_idt{qualify_name(n)}) != 0)
       return convert_heap_container_binding(n, value, stmt);
+    // PLR 4.2.2: a nonlocal variable held in a heap cell (convert_name
+    // reads it through the cell) is stored through the cell; the store
+    // went to a local of the nested function instead
+    if(!current_function.empty())
+    {
+      const auto fcc =
+        function_cell_capture_names.find("python::" + current_function);
+      const symbolt *ps =
+        fcc != function_cell_capture_names.end() && fcc->second.count(n) > 0
+          ? symbol_table.lookup(
+              irep_idt{"python::" + current_function + "::" + n})
+          : nullptr;
+      if(ps != nullptr && ps->type.id() == ID_pointer)
+      {
+        const dereference_exprt cell{ps->symbol_expr()};
+        exprt v = convert_expression(value);
+        if(v.type() != cell.type())
+          v = coerce_to_typed_slot(v, cell.type());
+        code_blockt block;
+        for(auto &c : pending_checks)
+          block.add(std::move(c));
+        pending_checks.clear();
+        code_frontend_assignt a{cell, std::move(v)};
+        a.add_source_location() = get_location(stmt);
+        block.add(std::move(a));
+        return std::move(block);
+      }
+    }
   }
 
   // PLR 7.2: a target list in parentheses or brackets is assigned
@@ -1748,10 +1777,13 @@ codet python_convertert::convert_assign(const jsont &stmt)
            (target_sym->type.id() == ID_struct_tag &&
             id2string(to_struct_tag_type(target_sym->type).get_identifier())
                 .find("python_class_") != std::string::npos));
+        // (a set of small ints is a value of the bitmap type: aliased the
+        // same way, PLR 3.1; a copy made `t = s; t.add(2)` miss s)
         if(
           target_sym != nullptr && target_id != lhs_id &&
           (is_python_list_type(target_sym->type) ||
-           is_python_dict_type(target_sym->type) || tgt_is_instance))
+           is_python_dict_type(target_sym->type) ||
+           is_python_set_type(target_sym->type) || tgt_is_instance))
         {
           // (Self-assignment `x = x`, where target_id == lhs_id, is excluded
           // above: pointer-promoting it would bind `x = address_of(x)`, a
@@ -5601,6 +5633,241 @@ codet python_convertert::convert_assign(const jsont &stmt)
 // PLR §7.2.1: Augmented assignment statements
 // "An augmented assignment evaluates the target and the expression list,
 // performs the binary operation, and assigns the result to the target."
+std::optional<codet> python_convertert::aug_assign_by_kind(
+  const jsont &stmt,
+  const exprt &probe,
+  const std::string &cls)
+{
+  using K = builtin_kindt;
+  const jsont &target = json_member(stmt, "target");
+  const jsont &value = json_member(stmt, "value");
+  const jsont &op_node = json_member(stmt, "op");
+  const std::string op = json_string(json_member(op_node, "_type"));
+  const source_locationt loc = get_location(stmt);
+  if(probe.is_nil())
+    return std::nullopt;
+  // (a subscript target keeps its lowerings: missing keys, __setitem__)
+  const bool name_or_attribute =
+    is_node_type(target, "Name") || is_node_type(target, "Attribute");
+  const bool tagged = is_python_value_type(probe.type());
+  const K tk = builtin_operand_kind(probe);
+  // the value's type: a display's, or a name's or constant's
+  K vk = K::UNKNOWN;
+  bool value_instance = false;
+  std::string vcls;
+  if(is_node_type(value, "List"))
+    vk = K::LIST;
+  else if(is_node_type(value, "Tuple"))
+    vk = K::TUPLE;
+  else if(is_node_type(value, "Set"))
+    vk = K::SET;
+  else if(is_node_type(value, "Dict"))
+    vk = K::DICT;
+  else if(is_node_type(value, "Name") || is_node_type(value, "Constant"))
+  {
+    const std::size_t before = pending_checks.size();
+    const exprt v = convert_expression(value);
+    pending_checks.erase(
+      pending_checks.begin() + static_cast<std::ptrdiff_t>(before),
+      pending_checks.end());
+    vk = builtin_operand_kind(v);
+    typet vt = v.type();
+    if(vt.id() == ID_pointer)
+      vt = to_pointer_type(vt).base_type();
+    if(vt.id() == ID_struct_tag)
+      if(
+        const symbolt *s =
+          symbol_table.lookup(to_struct_tag_type(vt).get_identifier()))
+        vt = s->type;
+    value_instance =
+      vt.id() == ID_struct &&
+      id2string(to_struct_type(vt).get_tag()).rfind("python_class_", 0) == 0;
+    if(value_instance)
+      vcls = id2string(to_struct_type(vt).get_tag()).substr(13);
+  }
+  const jsont *load = nullptr;
+  {
+    jsont tl = target;
+    json_objectt lctx;
+    lctx["_type"] = json_stringt("Load");
+    to_json_object(tl)["ctx"] = lctx;
+    synthetic_nodes.push_back(tl);
+    load = &synthetic_nodes.back();
+  }
+  auto at_stmt = [&](json_objectt &n)
+  {
+    for(const char *k :
+        {"lineno", "col_offset", "end_lineno", "end_col_offset"})
+      if(!json_member(stmt, k).is_null())
+        n[k] = json_member(stmt, k);
+  };
+  // `target = target op value`, the operator in-place or binary
+  auto rebind = [&](bool inplace) -> codet
+  {
+    json_objectt binop;
+    binop["_type"] = json_stringt("BinOp");
+    binop["left"] = *load;
+    binop["op"] = op_node;
+    binop["right"] = value;
+    at_stmt(binop);
+    json_objectt an;
+    an["_type"] = json_stringt("Assign");
+    json_arrayt tgts;
+    tgts.push_back(target);
+    an["targets"] = tgts;
+    an["value"] = binop;
+    at_stmt(an);
+    synthetic_nodes.push_back(an);
+    const jsont &assign = synthetic_nodes.back();
+    if(inplace)
+      inplace_binops.insert(&json_member(assign, "value"));
+    return convert_assign(assign);
+  };
+  // `target.method(value)`
+  auto call_method = [&](const char *method) -> codet
+  {
+    json_objectt attr;
+    attr["_type"] = json_stringt("Attribute");
+    attr["value"] = *load;
+    attr["attr"] = json_stringt(method);
+    json_objectt lctx;
+    lctx["_type"] = json_stringt("Load");
+    attr["ctx"] = lctx;
+    at_stmt(attr);
+    json_objectt call;
+    call["_type"] = json_stringt("Call");
+    call["func"] = attr;
+    json_arrayt args;
+    args.push_back(value);
+    call["args"] = args;
+    call["keywords"] = json_arrayt{};
+    at_stmt(call);
+    json_objectt ex;
+    ex["_type"] = json_stringt("Expr");
+    ex["value"] = call;
+    at_stmt(ex);
+    synthetic_nodes.push_back(ex);
+    return convert_statement(synthetic_nodes.back());
+  };
+  auto not_encoded = [&](const exprt &cond, const std::string &what)
+  {
+    source_locationt nloc = loc;
+    nloc.set_property_class("python-not-encoded");
+    nloc.set_comment(what);
+    code_assertt na{not_exprt{cond}};
+    na.add_source_location() = nloc;
+    pending_checks.push_back(std::move(na));
+  };
+  const bool set_op =
+    op == "BitOr" || op == "BitAnd" || op == "Sub" || op == "BitXor";
+  if(!name_or_attribute)
+    return std::nullopt;
+  // an instance: its in-place method, then the binary operator
+  if(!cls.empty())
+    return rebind(true);
+  if(tagged)
+  {
+    // a list, set or dict is changed in place by these operators
+    exprt in_place = false_exprt{};
+    if(op == "Add" || op == "Mult")
+      in_place = python_value_is(probe, python_type_tagt::LIST);
+    if(set_op)
+      in_place =
+        or_exprt{in_place, python_value_is(probe, python_type_tagt::SET)};
+    if(op == "BitOr")
+      in_place =
+        or_exprt{in_place, python_value_is(probe, python_type_tagt::DICT)};
+    in_place = simplify_expr(in_place, namespacet{symbol_table});
+    if(!in_place.is_false())
+      not_encoded(
+        in_place,
+        "an augmented assignment that changes a runtime-typed list, set or "
+        "dict in place");
+    return rebind(true);
+  }
+  const bool immutable = tk == K::BOOL || tk == K::INT || tk == K::FLOAT ||
+                         tk == K::COMPLEX || tk == K::STR || tk == K::TUPLE ||
+                         tk == K::NONE;
+  if(immutable)
+    return rebind(false);
+  if(tk == K::SET)
+  {
+    static const std::map<std::string, const char *> methods = {
+      {"BitOr", "update"},
+      {"BitAnd", "intersection_update"},
+      {"Sub", "difference_update"},
+      {"BitXor", "symmetric_difference_update"}};
+    const auto m = methods.find(op);
+    if(m != methods.end() && vk == K::SET)
+      return call_method(m->second);
+    if(m != methods.end() && vk == K::UNKNOWN && !value_instance)
+    {
+      not_encoded(
+        true_exprt{},
+        "an augmented assignment of a set and a value of unknown type");
+      return code_skipt{};
+    }
+    return rebind(false);
+  }
+  if(tk == K::DICT)
+  {
+    if(op == "BitOr" && vk == K::DICT)
+      return call_method("update");
+    // PLR 3.3.8: dict's in-place `|` is tried first and takes a mapping or
+    // an iterable of pairs: an instance without either raises TypeError
+    if(op == "BitOr" && value_instance)
+    {
+      bool iterable = false;
+      const auto mi = class_mro.find(vcls);
+      const std::vector<std::string> mro =
+        mi != class_mro.end() && !mi->second.empty()
+          ? mi->second
+          : std::vector<std::string>{vcls};
+      for(const auto &c : mro)
+        for(const char *m : {"keys", "__iter__", "__getitem__"})
+          iterable =
+            iterable ||
+            symbol_table.lookup(irep_idt{"python::" + c + "::" + m}) != nullptr;
+      if(iterable)
+        not_encoded(true_exprt{}, "`dict |= instance` of an iterable instance");
+      else
+        emit_conditional_exception(true_exprt{}, "TypeError");
+      return code_skipt{};
+    }
+    if(
+      op == "BitOr" && !value_instance &&
+      !(vk == K::BOOL || vk == K::INT || vk == K::FLOAT || vk == K::COMPLEX ||
+        vk == K::NONE))
+    {
+      not_encoded(
+        true_exprt{},
+        "`dict |= value` of a value that is not a dict (its pairs)");
+      return code_skipt{};
+    }
+    return rebind(false);
+  }
+  if(tk == K::LIST)
+  {
+    // (an instance value: the lowerings below, its reflected method)
+    if(value_instance)
+      return std::nullopt;
+    if(op == "Add")
+    {
+      // PLR 3.3.8: list's in-place concatenation extends it by any
+      // iterable (a number raises TypeError there)
+      if(vk == K::LIST)
+        return std::nullopt;
+      return call_method("extend");
+    }
+    if(op == "Mult")
+      return vk == K::BOOL || vk == K::INT
+               ? std::nullopt
+               : std::optional<codet>{rebind(false)};
+    return rebind(false);
+  }
+  return std::nullopt;
+}
+
 codet python_convertert::convert_aug_assign(const jsont &stmt)
 {
   // x += expr  →  x = x + expr
@@ -5664,6 +5931,8 @@ codet python_convertert::convert_aug_assign(const jsont &stmt)
       const std::string iop = "__i" + d->second + "__";
       const std::string op = "__" + d->second + "__",
                         rop = "__r" + d->second + "__";
+      if(auto routed = aug_assign_by_kind(stmt, probe, cls))
+        return std::move(*routed);
       auto defines = [&](const std::string &c, const std::string &m)
       {
         auto mi = class_mro.find(c);
@@ -6438,6 +6707,7 @@ codet python_convertert::convert_aug_assign(const jsont &stmt)
   }
 
   // Type promotion
+  const exprt unpromoted_rhs = rhs;
   if(lhs.type() != rhs.type())
   {
     rhs = safe_typecast(rhs, lhs.type());
@@ -6546,6 +6816,15 @@ codet python_convertert::convert_aug_assign(const jsont &stmt)
         }
         else
           new_rhs = side_effect_expr_nondett{lhs.type(), loc};
+      }
+      else if(op == "Mult" && is_python_list_type(lhs.type()))
+      {
+        // PLR 3.3.8: `xs *= n` repeats the list in place: the repetition's
+        // value stored into the list
+        exprt v = convert_bin_op_values("Mult", lhs, unpromoted_rhs, stmt);
+        new_rhs = v.type() == lhs.type()
+                    ? v
+                    : exprt{side_effect_expr_nondett{lhs.type(), loc}};
       }
       else
       {

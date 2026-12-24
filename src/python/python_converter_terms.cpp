@@ -497,6 +497,9 @@ exprt python_convertert::convert_name(const jsont &expr)
     sym->type.id() == ID_pointer &&
     (is_python_list_type(to_pointer_type(sym->type).base_type()) ||
      is_python_dict_type(to_pointer_type(sym->type).base_type()) ||
+     // (an alias of a set of small ints, convert_assign)
+     (is_python_set_type(to_pointer_type(sym->type).base_type()) &&
+      alias_targets.count(irep_idt{qname})) ||
      // reference-semantics-for-instances (Phase 2): a local instance ALIAS
      // (`b = a`) is pointer-promoted and recorded in alias_targets. Deref it so
      // attribute access / method dispatch through `b` go through the aliased

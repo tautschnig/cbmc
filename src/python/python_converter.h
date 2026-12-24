@@ -2600,6 +2600,18 @@ private:
     const jsont &expr);
   /// The BinOp instance_binary_operation converts the built-in pair of.
   const jsont *binop_protocol_call = nullptr;
+  /// PLR 7.2.1, 3.3.8: `target op= value` of a target read without effects
+  /// (\p probe its converted value, \p cls its class when an instance), by
+  /// the target's type: an instance or a runtime-typed value by the in-place
+  /// protocol, an immutable built-in value as `target = target op value`, a
+  /// list, set or dict by its in-place method. nullopt: the other lowerings.
+  std::optional<codet> aug_assign_by_kind(
+    const jsont &stmt,
+    const exprt &probe,
+    const std::string &cls);
+  /// The BinOp nodes of augmented assignments (synthetic_nodes): their
+  /// operator is the in-place one (special_protocolt::iop_name)
+  std::set<const jsont *> inplace_binops;
   /// A method call that convert_user_call binds with the receiver as an
   /// explicit first argument (the call's node): not an implicit self.
   const jsont *explicit_receiver_call = nullptr;
@@ -2612,6 +2624,9 @@ private:
   struct special_protocolt
   {
     std::string op_name, rop_name;
+    /// `x op= y` (PLR 3.3.8): the in-place method x's class defines is
+    /// tried first (empty: none)
+    std::string iop_name;
     /// rich comparison: a proper subclass's reflected method first even
     /// when it is inherited
     bool comparison = false;

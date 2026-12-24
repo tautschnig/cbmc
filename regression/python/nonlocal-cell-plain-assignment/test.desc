@@ -1,0 +1,13 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 4.2.2: a nonlocal variable of an escaping closure lives in a heap
+cell. `c = c + 1` stored into a local of the nested function while reads
+went through the cell (only `c += 1` used the cell): every assertion's
+negation was proven at 43e67a737c5 (false proofs).
