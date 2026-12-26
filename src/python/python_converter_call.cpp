@@ -433,7 +433,8 @@ exprt python_convertert::convert_call(const jsont &expr)
 
 exprt python_convertert::convert_call_impl(const jsont &expr)
 {
-  check_shared_by_value_change(expr);
+  if(!in_shared_change_statement)
+    check_shared_by_value_change(expr);
   // PLR 4.2.2: an attribute of an imported module the program assigns:
   // the call reads the attribute when it runs, which the converter does
   // not follow (collect_rebound_function_names)

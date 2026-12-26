@@ -1527,6 +1527,9 @@ private:
   /// Report \p node as not encoded when it is one of
   /// shared_by_value_changes.
   void check_shared_by_value_change(const jsont &node);
+  /// While a statement of shared_by_value_changes is converted: its calls
+  /// are reported with it.
+  bool in_shared_change_statement = false;
   std::map<std::string, typet> heap_container_fields;
   std::map<std::string, typet> heap_container_returns;
   /// The members of heap_container_slots whose objects are also stored as

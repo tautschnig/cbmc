@@ -1,0 +1,15 @@
+CORE
+main.py
+--unwind 4
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 3.1: an object changed before it is stored as an element is copied
+with its changes. The fail-closed floor of infer_container_element_classes
+does not report such changes: in the same scope, earlier than every store,
+within the store's loop, and after the object was bound anew in that loop
+(`s = {i}; s.add(5); rows.append(s)`). A change after a store is reported
+(set-element-copy-not-encoded).

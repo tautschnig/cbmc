@@ -110,6 +110,10 @@ void python_convertert::infer_container_element_classes(const jsont &body)
   std::vector<std::pair<std::string, std::string>> display_bindings;
   // (function, slot): a function returning the object of a slot
   std::set<std::pair<std::string, std::string>> return_sources;
+  // (element slot, node): where an object is stored as an element; (slot,
+  // node): where a slot is bound to a new object (a display)
+  std::vector<std::pair<std::string, const jsont *>> store_events;
+  std::vector<std::pair<std::string, const jsont *>> fresh_bindings;
   // Dicts whose values a method returns or a view yields (get, setdefault,
   // values, items, pop, popitem): the caller may change such a value in
   // place, so a list or dict value is held by reference (widened below).
@@ -941,7 +945,10 @@ void python_convertert::infer_container_element_classes(const jsont &body)
       if(
         !s.empty() && s.rfind("ret:", 0) != 0 && s.rfind("mret:", 0) != 0 &&
         !holder.empty())
+      {
         holders.emplace(holder, s);
+        store_events.emplace_back(s, &e);
+      }
       else if(!s.empty() && s.rfind("ret:", 0) != 0)
         mark(s);
       if(is_node_type(e, "IfExp"))
@@ -1117,6 +1124,8 @@ void python_convertert::infer_container_element_classes(const jsont &body)
       if(is_display(v))
       {
         store_display(s, v, false);
+        if(!s.empty())
+          fresh_bindings.emplace_back(s, &v);
         return;
       }
       if(s.empty())
@@ -2447,6 +2456,9 @@ void python_convertert::infer_container_element_classes(const jsont &body)
   for(const auto &[h, e] : holders)
     element_roots.insert(uf.find(e));
   std::set<std::string> floor_roots;
+  // (shared only as an element of another container: the order test
+  // below applies)
+  std::set<std::string> element_only_roots;
   auto container_root = [&](const std::string &r)
   {
     const auto &k = joined_kinds[r];
@@ -2495,18 +2507,22 @@ void python_convertert::infer_container_element_classes(const jsont &body)
       through_return = through_return || m.rfind("ret:", 0) == 0;
     }
     // (a function returning an object that outlives the call: a module
-    // name's, a field's, a parameter's; a function returning one it makes
-    // gives a new object per call)
+    // name's, a field's; a function returning one it makes gives a new
+    // object per call, and a returned parameter is bound as an alias of
+    // the argument, convert_assign_returned_param_alias)
     bool returns_lasting = false;
     for(const auto &[f, src] : return_sources)
       if(ms.count("ret:" + f) != 0)
         returns_lasting =
           returns_lasting || src.rfind("field:", 0) == 0 ||
-          src.rfind("attr:", 0) == 0 || param_slots.count(src) != 0 ||
+          src.rfind("attr:", 0) == 0 ||
           (src.rfind("python::", 0) == 0 &&
            src.find("::", std::string{"python::"}.size()) == std::string::npos);
-    bool shared = element || (through_field && places >= 2) ||
-                  (through_return && returns_lasting);
+    const bool other =
+      (through_field && places >= 2) || (through_return && returns_lasting);
+    bool shared = element || other;
+    if(element && !other)
+      element_only_roots.insert(r);
     (void)module_names;
     (void)lasting;
     if(shared)
@@ -2529,6 +2545,114 @@ void python_convertert::infer_container_element_classes(const jsont &body)
           uf.find(h) == uf.find(c) && floor_roots.count(uf.find(e)) != 0 &&
           represented_roots.count(uf.find(t)) == 0)
           floor_roots.insert(uf.find(t));
+  // The scope (the innermost function definition) and the innermost loop
+  // of every node, and its line: an object built and then stored (`row =
+  // []; row.append(x); rows.append(row)`) was changed before it was copied
+  // there, which the copy then holds.
+  struct contextt
+  {
+    const jsont *scope = nullptr;
+    const jsont *loop = nullptr;
+  };
+  std::map<const jsont *, contextt> context;
+  std::map<const jsont *, const jsont *> loop_parent;
+  {
+    std::function<void(const jsont &, contextt)> walk =
+      [&](const jsont &x, contextt c)
+    {
+      if(x.is_array())
+      {
+        for(const auto &e : as_array(x))
+          walk(e, c);
+        return;
+      }
+      if(!x.is_object())
+        return;
+      context[&x] = c;
+      const std::string t = json_string(json_member(x, "_type"));
+      if(
+        t == "FunctionDef" || t == "AsyncFunctionDef" || t == "Lambda" ||
+        t == "ClassDef")
+      {
+        contextt inner{&x, nullptr};
+        for(const auto &[k, v] : to_json_object(x))
+          if(v.is_object() || v.is_array())
+            walk(v, k == "body" ? inner : c);
+        return;
+      }
+      if(
+        t == "For" || t == "AsyncFor" || t == "While" || t == "ListComp" ||
+        t == "SetComp" || t == "DictComp" || t == "GeneratorExp")
+      {
+        contextt inner{c.scope, &x};
+        loop_parent[&x] = c.loop;
+        for(const auto &[k, v] : to_json_object(x))
+          if(v.is_object() || v.is_array())
+            walk(v, k == "iter" ? c : inner);
+        return;
+      }
+      for(const auto &[k, v] : to_json_object(x))
+        if(v.is_object() || v.is_array())
+          walk(v, c);
+    };
+    walk(body, contextt{});
+  }
+  auto line_of = [this](const jsont *n) -> long
+  {
+    const jsont &l = json_member(*n, "lineno");
+    return l.is_number() ? std::stol(l.value) : -1;
+  };
+  // whether the loop \p inner is \p outer or nested in it
+  auto within = [&](const jsont *inner, const jsont *outer)
+  {
+    if(outer == nullptr)
+      return true;
+    for(const jsont *l = inner; l != nullptr;)
+    {
+      if(l == outer)
+        return true;
+      const auto p = loop_parent.find(l);
+      l = p == loop_parent.end() ? nullptr : p->second;
+    }
+    return false;
+  };
+  // whether the change \p node of the object of class \p r comes before
+  // every store of it as an element: in the same scope, earlier, within
+  // the store's loop (a loop the store is in repeats the change after the
+  // store unless the object is bound anew in that loop before the change)
+  auto changed_before_stored = [&](const std::string &r, const jsont *node)
+  {
+    const auto sc = context.find(node);
+    if(sc == context.end() || line_of(node) < 0)
+      return false;
+    bool any = false;
+    for(const auto &[e, ev] : store_events)
+    {
+      if(uf.find(e) != r)
+        continue;
+      any = true;
+      const auto ec = context.find(ev);
+      if(
+        ec == context.end() || ec->second.scope != sc->second.scope ||
+        line_of(ev) <= line_of(node) ||
+        !within(sc->second.loop, ec->second.loop))
+        return false;
+      if(ec->second.loop == nullptr)
+        continue;
+      bool fresh = false;
+      for(const auto &[f, fv] : fresh_bindings)
+      {
+        const auto fc = context.find(fv);
+        fresh = fresh || (uf.find(f) == r && fc != context.end() &&
+                          fc->second.loop == ec->second.loop &&
+                          fc->second.scope == sc->second.scope &&
+                          line_of(fv) >= 0 && line_of(fv) < line_of(node));
+      }
+      if(!fresh)
+        return false;
+    }
+    return any;
+  };
   for(const auto &[s, node] : change_sites)
   {
     bool fire = false;
@@ -2539,8 +2663,82 @@ void python_convertert::infer_container_element_classes(const jsont &body)
         fire = fire || (uf.find(h) == c && floor_roots.count(uf.find(e)) != 0);
     }
     else
-      fire = floor_roots.count(uf.find(s)) != 0;
+      fire = floor_roots.count(uf.find(s)) != 0 &&
+             !(element_only_roots.count(uf.find(s)) != 0 &&
+               changed_before_stored(uf.find(s), node));
     if(fire)
       shared_by_value_changes.insert(node);
   }
+  // A call is reported at its statement too: a lowering may convert a
+  // copy of the call (a desugaring), never a copy of the statement before
+  // convert_statement sees it.
+  if(shared_by_value_changes.empty())
+    return;
+  static const std::set<std::string> statements = {
+    "Expr",
+    "Assign",
+    "AugAssign",
+    "AnnAssign",
+    "Return",
+    "Delete",
+    "If",
+    "While",
+    "For",
+    "AsyncFor",
+    "With",
+    "AsyncWith",
+    "Raise",
+    "Assert",
+    "Try",
+    "Match"};
+  std::function<bool(const jsont &)> contains = [&](const jsont &x) -> bool
+  {
+    if(x.is_array())
+    {
+      for(const auto &e : as_array(x))
+        if(contains(e))
+          return true;
+      return false;
+    }
+    if(!x.is_object())
+      return false;
+    if(shared_by_value_changes.count(&x) != 0)
+      return true;
+    if(statements.count(json_string(json_member(x, "_type"))) != 0)
+      return false; // a nested statement: its own
+    for(const auto &[k, v] : to_json_object(x))
+      if((v.is_object() || v.is_array()) && contains(v))
+        return true;
+    return false;
+  };
+  std::vector<const jsont *> covering;
+  std::function<void(const jsont &)> walk = [&](const jsont &x)
+  {
+    if(x.is_array())
+    {
+      for(const auto &e : as_array(x))
+        walk(e);
+      return;
+    }
+    if(!x.is_object())
+      return;
+    if(statements.count(json_string(json_member(x, "_type"))) != 0)
+    {
+      // the statement's own expressions (not its nested statements)
+      bool own = false;
+      for(const auto &[k, v] : to_json_object(x))
+        if(
+          k != "body" && k != "orelse" && k != "finalbody" && k != "handlers" &&
+          k != "cases" && (v.is_object() || v.is_array()))
+          own = own || contains(v);
+      if(own)
+        covering.push_back(&x);
+    }
+    for(const auto &[k, v] : to_json_object(x))
+      if(v.is_object() || v.is_array())
+        walk(v);
+  };
+  walk(body);
+  for(const jsont *st : covering)
+    shared_by_value_changes.insert(st);
 }

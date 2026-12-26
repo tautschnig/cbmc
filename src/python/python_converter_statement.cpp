@@ -51,7 +51,10 @@ codet python_convertert::convert_statement(const jsont &stmt)
       block.add(std::move(c));
     pending_checks.swap(saved);
     shared_by_value_changes.erase(&stmt);
+    const bool saved_in = in_shared_change_statement;
+    in_shared_change_statement = true;
     block.add(convert_statement(stmt));
+    in_shared_change_statement = saved_in;
     shared_by_value_changes.insert(&stmt);
     return std::move(block);
   }
