@@ -100,6 +100,16 @@ void python_convertert::infer_container_element_classes(const jsont &body)
   // pointer (escaped heap class, below), the container's elements are
   // tagged (the object's pointer, boxed).
   std::set<std::pair<std::string, std::string>> holders;
+  // (slot, node): a change of the object the slot refers to, in place (a
+  // method that changes it, a subscript store or deletion, an augmented
+  // assignment); an "elem:" slot is an element of the container slot after
+  // the prefix. (name, container slot): the name bound to an element.
+  std::vector<std::pair<std::string, const jsont *>> change_sites;
+  std::vector<std::pair<std::string, std::string>> element_reads;
+  // (name, element slot): `for name in [a, b]` binds the name to a and b
+  std::vector<std::pair<std::string, std::string>> display_bindings;
+  // (function, slot): a function returning the object of a slot
+  std::set<std::pair<std::string, std::string>> return_sources;
   // Dicts whose values a method returns or a view yields (get, setdefault,
   // values, items, pop, popitem): the caller may change such a value in
   // place, so a list or dict value is held by reference (widened below).
@@ -1319,7 +1329,19 @@ void python_convertert::infer_container_element_classes(const jsont &body)
         bind_slot(s, v);
       }
       else if(is_node_type(t, "Attribute"))
-        bind_slot(slot(t), v);
+      {
+        const std::string a = slot(t);
+        bind_slot(a, v);
+        // PLR 3.1: an attribute of an object whose class is not known here
+        // may be one the class does not declare (a tagged attribute): the
+        // object stored is held there as a tagged value, by its pointer
+        // only when its class is an escaped heap class (below)
+        const std::string vs = slot(v);
+        if(
+          a.rfind("attr:", 0) == 0 && !vs.empty() && vs.rfind("ret:", 0) != 0 &&
+          vs.rfind("mret:", 0) != 0)
+          holders.emplace("attrhold:" + a.substr(5), vs);
+      }
       else if(is_node_type(t, "Subscript"))
       {
         const std::string c = slot(json_member(t, "value"));
@@ -1664,6 +1686,112 @@ void python_convertert::infer_container_element_classes(const jsont &body)
         shadow = saved;
         return;
       }
+      // The changes in place and the element reads (the fail-closed
+      // floor below)
+      {
+        auto site_slot = [&](const jsont &e) -> std::string
+        {
+          if(is_node_type(e, "Subscript"))
+          {
+            const std::string c = slot(json_member(e, "value"));
+            return c.empty() ? std::string{} : "elem:" + c;
+          }
+          return slot(e);
+        };
+        static const std::set<std::string> changing = {
+          "append",
+          "extend",
+          "insert",
+          "pop",
+          "remove",
+          "clear",
+          "sort",
+          "reverse",
+          "add",
+          "discard",
+          "update",
+          "setdefault",
+          "popitem",
+          "intersection_update",
+          "difference_update",
+          "symmetric_difference_update"};
+        if(
+          is_node_type(n, "Call") &&
+          is_node_type(json_member(n, "func"), "Attribute") &&
+          changing.count(
+            json_string(json_member(json_member(n, "func"), "attr"))) != 0)
+        {
+          const std::string s =
+            site_slot(json_member(json_member(n, "func"), "value"));
+          if(!s.empty())
+            change_sites.emplace_back(s, &n);
+        }
+        auto subscript_targets = [&](const jsont &ts)
+        {
+          if(ts.is_array())
+            for(const auto &t : as_array(ts))
+              if(is_node_type(t, "Subscript"))
+              {
+                const std::string s = site_slot(t);
+                if(!s.empty())
+                  change_sites.emplace_back(
+                    s.substr(5), &n); // the container itself
+              }
+        };
+        if(is_node_type(n, "Assign") || is_node_type(n, "Delete"))
+          subscript_targets(json_member(n, "targets"));
+        if(is_node_type(n, "AugAssign"))
+        {
+          const jsont &t = json_member(n, "target");
+          const std::string s =
+            is_node_type(t, "Subscript")
+              ? site_slot(t).substr(site_slot(t).empty() ? 0 : 5)
+              : slot(t);
+          if(!s.empty())
+            change_sites.emplace_back(s, &n);
+        }
+        // `y = c[i]`, `y = c.get(k)` / pop / setdefault, `for y in c`
+        if(
+          is_node_type(n, "Assign") &&
+          as_array(json_member(n, "targets")).size() == 1 &&
+          is_node_type(*as_array(json_member(n, "targets")).begin(), "Name"))
+        {
+          const std::string t =
+            slot(*as_array(json_member(n, "targets")).begin());
+          const jsont &v = json_member(n, "value");
+          std::string c;
+          if(is_node_type(v, "Subscript"))
+            c = slot(json_member(v, "value"));
+          else if(
+            is_node_type(v, "Call") &&
+            is_node_type(json_member(v, "func"), "Attribute"))
+          {
+            const std::string m =
+              json_string(json_member(json_member(v, "func"), "attr"));
+            if(m == "get" || m == "pop" || m == "setdefault" || m == "popitem")
+              c = slot(json_member(json_member(v, "func"), "value"));
+          }
+          if(!t.empty() && !c.empty())
+            element_reads.emplace_back(t, c);
+        }
+        if(
+          (is_node_type(n, "For") || is_node_type(n, "AsyncFor")) &&
+          is_node_type(json_member(n, "target"), "Name"))
+        {
+          const std::string t = slot(json_member(n, "target"));
+          const jsont &it = json_member(n, "iter");
+          const std::string c = slot(it);
+          if(!t.empty() && !c.empty())
+            element_reads.emplace_back(t, c);
+          if(
+            !t.empty() &&
+            (is_node_type(it, "List") || is_node_type(it, "Tuple") ||
+             is_node_type(it, "Set")))
+            for(const auto &e : as_array(json_member(it, "elts")))
+              if(!slot(e).empty())
+                display_bindings.emplace_back(t, slot(e));
+        }
+      }
       if(is_node_type(n, "Assign"))
       {
         const jsont &v = json_member(n, "value");
@@ -1745,7 +1873,11 @@ void python_convertert::infer_container_element_classes(const jsont &body)
         else if(json_member(n, "value").is_null())
           mark("ret:" + si.scope); // None (PLR 7.6)
         else
+        {
           bind_slot("ret:" + si.scope, json_member(n, "value"));
+          if(!slot(json_member(n, "value")).empty())
+            return_sources.emplace(si.scope, slot(json_member(n, "value")));
+        }
       }
       else if(
         is_node_type(n, "Yield") || is_node_type(n, "YieldFrom") ||
@@ -1923,7 +2055,9 @@ void python_convertert::infer_container_element_classes(const jsont &body)
   std::set<std::string> escaped_roots;
   for(const auto &[h, e] : holders)
   {
-    if(joined_kinds[uf.find(h)] == std::set<std::string>{"list"})
+    if(h.rfind("attrhold:", 0) == 0)
+      escaped_roots.insert(uf.find(e));
+    else if(joined_kinds[uf.find(h)] == std::set<std::string>{"list"})
       escaped_roots.insert(uf.find(e));
     // PLR 3.1: a dict's values are references too. A list value is held
     // by pointer (the dict holds tagged values, container_pv_dicts).
@@ -2008,8 +2142,12 @@ void python_convertert::infer_container_element_classes(const jsont &body)
     // dict held by value was copied: `rows = [d, d]; rows[0]["k"] = 5`
     // left d unchanged). (Dicts had been left out for the formula size of
     // two harnesses; none of the current ones changes.)
+    // (a dict is boxed by pointer in the layout dict[str, tagged] only:
+    // its keys must be strs)
     return joined_kinds[r] == std::set<std::string>{"list"} ||
-           joined_kinds[r] == std::set<std::string>{"dict"};
+           (joined_kinds[r] == std::set<std::string>{"dict"} &&
+            key_unknown_roots.count(r) == 0 &&
+            joined_keys[r] == std::set<std::string>{"str"});
   };
   for(const auto &[h, e] : holders)
     if(
@@ -2216,6 +2354,7 @@ void python_convertert::infer_container_element_classes(const jsont &body)
             heap_container_returns[q] = lt;
         }
       }
+      represented_roots.insert(r);
       continue;
     }
     typet key;
@@ -2294,5 +2433,114 @@ void python_convertert::infer_container_element_classes(const jsont &body)
           heap_container_returns[q] = lt;
       }
     }
+    represented_roots.insert(r);
+  }
+
+  // PLR 3.1 (fail closed): an object of a class the loop above does not
+  // hold by pointer is copied where it is stored. When it is reached
+  // through a field, an attribute, a container (as an element) or a return
+  // together with another place, a change of it through one place is not
+  // seen through the others: such changes are reported as not encoded.
+  // (Places that are names only are aliased by pointer at the assignment;
+  // parameters are the caller's object.)
+  std::set<std::string> element_roots;
+  for(const auto &[h, e] : holders)
+    element_roots.insert(uf.find(e));
+  std::set<std::string> floor_roots;
+  auto container_root = [&](const std::string &r)
+  {
+    const auto &k = joined_kinds[r];
+    return k.count("list") != 0 || k.count("dict") != 0 || k.count("set") != 0;
+  };
+  for(const auto &[r, ms] : class_members)
+  {
+    if(represented_roots.count(r) != 0 || !container_root(r))
+      continue;
+    std::size_t places = 0, lasting = 0, module_names = 0;
+    for(const auto &m : ms)
+    {
+      if(m.rfind("ret:", 0) == 0)
+      {
+        const std::string q = m.substr(4);
+        if(q.substr(q.rfind(':') + 1).rfind("__", 0) != 0)
+          ++lasting;
+        continue;
+      }
+      if(m.rfind("mret:", 0) == 0 || param_slots.count(m) != 0)
+        continue;
+      // (`o.a` of a class declaring the field a is that field's place)
+      if(m.rfind("attr:", 0) == 0)
+      {
+        bool declared = false;
+        for(const auto &f : ms)
+          declared = declared || (f.rfind("field:", 0) == 0 &&
+                                  f.substr(f.find('.') + 1) == m.substr(5));
+        if(declared)
+          continue;
+      }
+      ++places;
+      if(m.rfind("field:", 0) == 0 || m.rfind("attr:", 0) == 0)
+        ++lasting;
+      else if(
+        m.rfind("python::", 0) == 0 &&
+        m.find("::", std::string{"python::"}.size()) == std::string::npos)
+        ++module_names;
+    }
+    const bool element = element_roots.count(r) != 0;
+    bool through_field = false, through_return = false;
+    for(const auto &m : ms)
+    {
+      through_field =
+        through_field || m.rfind("field:", 0) == 0 || m.rfind("attr:", 0) == 0;
+      through_return = through_return || m.rfind("ret:", 0) == 0;
+    }
+    // (a function returning an object that outlives the call: a module
+    // name's, a field's, a parameter's; a function returning one it makes
+    // gives a new object per call)
+    bool returns_lasting = false;
+    for(const auto &[f, src] : return_sources)
+      if(ms.count("ret:" + f) != 0)
+        returns_lasting =
+          returns_lasting || src.rfind("field:", 0) == 0 ||
+          src.rfind("attr:", 0) == 0 || param_slots.count(src) != 0 ||
+          (src.rfind("python::", 0) == 0 &&
+           src.find("::", std::string{"python::"}.size()) == std::string::npos);
+    bool shared = element || (through_field && places >= 2) ||
+                  (through_return && returns_lasting);
+    (void)module_names;
+    (void)lasting;
+    if(shared)
+      floor_roots.insert(r);
+  }
+  // a for target bound to the objects of a display is a second place of
+  // each (a binding there is a copy unless the object is held by pointer)
+  for(const auto &[t, e] : display_bindings)
+    if(represented_roots.count(uf.find(e)) == 0 && container_root(uf.find(e)))
+    {
+      floor_roots.insert(uf.find(t));
+      floor_roots.insert(uf.find(e));
+    }
+  // a name bound to an element of a container whose elements are such
+  // objects is one of their places
+  for(int round = 0; round < 3; ++round)
+    for(const auto &[t, c] : element_reads)
+      for(const auto &[h, e] : holders)
+        if(
+          uf.find(h) == uf.find(c) && floor_roots.count(uf.find(e)) != 0 &&
+          represented_roots.count(uf.find(t)) == 0)
+          floor_roots.insert(uf.find(t));
+  for(const auto &[s, node] : change_sites)
+  {
+    bool fire = false;
+    if(s.rfind("elem:", 0) == 0)
+    {
+      const std::string c = uf.find(s.substr(5));
+      for(const auto &[h, e] : holders)
+        fire = fire || (uf.find(h) == c && floor_roots.count(uf.find(e)) != 0);
+    }
+    else
+      fire = floor_roots.count(uf.find(s)) != 0;
+    if(fire)
+      shared_by_value_changes.insert(node);
   }
 }

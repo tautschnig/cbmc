@@ -6417,6 +6417,21 @@ codet python_convertert::convert_aug_assign(const jsont &stmt)
       return std::move(assign);
     }
   }
+  // (a list-typed target with a set operator the lowerings above did not
+  // take: a bit operation on the list's struct is no value of Python)
+  if(
+    is_python_list_type(lhs.type()) &&
+    (op == "BitOr" || op == "BitAnd" || op == "BitXor" || op == "Sub"))
+  {
+    source_locationt nloc = get_location(stmt);
+    nloc.set_property_class("python-not-encoded");
+    nloc.set_comment(
+      "a set operator of a list-typed value whose kind is not known");
+    code_assertt na{false_exprt{}};
+    na.add_source_location() = nloc;
+    pending_checks.push_back(std::move(na));
+    return code_skipt{};
+  }
   bool aug_error;
   if(op == "Add" && is_python_list_type(lhs.type()))
   {

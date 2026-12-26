@@ -1517,6 +1517,16 @@ private:
   /// qualified function name) that refer to them. These slots hold a
   /// pointer to the list.
   std::map<irep_idt, typet> heap_container_slots;
+  /// The roots of infer_container_element_classes's classes held by
+  /// pointer (heap_container_slots and the other heap maps).
+  std::set<std::string> represented_roots;
+  /// The statements and calls that change in place an object the
+  /// representation copies where it is stored, and that another place may
+  /// refer to (infer_container_element_classes): reported as not encoded.
+  std::set<const jsont *> shared_by_value_changes;
+  /// Report \p node as not encoded when it is one of
+  /// shared_by_value_changes.
+  void check_shared_by_value_change(const jsont &node);
   std::map<std::string, typet> heap_container_fields;
   std::map<std::string, typet> heap_container_returns;
   /// The members of heap_container_slots whose objects are also stored as

@@ -433,6 +433,7 @@ exprt python_convertert::convert_call(const jsont &expr)
 
 exprt python_convertert::convert_call_impl(const jsont &expr)
 {
+  check_shared_by_value_change(expr);
   // A module function whose name is bound to something else too: the
   // binding at call time is not followed (collect_rebound_function_names)
   if(!rebound_function_names.empty())

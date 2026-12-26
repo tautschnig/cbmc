@@ -1,0 +1,16 @@
+CORE
+main.py
+
+^EXIT=10$
+^SIGNAL=0$
+^\[python-not-encoded\.\d+\] file main.py line 4 a change in place of a list, dict or set that another field, element or return may refer to \(held by value there\): FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+PLR 3.1: `L = [s]` stores the set itself. A set of small ints is held by
+value, so the element is a copy and `t.add(2)` did not reach s: `len(s)
+!= 2` was proven (a false proof, also at 43e67a737c5). A change in place
+of an object reachable through an element, a field or a return that the
+representation copies is reported as not encoded (the fail-closed floor
+of infer_container_element_classes).

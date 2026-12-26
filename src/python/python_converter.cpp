@@ -3791,6 +3791,42 @@ exprt python_convertert::container_pointer_for(
   const typet &list_type = ptr_type.base_type();
   if(value.type() == ptr_type)
     return value;
+  // PLR 3.1: a tagged value holding a list of the escaped layout (boxed by
+  // its pointer, wrap_value) is that object: its pointer (the model bound
+  // when it holds another value, which the slot cannot hold)
+  if(
+    is_python_value_type(value.type()) &&
+    list_type == typet{python_list_type(python_value_type())})
+  {
+    const exprt v = evaluate_once(value);
+    source_locationt aloc = current_statement_location;
+    aloc.set_property_class("python-model-bound");
+    aloc.set_comment(
+      "value of another type in a slot of a list (verifier model bound)");
+    code_assertt a{python_value_is(v, python_type_tagt::LIST)};
+    a.add_source_location() = aloc;
+    pending_checks.push_back(std::move(a));
+    pending_checks.push_back(
+      code_assumet{python_value_is(v, python_type_tagt::LIST)});
+    return to_dereference_expr(exprt{python_value_list(v)}).pointer();
+  }
+  // (a dict of the escaped layout: its pointer is the box's __class_ptr)
+  if(
+    is_python_value_type(value.type()) &&
+    list_type == canonical_str_dict_type())
+  {
+    const exprt v = evaluate_once(value);
+    source_locationt aloc = current_statement_location;
+    aloc.set_property_class("python-model-bound");
+    aloc.set_comment(
+      "value of another type in a slot of a dict (verifier model bound)");
+    code_assertt a{python_value_is(v, python_type_tagt::DICT)};
+    a.add_source_location() = aloc;
+    pending_checks.push_back(std::move(a));
+    pending_checks.push_back(
+      code_assumet{python_value_is(v, python_type_tagt::DICT)});
+    return typecast_exprt{python_value_class_ptr(v), ptr_type};
+  }
   if(
     value.id() == ID_dereference &&
     to_dereference_expr(value).pointer().type() == ptr_type)

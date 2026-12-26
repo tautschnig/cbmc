@@ -74,7 +74,19 @@ python_convertert::container_kind_through_pointer(const exprt &e) const
   if(
     v.id() == ID_dereference &&
     to_dereference_expr(v).pointer().id() == ID_symbol)
-    return known_container_kind(to_dereference_expr(v).pointer());
+  {
+    const symbol_exprt &p = to_symbol_expr(to_dereference_expr(v).pointer());
+    k = known_container_kind(p);
+    // (an alias `y = x` points at x: x's kind)
+    const auto at = alias_targets.find(p.get_identifier());
+    if(k.empty() && at != alias_targets.end())
+    {
+      const auto ck = container_kinds.find(at->second);
+      if(ck != container_kinds.end())
+        k = ck->second;
+    }
+    return k;
+  }
   return v == e ? std::string{} : known_container_kind(v);
 }
 

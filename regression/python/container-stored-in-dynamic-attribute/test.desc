@@ -1,0 +1,15 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 3.1: `o.s = xs` binds the attribute to the list itself. An attribute
+the class does not declare is a tagged value, and storing a list there
+copied it into a new list of tagged values: `ys.append(9)` did not reach
+xs (false proofs at 43e67a737c5 and before this change). The class
+inference counts such an attribute as a holder of tagged values, so the
+list is held by pointer (escaped heap class) and boxed by that pointer.

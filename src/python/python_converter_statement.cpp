@@ -24,8 +24,37 @@
 
 // --- Statement conversion ---
 
+void python_convertert::check_shared_by_value_change(const jsont &node)
+{
+  if(shared_by_value_changes.count(&node) == 0)
+    return;
+  source_locationt nloc = get_location(node);
+  nloc.set_property_class("python-not-encoded");
+  nloc.set_comment(
+    "a change in place of a list, dict or set that another field, element "
+    "or return may refer to (held by value there)");
+  code_assertt na{false_exprt{}};
+  na.add_source_location() = nloc;
+  pending_checks.push_back(std::move(na));
+}
+
 codet python_convertert::convert_statement(const jsont &stmt)
 {
+  // (a statement's own checks go into its code: below)
+  if(shared_by_value_changes.count(&stmt) != 0)
+  {
+    std::vector<codet> saved;
+    saved.swap(pending_checks);
+    check_shared_by_value_change(stmt);
+    code_blockt block;
+    for(auto &c : pending_checks)
+      block.add(std::move(c));
+    pending_checks.swap(saved);
+    shared_by_value_changes.erase(&stmt);
+    block.add(convert_statement(stmt));
+    shared_by_value_changes.insert(&stmt);
+    return std::move(block);
+  }
   // The names the statement binds (a store or a del of a name, a handler's
   // or an import's name, a definition) no longer hold what container_kinds
   // says; an assignment records the new kind as it is converted.
