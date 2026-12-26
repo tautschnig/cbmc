@@ -1,0 +1,15 @@
+CORE
+main.py
+
+^EXIT=10$
+^SIGNAL=0$
+^\[python-not-encoded\.\d+\] file main.py line 5 a call of an attribute of a module that the program assigns: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+PLR 4.2.2: `math.floor(2.5)` reads the attribute when it runs, and the
+program rebinds it (`math.floor = lambda x: 7`). The call went to the
+library function: `user() != 7` was proven (a false proof, also at
+43e67a737c5). A call of an attribute of an imported module that the
+program assigns, deletes or setattr()s is reported as not encoded.

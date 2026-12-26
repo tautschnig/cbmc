@@ -1,0 +1,15 @@
+CORE
+main.py
+
+^EXIT=10$
+^SIGNAL=0$
+^\[python-not-encoded\.\d+\] file main.py line 5 an augmented assignment of an item of a tuple that may be a mutable object: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+PLR 7.2.1: `t[0] += [3]` of a tuple holding a list extends the list in
+place and then raises TypeError at the store. The change in place of a
+tuple's mutable item is reported as not encoded; before, neither the
+extension nor the TypeError happened (`k != 1` was proven, a false proof
+also at 43e67a737c5).

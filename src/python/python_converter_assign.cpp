@@ -5760,6 +5760,57 @@ std::optional<codet> python_convertert::aug_assign_by_kind(
   };
   const bool set_op =
     op == "BitOr" || op == "BitAnd" || op == "Sub" || op == "BitXor";
+  // PLR 7.2.1, 3.2: `t[i] op= v` of a tuple t computes the in-place
+  // operation on the element and then stores into the tuple, which raises
+  // TypeError. An element of an immutable type is not changed; a mutable
+  // one would be changed in place first (not encoded here).
+  if(is_node_type(target, "Subscript"))
+  {
+    const std::size_t before = pending_checks.size();
+    const exprt base = convert_expression(json_member(target, "value"));
+    pending_checks.erase(
+      pending_checks.begin() + static_cast<std::ptrdiff_t>(before),
+      pending_checks.end());
+    if(!base.is_nil() && is_python_tuple_type(base.type()))
+    {
+      bool immutable_elements = true;
+      for(const auto &c : to_struct_type(base.type()).components())
+      {
+        const K k = builtin_operand_kind(exprt{ID_symbol, c.type()});
+        immutable_elements =
+          immutable_elements &&
+          (k == K::BOOL || k == K::INT || k == K::FLOAT || k == K::COMPLEX ||
+           k == K::STR || k == K::TUPLE || k == K::NONE);
+      }
+      // the element and the operation (their exceptions), then the store
+      json_objectt binop;
+      binop["_type"] = json_stringt("BinOp");
+      binop["left"] = *load;
+      binop["op"] = op_node;
+      binop["right"] = value;
+      at_stmt(binop);
+      json_objectt ex;
+      ex["_type"] = json_stringt("Expr");
+      ex["value"] = binop;
+      at_stmt(ex);
+      synthetic_nodes.push_back(ex);
+      code_blockt block;
+      if(!immutable_elements)
+        not_encoded(
+          true_exprt{},
+          "an augmented assignment of an item of a tuple that may be a "
+          "mutable object");
+      for(auto &c : pending_checks)
+        block.add(std::move(c));
+      pending_checks.clear();
+      block.add(convert_statement(synthetic_nodes.back()));
+      emit_conditional_exception(true_exprt{}, "TypeError");
+      for(auto &c : pending_checks)
+        block.add(std::move(c));
+      pending_checks.clear();
+      return codet{std::move(block)};
+    }
+  }
   if(!name_or_attribute)
     return std::nullopt;
   // an instance: its in-place method, then the binary operator

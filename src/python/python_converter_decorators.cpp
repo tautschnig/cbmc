@@ -245,6 +245,96 @@ void python_convertert::collect_rebound_function_names(const jsont &body)
 {
   rebound_function_names.clear();
   rebound_by_functions.clear();
+  patched_module_attributes.clear();
+  // the names imports bind to modules, and the stores into their
+  // attributes (anywhere in the program)
+  {
+    std::set<std::string> modules;
+    std::function<void(const jsont &)> imports = [&](const jsont &n)
+    {
+      if(n.is_array())
+      {
+        for(const auto &e : as_array(n))
+          imports(e);
+        return;
+      }
+      if(!n.is_object())
+        return;
+      if(is_node_type(n, "Import") && json_member(n, "names").is_array())
+        for(const auto &a : as_array(json_member(n, "names")))
+        {
+          const jsont &as = json_member(a, "asname");
+          const std::string nm = json_string(json_member(a, "name"));
+          modules.insert(
+            as.is_string() ? json_string(as) : nm.substr(0, nm.find('.')));
+        }
+      for(const auto &[k, v] : to_json_object(n))
+        if(v.is_object() || v.is_array())
+          imports(v);
+    };
+    imports(body);
+    std::function<void(const jsont &)> stores = [&](const jsont &n)
+    {
+      if(n.is_array())
+      {
+        for(const auto &e : as_array(n))
+          stores(e);
+        return;
+      }
+      if(!n.is_object())
+        return;
+      auto note = [&](const jsont &t)
+      {
+        if(
+          is_node_type(t, "Attribute") &&
+          is_node_type(json_member(t, "value"), "Name") &&
+          modules.count(
+            json_string(json_member(json_member(t, "value"), "id"))) != 0)
+          patched_module_attributes.insert(
+            json_string(json_member(json_member(t, "value"), "id")) + "." +
+            json_string(json_member(t, "attr")));
+      };
+      if(is_node_type(n, "Assign") || is_node_type(n, "Delete"))
+      {
+        const jsont &ts = json_member(n, "targets");
+        if(ts.is_array())
+          for(const auto &t : as_array(ts))
+            note(t);
+      }
+      if(is_node_type(n, "AugAssign") || is_node_type(n, "AnnAssign"))
+        note(json_member(n, "target"));
+      if(
+        is_node_type(n, "Call") &&
+        is_node_type(json_member(n, "func"), "Name") &&
+        (json_string(json_member(json_member(n, "func"), "id")) == "setattr" ||
+         json_string(json_member(json_member(n, "func"), "id")) == "delattr") &&
+        json_member(n, "args").is_array() &&
+        as_array(json_member(n, "args")).size() >= 2)
+      {
+        auto it = as_array(json_member(n, "args")).begin();
+        const jsont &obj = *it;
+        const jsont &name = *std::next(it);
+        if(
+          is_node_type(obj, "Name") &&
+          modules.count(json_string(json_member(obj, "id"))) != 0)
+        {
+          if(
+            is_node_type(name, "Constant") &&
+            json_member(name, "value").is_string())
+            patched_module_attributes.insert(
+              json_string(json_member(obj, "id")) + "." +
+              json_string(json_member(name, "value")));
+          else
+            patched_module_attributes.insert(
+              json_string(json_member(obj, "id")) + ".*");
+        }
+      }
+      for(const auto &[k, v] : to_json_object(n))
+        if(v.is_object() || v.is_array())
+          stores(v);
+    };
+    stores(body);
+  }
   if(!body.is_array())
     return;
   std::set<std::string> defs;

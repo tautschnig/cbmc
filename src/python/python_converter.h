@@ -1653,6 +1653,11 @@ private:
   /// encoded. rebound_by_functions: those a function rebinds.
   std::set<std::string> rebound_function_names;
   std::set<std::string> rebound_by_functions;
+  /// `module.attr` names the program assigns or deletes (`math.floor =
+  /// f`, `setattr(m, "f", g)`) for an imported module: a call of such an
+  /// attribute is reported as not encoded (its library or module function
+  /// is what the converter calls).
+  std::set<std::string> patched_module_attributes;
   void collect_rebound_function_names(const jsont &module_body);
   /// Whether \p node calls a function defined in the program (not a
   /// class, a built-in or a library function).

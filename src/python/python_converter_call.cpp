@@ -434,6 +434,33 @@ exprt python_convertert::convert_call(const jsont &expr)
 exprt python_convertert::convert_call_impl(const jsont &expr)
 {
   check_shared_by_value_change(expr);
+  // PLR 4.2.2: an attribute of an imported module the program assigns:
+  // the call reads the attribute when it runs, which the converter does
+  // not follow (collect_rebound_function_names)
+  if(!patched_module_attributes.empty())
+  {
+    const jsont &cf = json_member(expr, "func");
+    if(
+      is_node_type(cf, "Attribute") &&
+      is_node_type(json_member(cf, "value"), "Name"))
+    {
+      const std::string m =
+        json_string(json_member(json_member(cf, "value"), "id"));
+      if(
+        patched_module_attributes.count(
+          m + "." + json_string(json_member(cf, "attr"))) != 0 ||
+        patched_module_attributes.count(m + ".*") != 0)
+      {
+        source_locationt nloc = get_location(expr);
+        nloc.set_property_class("python-not-encoded");
+        nloc.set_comment(
+          "a call of an attribute of a module that the program assigns");
+        code_assertt a{false_exprt{}};
+        a.add_source_location() = nloc;
+        pending_checks.push_back(std::move(a));
+      }
+    }
+  }
   // A module function whose name is bound to something else too: the
   // binding at call time is not followed (collect_rebound_function_names)
   if(!rebound_function_names.empty())
