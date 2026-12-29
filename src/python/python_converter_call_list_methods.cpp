@@ -234,6 +234,47 @@ std::optional<exprt> python_convertert::lower_list_method(
           equal_exprt{cursor, from_integer(0, signedbv_typet{64})};
         emit_conditional_exception(
           and_exprt{not_started, arg_not_none}, "TypeError");
+        // PEP 342: the value sent is the value of the pending yield
+        // expression. The eager model computed the yields with None there:
+        // when a generator of the program uses a yield's value, a value
+        // sent into a started generator is not encoded
+        if(yield_values_used < 0)
+        {
+          yield_values_used = 0;
+          std::function<void(const jsont &, bool)> walk =
+            [&](const jsont &n, bool statement)
+          {
+            if(n.is_array())
+            {
+              for(const auto &e : as_array(n))
+                walk(e, false);
+              return;
+            }
+            if(!n.is_object())
+              return;
+            if(
+              (is_node_type(n, "Yield") || is_node_type(n, "YieldFrom")) &&
+              !statement)
+              yield_values_used = 1;
+            const bool expr_stmt = is_node_type(n, "Expr");
+            for(const auto &[k, v] : to_json_object(n))
+              if(v.is_object() || v.is_array())
+                walk(v, expr_stmt && k == "value");
+          };
+          walk(json_member(parse_tree.ast_json, "body"), false);
+        }
+        if(yield_values_used == 1)
+        {
+          source_locationt nloc = get_location(expr);
+          nloc.set_property_class("python-not-encoded");
+          nloc.set_comment(
+            "a value sent into a generator whose yield values are used");
+          code_assertt na{not_exprt{and_exprt{
+            notequal_exprt{cursor, from_integer(0, signedbv_typet{64})},
+            arg_not_none}}};
+          na.add_source_location() = nloc;
+          pending_checks.push_back(std::move(na));
+        }
       }
 
       // Resume: advance the cursor like next() and return the next yielded

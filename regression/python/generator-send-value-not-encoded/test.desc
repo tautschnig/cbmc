@@ -1,0 +1,16 @@
+CORE
+main.py
+
+^EXIT=10$
+^SIGNAL=0$
+^\[python-not-encoded\.\d+\] file main.py line 8 a value sent into a generator whose yield values are used: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+PEP 342, PLR 6.2.9: `it.send(5)` makes 5 the value of the pending yield
+expression. The eager generator model computed every yield with None
+there, so `x = yield 1; yield x * 2` gave a wrong value: `r != 10` was
+proven (a false proof, also at 43e67a737c5). A value sent into a started
+generator is reported as not encoded when a generator of the program
+uses a yield's value.

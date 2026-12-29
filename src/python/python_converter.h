@@ -939,6 +939,9 @@ private:
   /// The *args parameters no statement of their function rebinds: a tuple
   /// held as a list (PLR 8.7), their container kind "tuple".
   std::set<irep_idt> tuple_vararg_params;
+  /// Whether a yield of the program is used as a value (`x = yield 1`): -1
+  /// not yet computed (generator send).
+  int yield_values_used = -1;
   /// Record \p id, the *args parameter \p name of the function \p def,
   /// in tuple_vararg_params when the body never binds the name.
   void note_vararg_param(
