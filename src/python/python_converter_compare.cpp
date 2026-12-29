@@ -504,6 +504,100 @@ exprt python_convertert::container_identity(
   return false_exprt{};
 }
 
+exprt python_convertert::builtin_comparison_type_error(
+  const std::string &op,
+  const exprt &left,
+  const exprt &right)
+{
+  using K = builtin_kindt;
+  using T = python_type_tagt;
+  // The runtime kinds of an operand: (condition, kind, unhashable).
+  struct viewt
+  {
+    exprt cond;
+    K kind;
+    exprt unhashable;
+  };
+  auto views = [&](const exprt &e) -> std::vector<viewt>
+  {
+    if(is_python_value_type(e.type()))
+    {
+      const std::vector<std::pair<T, K>> tags = {
+        {T::INT, K::INT},
+        {T::FLOAT, K::FLOAT},
+        {T::BOOL, K::BOOL},
+        {T::COMPLEX, K::COMPLEX},
+        {T::STR, K::STR},
+        {T::LIST, K::LIST},
+        {T::TUPLE, K::TUPLE},
+        {T::DICT, K::DICT},
+        {T::SET, K::SET},
+        {T::NONE, K::NONE}};
+      std::vector<viewt> vs;
+      for(const auto &[t, k] : tags)
+        vs.push_back(
+          {python_value_is(e, t),
+           k,
+           t == T::TUPLE ? python_value_unhashable(e)
+                         : exprt{
+                             k == K::LIST || k == K::DICT || k == K::SET
+                               ? exprt{true_exprt{}}
+                               : exprt{false_exprt{}}}});
+      return vs;
+    }
+    const K k = builtin_operand_kind(e);
+    if(k == K::UNKNOWN)
+      return {};
+    exprt unhashable = false_exprt{};
+    if(k == K::LIST || k == K::DICT || k == K::SET)
+      unhashable = true_exprt{};
+    else if(k == K::TUPLE && is_unhashable_type(e.type()))
+      unhashable = true_exprt{};
+    return {{true_exprt{}, k, unhashable}};
+  };
+  const auto real = [](K k)
+  { return k == K::BOOL || k == K::INT || k == K::FLOAT; };
+  const bool ordering = op == "Lt" || op == "LtE" || op == "Gt" || op == "GtE";
+  const bool contains = op == "In" || op == "NotIn";
+  if(!ordering && !contains)
+    return false_exprt{};
+  const auto lv = views(left), rv = views(right);
+  exprt::operandst conds;
+  for(const auto &l : lv)
+    for(const auto &r : rv)
+    {
+      exprt error = false_exprt{};
+      if(ordering)
+      {
+        const bool defined =
+          (real(l.kind) && real(r.kind)) ||
+          (l.kind == r.kind && (l.kind == K::STR || l.kind == K::LIST ||
+                                l.kind == K::TUPLE || l.kind == K::SET));
+        if(!defined)
+          error = true_exprt{};
+      }
+      else
+      {
+        // r is the container, l the needle
+        if(
+          r.kind == K::BOOL || r.kind == K::INT || r.kind == K::FLOAT ||
+          r.kind == K::COMPLEX || r.kind == K::NONE)
+          error = true_exprt{};
+        else if(r.kind == K::STR && l.kind != K::STR)
+          error = true_exprt{};
+        // (a set needle in a set is looked up as a frozenset, PLib
+        // set.__contains__)
+        else if(r.kind == K::SET && l.kind != K::SET)
+          error = l.unhashable;
+        else if(r.kind == K::DICT)
+          error = l.unhashable;
+      }
+      if(!error.is_false())
+        conds.push_back(and_exprt{and_exprt{l.cond, r.cond}, error});
+    }
+  return simplify_expr(disjunction(conds), namespacet{symbol_table});
+}
+
 exprt python_convertert::convert_compare(const jsont &expr)
 {
   const jsont &ops = json_member(expr, "ops");
@@ -779,6 +873,46 @@ exprt python_convertert::convert_compare(const jsont &expr)
         if(as_array(ops).size() > 1 && c.type().id() != ID_bool)
           c = python_truthiness(c);
         result = result.is_nil() ? c : exprt{and_exprt{result, c}};
+        current_left = right;
+        continue;
+      }
+    }
+
+    // PLR 6.10.1, 6.10.2: the built-in types' rules (one table,
+    // builtin_comparison_type_error): the TypeError of a pair the types do
+    // not define, and `==` of values of different kinds (no number equals
+    // a container, a str equals no tuple, ...)
+    // (`x in range(...)` decided arithmetically: right is the range's stop)
+    if(!range_bounds_of_comparator.has_value())
+    {
+      const exprt type_error =
+        builtin_comparison_type_error(op, current_left, right);
+      if(!type_error.is_false())
+        emit_conditional_exception(type_error, "TypeError");
+      if(type_error.is_true())
+      {
+        exprt c = side_effect_expr_nondett{bool_typet{}, get_location(expr)};
+        result = result.is_nil() ? c : exprt(and_exprt{result, c});
+        current_left = right;
+        continue;
+      }
+      using K = builtin_kindt;
+      const K lk = builtin_operand_kind(current_left),
+              rk = builtin_operand_kind(right);
+      auto family = [](K k)
+      {
+        return k == K::BOOL || k == K::INT || k == K::FLOAT || k == K::COMPLEX
+                 ? 0
+                 : static_cast<int>(k) + 1;
+      };
+      // (a typed str, list or dict slot may hold None as its marker, so
+      // comparisons with None keep their own lowering)
+      if(
+        (op == "Eq" || op == "NotEq") && lk != K::UNKNOWN && rk != K::UNKNOWN &&
+        lk != K::NONE && rk != K::NONE && family(lk) != family(rk))
+      {
+        exprt c = op == "Eq" ? exprt{false_exprt{}} : exprt{true_exprt{}};
+        result = result.is_nil() ? c : exprt(and_exprt{result, c});
         current_left = right;
         continue;
       }
@@ -3342,7 +3476,13 @@ exprt python_convertert::convert_compare(const jsont &expr)
         // Try to detect if it's a set by checking the tag
         // For now, only handle concrete set types
       }
-      if(is_python_set_type(container.type()))
+      // (a set needle is looked up as a frozenset: a set of small ints has
+      // none, PLib set.__contains__)
+      if(
+        is_python_set_type(container.type()) &&
+        builtin_operand_kind(item) == builtin_kindt::SET)
+        cmp = op == "In" ? exprt{false_exprt{}} : exprt{true_exprt{}};
+      else if(is_python_set_type(container.type()))
       {
         member_exprt bm{container, "bitmap", unsignedbv_typet{64}};
         member_exprt off{container, "offset", signedbv_typet{64}};
@@ -4032,10 +4172,29 @@ exprt python_convertert::convert_compare(const jsont &expr)
           }
         }
         // DICT branch — only attempt when item is a string-typed
-        // value (constant or python_string). For non-string
-        // items, we don't know the dict's key type so default
-        // to false.
-        exprt dict_membership = false_exprt{};
+        // value (constant or python_string). For other items the
+        // dict's key layout is not known here: some answer (false was
+        // a false proof: `1 in d` of a tagged {1: 2}).
+        auto some_answer = [&]() -> exprt
+        {
+          static unsigned tagged_in_nd = 0;
+          const irep_idt nd_id{
+            qualify_name("__tagged_in_nd_" + std::to_string(tagged_in_nd++))};
+          symbolt nds{nd_id, bool_typet{}, "python"};
+          nds.base_name = id2string(nd_id);
+          nds.is_lvalue = true;
+          nds.is_state_var = true;
+          nds.is_static_lifetime = current_function.empty();
+          symbol_table.add(nds);
+          const symbol_exprt v = symbol_table.lookup_ref(nd_id).symbol_expr();
+          pending_checks.push_back(code_frontend_assignt{
+            v, side_effect_expr_nondett{bool_typet{}, source_locationt{}}});
+          return v;
+        };
+        exprt dict_membership = is_python_string_type(item.type()) ||
+                                    extract_string_value(item).has_value()
+                                  ? exprt{false_exprt{}}
+                                  : some_answer();
         if(
           is_python_string_type(item.type()) ||
           extract_string_value(item).has_value())
@@ -4075,6 +4234,10 @@ exprt python_convertert::convert_compare(const jsont &expr)
         }
         // STR branch — substring check via string solver.
         exprt str_contains = false_exprt{};
+        // (a tagged needle: its str; another runtime type raises
+        // TypeError, builtin_comparison_type_error)
+        if(is_python_value_type(item.type()))
+          item = python_value_str(evaluate_once(item));
         if(
           is_python_string_type(item.type()) ||
           extract_string_value(item).has_value())

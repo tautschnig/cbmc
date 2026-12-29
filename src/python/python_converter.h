@@ -3746,6 +3746,17 @@ private:
     UNKNOWN
   };
   builtin_kindt builtin_operand_kind(const exprt &e) const;
+  /// PLR 6.10.1, 6.10.2: the condition under which the comparison \p op
+  /// (an ast comparison operator name) of \p left and \p right raises
+  /// TypeError by the built-in types' rules: an ordering of types that do
+  /// not define it, `in` of a container that is not one (a number, None),
+  /// of a str with a needle that is not a str, of a set or dict with an
+  /// unhashable needle. Over the runtime types of tagged operands; false
+  /// for instances and representations of unknown type.
+  exprt builtin_comparison_type_error(
+    const std::string &op,
+    const exprt &left,
+    const exprt &right);
   /// Whether the built-in types \p l and \p r define the binary operator
   /// \p op (an ast operator name: their number and sequence methods, PLR
   /// 3.3.8, 6.7-6.9). For any other pair of built-in types the operator

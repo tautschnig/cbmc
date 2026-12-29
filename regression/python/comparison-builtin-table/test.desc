@@ -1,0 +1,16 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 6.10.1, 6.10.2: the built-in types' comparisons by one table
+(builtin_comparison_type_error): an ordering of types that do not define
+it raises TypeError (`{1: 2} < {1: 2}`), `in` of a number is a TypeError,
+of a str needs a str needle, of a set or dict needs a hashable needle (a
+set needle in a set is looked up as a frozenset); `==` of values of
+different kinds is False (`True == (1,)`). The negations of lines 22 and
+23 were proven at 43e67a737c5 and before this change (false proofs).
