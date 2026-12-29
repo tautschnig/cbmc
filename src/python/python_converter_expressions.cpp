@@ -4476,6 +4476,86 @@ exprt python_convertert::emit_getattr_fallback(
 
 // PLR §6.3.1: Attribute references
 // "An attribute reference is a primary followed by a period and a name."
+exprt python_convertert::class_storage_read(
+  const exprt &object,
+  const std::string &static_cls,
+  const std::string &attr,
+  const typet &t)
+{
+  const auto owner = mro_owner_class_object(static_cls, attr);
+  if(!owner)
+    return nil_exprt{};
+  const member_exprt own{*owner, attr, t};
+  // (a pointer-held class attribute keeps the static owner's storage: the
+  // field-reference handling of convert_attribute reads a member)
+  if(
+    t.id() == ID_pointer || class_types.count(static_cls) == 0 ||
+    !class_types.at(static_cls).has_component("__class_tag"))
+    return own;
+  // (bound by resolve_class_storage_reads: the subclasses of static_cls are
+  // not all known yet)
+  exprt ph{irep_idt{"python_class_storage_read"}, t, {object, own}};
+  ph.set(irep_idt{"static_cls"}, irep_idt{static_cls});
+  ph.set(irep_idt{"attr"}, irep_idt{attr});
+  return ph;
+}
+
+void python_convertert::resolve_class_storage_reads()
+{
+  static const irep_idt ph_id{"python_class_storage_read"};
+  std::function<void(exprt &)> walk = [&](exprt &e)
+  {
+    for(auto &op : e.operands())
+      walk(op);
+    if(e.id() != ph_id || e.operands().size() != 2)
+      return;
+    const std::string static_cls = e.get_string(irep_idt{"static_cls"});
+    const std::string attr = e.get_string(irep_idt{"attr"});
+    const exprt object = e.operands()[0];
+    exprt result = e.operands()[1];
+    const typet t = e.type();
+    const auto owner = mro_owner_class_object(static_cls, attr);
+    const exprt tag = member_exprt{object, "__class_tag", signedbv_typet{32}};
+    for(const auto &[c, tid] : class_tag_ids)
+    {
+      if(c == static_cls || class_types.count(c) == 0 || !owner)
+        continue;
+      const auto mi = class_mro.find(c);
+      if(
+        mi == class_mro.end() ||
+        std::find(mi->second.begin(), mi->second.end(), static_cls) ==
+          mi->second.end())
+        continue;
+      const auto oc = mro_owner_class_object(c, attr);
+      if(!oc || oc->get_identifier() == owner->get_identifier())
+        continue;
+      const struct_typet &cst = class_types.at(c);
+      const exprt is_c =
+        equal_exprt{tag, from_integer(tid, signedbv_typet{32})};
+      // (an override of another type: some value of the slot's type, the
+      // override's own value not representable there)
+      if(!cst.has_component(attr) || cst.get_component(attr).type() != t)
+        result = if_exprt{
+          is_c, side_effect_expr_nondett{t, source_locationt{}}, result};
+      else
+        result = if_exprt{is_c, member_exprt{*oc, attr, t}, result};
+    }
+    e = result;
+  };
+  std::vector<irep_idt> bodies;
+  // (every value: function bodies, and initial values that may read a
+  // class attribute)
+  for(const auto &sp : symbol_table.symbols)
+    if(sp.second.mode == "python" && sp.second.value.is_not_nil())
+      bodies.push_back(sp.first);
+  for(const auto &id : bodies)
+  {
+    exprt body = symbol_table.lookup_ref(id).value;
+    walk(body);
+    symbol_table.get_writeable_ref(id).value = std::move(body);
+  }
+}
+
 exprt python_convertert::convert_attribute(const jsont &expr)
 {
   // PLR 7.8, 3.3: the attributes of a caught exception the model does not
@@ -4932,8 +5012,9 @@ exprt python_convertert::convert_attribute_impl(const jsont &expr)
             member_exprt instance_v{deref, attr, st.get_component(attr).type()};
             member_exprt shadow_raw{deref, shadow_name, c_bool_typet{8}};
             typecast_exprt shadow_flag{shadow_raw, bool_typet{}};
-            member_exprt class_v{
-              *mro_owner, attr, st.get_component(attr).type()};
+            // (the storage of the instance's own class along its MRO)
+            exprt class_v = class_storage_read(
+              deref, cls_name, attr, st.get_component(attr).type());
             // §11: a bare-annotation field with no class default and
             // no definite __init__ assignment is unbound until the
             // instance writes it — reading it unshadowed is an
@@ -5058,7 +5139,9 @@ exprt python_convertert::convert_attribute_impl(const jsont &expr)
           member_exprt instance_v{value, attr, st.get_component(attr).type()};
           member_exprt shadow_raw{value, shadow_name, c_bool_typet{8}};
           typecast_exprt shadow_flag{shadow_raw, bool_typet{}};
-          member_exprt class_v{*mro_owner, attr, st.get_component(attr).type()};
+          // (the storage of the object's own class along its MRO)
+          exprt class_v = class_storage_read(
+            value, cls_name, attr, st.get_component(attr).type());
           // §11: see pointer-receiver branch above.
           auto ae_it = class_attrerror_fields.find(cls_name);
           if(ae_it != class_attrerror_fields.end() && ae_it->second.count(attr))

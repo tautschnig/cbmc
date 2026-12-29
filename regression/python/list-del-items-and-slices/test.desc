@@ -1,0 +1,14 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 7.5, 6.3.2: `del xs[i]` counts a negative index from the end and
+raises IndexError out of range, `del xs[i:j]` removes the slice (as
+`xs[i:j] = []`); an extended slice is reported as not encoded. The index
+was used raw and a slice as an index: the negations of every assertion
+were proven at 43e67a737c5 and before this change (false proofs).

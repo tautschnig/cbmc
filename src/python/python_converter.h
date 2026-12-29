@@ -5311,6 +5311,21 @@ public:
   /// ternary, direct `Class.attr` reads on the class object
   /// symbol. Instance-level attrs (always class-instance-
   /// only) bypass this and use the local struct field.
+  /// PLR 3.3.2, 9.4: the class attribute \p attr (of type \p t in the
+  /// struct of \p static_cls) of the object \p object (a struct of that
+  /// type, an instance or a class object): the storage of the class that
+  /// owns it along the MRO of the object's class, read by the object's
+  /// __class_tag (a subclass overriding it has its own storage). nil when
+  /// \p static_cls has no owner of \p attr.
+  exprt class_storage_read(
+    const exprt &object,
+    const std::string &static_cls,
+    const std::string &attr,
+    const typet &t);
+  /// Replace the class-storage reads class_storage_read left to be bound
+  /// once every class is known (a method of a class is converted before its
+  /// subclasses are defined) in every converted body.
+  void resolve_class_storage_reads();
   std::optional<symbol_exprt> mro_owner_class_object(
     const std::string &class_name,
     const std::string &attr) const;

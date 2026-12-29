@@ -680,9 +680,82 @@ codet python_convertert::convert_statement_body(const jsont &stmt)
             emit_conditional_exception(true_exprt{}, "TypeError");
             continue;
           }
+          // PLR 7.5: `del xs[i:j]` removes the slice, as `xs[i:j] = []`
+          // does; an extended slice (a step) is not encoded here
+          if(
+            !obj.is_nil() && is_python_list_type(obj.type()) &&
+            is_node_type(json_member(target, "slice"), "Slice"))
+          {
+            const jsont &sl = json_member(target, "slice");
+            const jsont &step = json_member(sl, "step");
+            const bool unit_step =
+              step.is_null() || (is_node_type(step, "Constant") &&
+                                 json_member(step, "value").is_number() &&
+                                 json_member(step, "value").value == "1");
+            if(!unit_step)
+            {
+              source_locationt nloc = loc;
+              nloc.set_property_class("python-not-encoded");
+              nloc.set_comment("del of an extended slice of a list");
+              code_assertt na{false_exprt{}};
+              na.add_source_location() = nloc;
+              del_block.add(std::move(na));
+              continue;
+            }
+            json_objectt empty;
+            empty["_type"] = json_stringt("List");
+            empty["elts"] = json_arrayt{};
+            json_objectt lctx;
+            lctx["_type"] = json_stringt("Load");
+            empty["ctx"] = lctx;
+            jsont store_target = target;
+            json_objectt sctx;
+            sctx["_type"] = json_stringt("Store");
+            to_json_object(store_target)["ctx"] = sctx;
+            json_objectt an;
+            an["_type"] = json_stringt("Assign");
+            json_arrayt tgts;
+            tgts.push_back(store_target);
+            an["targets"] = tgts;
+            an["value"] = empty;
+            for(const char *k :
+                {"lineno", "col_offset", "end_lineno", "end_col_offset"})
+              if(!json_member(stmt, k).is_null())
+              {
+                an[k] = json_member(stmt, k);
+                to_json_object(an["value"])[k] = json_member(stmt, k);
+              }
+            synthetic_nodes.push_back(an);
+            for(auto &c : pending_checks)
+              del_block.add(std::move(c));
+            pending_checks.clear();
+            del_block.add(convert_statement(synthetic_nodes.back()));
+            continue;
+          }
           if(!obj.is_nil() && is_python_list_type(obj.type()))
           {
             exprt idx = convert_expression(json_member(target, "slice"));
+            // PLR 6.3.2, 7.5: a negative index counts from the end; an
+            // index out of range raises IndexError (the shift read the raw
+            // index: `del xs[-1]` removed nothing)
+            {
+              const signedbv_typet i64{64};
+              if(idx.type() != i64)
+                idx = typecast_exprt::conditional_cast(idx, i64);
+              const member_exprt len{obj, "length", i64};
+              idx = evaluate_once(if_exprt{
+                binary_relation_exprt{idx, ID_lt, from_integer(0, i64)},
+                plus_exprt{idx, len},
+                idx});
+              emit_conditional_exception(
+                or_exprt{
+                  binary_relation_exprt{idx, ID_lt, from_integer(0, i64)},
+                  binary_relation_exprt{idx, ID_ge, len}},
+                "IndexError");
+              for(auto &c : pending_checks)
+                del_block.add(std::move(c));
+              pending_checks.clear();
+            }
             const auto &list_st = to_struct_type(obj.type());
             const auto &data_type =
               to_array_type(list_st.components()[1].type());
