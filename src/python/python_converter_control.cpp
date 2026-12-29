@@ -1976,6 +1976,13 @@ codet python_convertert::convert_for_paths(const jsont &stmt)
   // for a non-Optional annotation, and Optional[T] = None
   // defaults already bind to per-type empty markers
   // (length=0) which iterate to zero iterations naturally.
+  // PLR 3.2, 8.3: iterating None raises TypeError (--python-check-iter-none
+  // reports it as a type-error property instead)
+  if(!python_check_iter_none && is_python_none_constant(iterable))
+    emit_conditional_exception(true_exprt{}, "TypeError");
+  else if(!python_check_iter_none && is_python_value_type(iterable.type()))
+    emit_conditional_exception(
+      python_value_is(iterable, python_type_tagt::NONE), "TypeError");
   if(python_check_iter_none && is_python_none_constant(iterable))
   {
     source_locationt tloc = loc;

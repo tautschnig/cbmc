@@ -1424,6 +1424,15 @@ std::optional<exprt> python_convertert::try_builtin_call_impl(
         // Tagged union: dispatch on tag
         if(is_python_value_type(arg.type()))
         {
+          // PLR 3.3.7: a number or None has no len()
+          emit_conditional_exception(
+            disjunction(
+              {python_value_is(arg, python_type_tagt::INT),
+               python_value_is(arg, python_type_tagt::FLOAT),
+               python_value_is(arg, python_type_tagt::BOOL),
+               python_value_is(arg, python_type_tagt::COMPLEX),
+               python_value_is(arg, python_type_tagt::NONE)}),
+            "TypeError");
           exprt str_len = native_or_member_string_length(python_value_str(arg));
           if(str_len.type() != python_int_type())
             str_len = safe_typecast(str_len, python_int_type());
@@ -4600,7 +4609,15 @@ std::optional<exprt> python_convertert::try_builtin_call_impl(
                                et.id() == ID_bool || et.id() == ID_fixedbv;
           if(!numeric && !is_python_value_type(et))
           {
-            emit_conditional_exception(true_exprt{}, "TypeError");
+            // (an empty sequence adds nothing: sum is the start, 0)
+            const exprt nonempty =
+              binary_relation_exprt{length, ID_gt, sum_start};
+            emit_conditional_exception(nonempty, "TypeError");
+            if(as_array(args).size() == 1)
+              return if_exprt{
+                nonempty,
+                side_effect_expr_nondett{python_int_type(), get_location(expr)},
+                from_integer(0, python_int_type())};
             return side_effect_expr_nondett{
               python_int_type(), get_location(expr)};
           }
@@ -7298,13 +7315,14 @@ std::optional<exprt> python_convertert::try_builtin_call_impl(
             const typet &elem_t_mm = data_t_mm.element_type();
             bool elem_is_value_mm = is_python_value_type(elem_t_mm);
             typet acc_type = elem_is_value_mm ? python_int_type() : elem_t_mm;
-            // str and tuple elements: the reduction with the ordering of
-            // python_order_compare (PLR 6.10.1; min/max return the first
-            // least/greatest element).
+            // str, tuple and tagged elements: the reduction with the
+            // ordering of python_order_compare (PLR 6.10.1; min/max return
+            // the first least/greatest element; tagged elements read as ints
+            // gave an int for a list of strs)
             if(
-              !elem_is_value_mm && (is_python_string_type(elem_t_mm) ||
-                                    is_python_string_handle_type(elem_t_mm) ||
-                                    is_python_tuple_type(elem_t_mm)))
+              elem_is_value_mm || is_python_string_type(elem_t_mm) ||
+              is_python_string_handle_type(elem_t_mm) ||
+              is_python_tuple_type(elem_t_mm))
             {
               member_exprt llen{arg, "length", signedbv_typet{64}};
               member_exprt ldata{arg, "data", data_t_mm};
@@ -7893,6 +7911,49 @@ python_convertert::iterable_view(const exprt &v, const std::string &func_name)
       return std::nullopt;
     return l;
   }
+  // PLR 3.2: iterating a dict gives its keys, a str its characters (for
+  // the handlers that read lists: their min, max, sum, ... was some value)
+  static const std::set<std::string> list_readers = {
+    "sum",
+    "sorted",
+    "any",
+    "all",
+    "min",
+    "max",
+    "enumerate",
+    "zip",
+    "list",
+    "tuple",
+    "reversed"};
+  if(is_python_dict_type(v.type()) && list_readers.count(func_name) != 0)
+    return dict_keys_list(v, source_locationt{});
+  if(is_python_string_type(v.type()) && list_readers.count(func_name) != 0)
+  {
+    std::optional<std::string> sv = extract_string_value(v);
+    if(!sv.has_value() && v.id() == ID_symbol)
+    {
+      const auto it = string_constants.find(to_symbol_expr(v).get_identifier());
+      if(it != string_constants.end())
+        sv = it->second;
+    }
+    if(sv.has_value() && sv->size() <= PYTHON_MAX_LIST_LENGTH)
+    {
+      std::vector<exprt> chars;
+      for(const char ch : *sv)
+        chars.push_back(python_string_literal(std::string(1, ch)));
+      const typet elem =
+        chars.empty() ? typet{python_string_type()} : chars.front().type();
+      struct_typet list_type = python_list_type(elem);
+      const auto &data_type = to_array_type(list_type.components()[1].type());
+      const std::size_t n = chars.size();
+      while(chars.size() < PYTHON_MAX_LIST_LENGTH)
+        chars.push_back(safe_zero(data_type.element_type()));
+      return struct_exprt{
+        {from_integer(static_cast<long long>(n), signedbv_typet{64}),
+         build_list_data(std::move(chars), data_type)},
+        list_type};
+    }
+  }
   // A tagged value: a list or a tuple (box_tuple) is read through the list
   // slot; a number (or None, under --python-check-iter-none) raises
   // TypeError; any other iterable (a str, dict, set, instance) gives some
@@ -7920,10 +7981,27 @@ python_convertert::iterable_view(const exprt &v, const std::string &func_name)
     or_exprt{
       python_value_is(v, python_type_tagt::BOOL),
       python_value_is(v, python_type_tagt::COMPLEX)}};
-  if(python_check_iter_none)
-    not_iterable =
-      or_exprt{not_iterable, python_value_is(v, python_type_tagt::NONE)};
+  // (PLR 3.2: None is not iterable, a TypeError whatever the options)
+  not_iterable =
+    or_exprt{not_iterable, python_value_is(v, python_type_tagt::NONE)};
   emit_conditional_exception(not_iterable, "TypeError");
+  // A tagged str, dict or set: its characters, keys or elements are not
+  // read here (some list of unconstrained values was both imprecise and
+  // costly, unconstrained strs for the string solver): not encoded
+  {
+    source_locationt nloc = current_statement_location;
+    nloc.set_property_class("python-not-encoded");
+    nloc.set_comment("a builtin iterating a runtime-typed str, dict or set");
+    const exprt other = not_exprt{disjunction(
+      {python_value_is(v, python_type_tagt::STR),
+       python_value_is(v, python_type_tagt::DICT),
+       python_value_is(v, python_type_tagt::SET)})};
+    code_assertt na{other};
+    na.add_source_location() = nloc;
+    pending_checks.push_back(std::move(na));
+    // (the path is cut: the view below would be some list)
+    pending_checks.push_back(code_assumet{other});
+  }
   const typet lt = python_list_type(python_value_type());
   static unsigned view_ctr = 0;
   const std::string tn = "__iterable_view_" + std::to_string(view_ctr++);

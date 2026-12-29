@@ -1,0 +1,13 @@
+CORE
+main.py
+
+^EXIT=10$
+^SIGNAL=0$
+^\[python-not-encoded\.\d+\] file main.py line 3 a builtin iterating a runtime-typed str, dict or set: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+A built-in iterating a tagged str, dict or set read some list of
+unconstrained values: imprecise, and costly for the string solver (a
+battery's cases timed out). Such an iteration is reported as not encoded.
