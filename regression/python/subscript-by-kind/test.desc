@@ -1,0 +1,15 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 6.3.2: a subscription by the types of the value and the key: a set is
+not subscriptable, a sequence (list, tuple, str) takes no str key, a
+slice is no key of a dict (KeyError), an int index of a str beyond its
+length raises IndexError (a slice clamps); enumerate of a set of small
+ints numbers its elements in increasing order. The negations of lines 20
+and 22 were proven at 43e67a737c5 and before this change (false proofs).

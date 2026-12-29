@@ -846,6 +846,12 @@ exprt python_convertert::convert_subscript_of(const jsont &expr, exprt value)
     pending_checks.push_back(raise_if(true_exprt{}, "TypeError"));
     return side_effect_expr_nondett{python_value_type(), get_location(expr)};
   }
+  // PLR 3.2: a set is not subscriptable (`s[0]` read the bitmap as a list)
+  if(builtin_operand_kind(value) == builtin_kindt::SET)
+  {
+    pending_checks.push_back(raise_if(true_exprt{}, "TypeError"));
+    return side_effect_expr_nondett{python_value_type(), get_location(expr)};
+  }
 
   // PLR §3.3.1: custom __getitem__ dunder on class
   // instances. 'obj[key]' dispatches to
@@ -2951,6 +2957,51 @@ exprt python_convertert::convert_subscript_of(const jsont &expr, exprt value)
     const bool int_slice =
       slice.type().id() == ID_signedbv || slice.type().id() == ID_unsignedbv ||
       slice.type().id() == ID_integer || slice.type() == python_int_type();
+    // PLR 6.3.2: by the runtime type of the value and of the key: a str key
+    // of a sequence raises TypeError; an int (or slice) key of a dict is
+    // looked up in a dict whose key layout is not known here (it may
+    // raise KeyError; it gave some value); an int index of a str beyond
+    // its length raises IndexError
+    {
+      const bool str_key = is_python_string_type(slice.type()) ||
+                           extract_string_value(slice).has_value();
+      const bool slice_key = is_node_type(json_member(expr, "slice"), "Slice");
+      if(str_key)
+        emit_conditional_exception(
+          or_exprt{
+            python_value_is_sequence(value),
+            python_value_is(value, python_type_tagt::STR)},
+          "TypeError");
+      if(int_slice && !slice_key)
+        emit_conditional_exception(
+          and_exprt{
+            python_value_is(value, python_type_tagt::DICT),
+            side_effect_expr_nondett{bool_typet{}, get_location(expr)}},
+          "KeyError");
+      // (PLR 3.2: a slice is no key of a dict the model holds, 3.12 hashes
+      // slices)
+      if(slice_key)
+        emit_conditional_exception(
+          python_value_is(value, python_type_tagt::DICT), "KeyError");
+      // (a slice never raises IndexError)
+      if(int_slice && !slice_key)
+      {
+        const signedbv_typet i64{64};
+        exprt slen = native_or_member_string_length(python_value_str(value));
+        if(slen.type() != i64)
+          slen = typecast_exprt{slen, i64};
+        const exprt idx =
+          slice.type() == i64 ? slice : typecast_exprt{slice, i64};
+        emit_conditional_exception(
+          and_exprt{
+            python_value_is(value, python_type_tagt::STR),
+            or_exprt{
+              binary_relation_exprt{idx, ID_ge, slen},
+              binary_relation_exprt{
+                plus_exprt{idx, slen}, ID_lt, from_integer(0, i64)}}},
+          "IndexError");
+      }
+    }
     if(int_slice)
     {
       exprt list_val = python_value_list(value);

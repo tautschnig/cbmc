@@ -3710,6 +3710,30 @@ std::optional<exprt> python_convertert::try_builtin_call_impl(
           return struct_exprt{
             {alen, build_list_data(std::move(rev), ldata_t)}, arg.type()};
         }
+        // (a set held in a list: the list of its elements is a list, not
+        // the set; a new object)
+        const std::string ck = container_kind_through_pointer(arg);
+        if(ck == "set" || ck == "frozenset")
+        {
+          static unsigned los_ctr = 0;
+          const std::string tn = "__list_of_set_" + std::to_string(los_ctr++);
+          const irep_idt tid{qualify_name(tn)};
+          symbolt ts{tid, arg.type(), "python"};
+          ts.base_name = tn;
+          ts.is_lvalue = true;
+          ts.is_state_var = true;
+          ts.is_static_lifetime = current_function.empty();
+          symbol_table.add(ts);
+          const symbol_exprt t = symbol_table.lookup_ref(tid).symbol_expr();
+          exprt v = arg;
+          v.set("#python_set_semantic", false);
+          v.set("#python_frozenset", false);
+          pending_checks.push_back(code_frontend_assignt{t, v});
+          container_kinds[tid] = "list";
+          exprt r = t;
+          r.set("#python_list_display", true);
+          return r;
+        }
         return arg;
       }
       // list(<dict>) / reversed(<dict>): PLR 6.2.5 + 4.7 -- iterating
@@ -7927,6 +7951,60 @@ python_convertert::iterable_view(const exprt &v, const std::string &func_name)
     "reversed"};
   if(is_python_dict_type(v.type()) && list_readers.count(func_name) != 0)
     return dict_keys_list(v, source_locationt{});
+  // a set of small ints: its elements in increasing order (CPython's order
+  // for them; `reversed` of a set is a TypeError, its own handler)
+  if(
+    is_python_set_type(v.type()) && list_readers.count(func_name) != 0 &&
+    func_name != "reversed")
+  {
+    const typet lt = python_list_type(python_int_type());
+    const auto &data_t =
+      to_array_type(to_struct_type(lt).components()[1].type());
+    static unsigned bsl_ctr = 0;
+    const std::string tn = "__set_elements_" + std::to_string(bsl_ctr++);
+    const irep_idt tid{qualify_name(tn)};
+    symbolt ts{tid, lt, "python"};
+    ts.base_name = tn;
+    ts.is_lvalue = true;
+    ts.is_state_var = true;
+    ts.is_static_lifetime = current_function.empty();
+    symbol_table.add(ts);
+    const symbol_exprt l = symbol_table.lookup_ref(tid).symbol_expr();
+    const signedbv_typet i64{64};
+    const member_exprt len{l, "length", i64};
+    const member_exprt data{l, "data", data_t};
+    const exprt s = evaluate_once(v);
+    const member_exprt bm{s, "bitmap", unsignedbv_typet{64}};
+    const member_exprt off{s, "offset", i64};
+    pending_checks.push_back(code_frontend_assignt{len, from_integer(0, i64)});
+    for(int k = 0; k < 64; ++k)
+    {
+      const exprt bit = notequal_exprt{
+        bitand_exprt{
+          lshr_exprt{bm, from_integer(k, unsignedbv_typet{64})},
+          from_integer(1, unsignedbv_typet{64})},
+        from_integer(0, unsignedbv_typet{64})};
+      code_blockt add;
+      // (more elements than the list holds: the model bound)
+      source_locationt aloc = current_statement_location;
+      aloc.set_property_class("python-model-bound");
+      aloc.set_comment("container capacity exceeded (verifier model bound)");
+      const exprt fits = binary_relation_exprt{
+        len, ID_lt, from_integer(PYTHON_MAX_LIST_LENGTH, i64)};
+      code_assertt a{fits};
+      a.add_source_location() = aloc;
+      add.add(std::move(a));
+      add.add(code_assumet{fits});
+      add.add(code_frontend_assignt{
+        index_exprt{data, len},
+        typecast_exprt::conditional_cast(
+          plus_exprt{from_integer(k, i64), off}, python_int_type())});
+      add.add(
+        code_frontend_assignt{len, plus_exprt{len, from_integer(1, i64)}});
+      pending_checks.push_back(code_ifthenelset{bit, std::move(add)});
+    }
+    return exprt{l};
+  }
   if(is_python_string_type(v.type()) && list_readers.count(func_name) != 0)
   {
     std::optional<std::string> sv = extract_string_value(v);
