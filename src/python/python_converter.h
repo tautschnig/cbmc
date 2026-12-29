@@ -936,6 +936,15 @@ private:
   /// has one. Stored explicitly because closure captures are appended
   /// after *args, so its position isn't always last.
   std::map<irep_idt, std::size_t> function_vararg_index;
+  /// The *args parameters no statement of their function rebinds: a tuple
+  /// held as a list (PLR 8.7), their container kind "tuple".
+  std::set<irep_idt> tuple_vararg_params;
+  /// Record \p id, the *args parameter \p name of the function \p def,
+  /// in tuple_vararg_params when the body never binds the name.
+  void note_vararg_param(
+    const irep_idt &id,
+    const std::string &name,
+    const jsont &def);
   /// Call-site signature validation metadata, recorded only for
   /// locally-defined, undecorated functions (an exact signature).
   /// `function_max_positional` is the count of positional-or-keyword

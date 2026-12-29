@@ -897,6 +897,31 @@ exprt python_convertert::convert_compare(const jsont &expr)
         continue;
       }
       using K = builtin_kindt;
+      // (a tuple held as a list, *args, compares with a tuple as the list
+      // of the tuple's elements)
+      if(op == "Eq" || op == "NotEq")
+      {
+        auto list_tuple = [&](const exprt &e)
+        {
+          return is_python_list_type(e.type()) &&
+                 builtin_operand_kind(e) == K::TUPLE;
+        };
+        auto struct_tuple = [&](const exprt &e) {
+          return is_python_tuple_type(e.type()) && e.type().id() == ID_struct;
+        };
+        if(list_tuple(current_left) && struct_tuple(right))
+        {
+          const exprt l = tuple_as_list(right);
+          if(l.is_not_nil())
+            right = l;
+        }
+        else if(list_tuple(right) && struct_tuple(current_left))
+        {
+          const exprt l = tuple_as_list(current_left);
+          if(l.is_not_nil())
+            current_left = l;
+        }
+      }
       const K lk = builtin_operand_kind(current_left),
               rk = builtin_operand_kind(right);
       auto family = [](K k)

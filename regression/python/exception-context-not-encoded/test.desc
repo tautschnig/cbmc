@@ -1,0 +1,15 @@
+CORE
+main.py
+
+^EXIT=10$
+^SIGNAL=0$
+^\[python-not-encoded\.\d+\] file main.py line 8 an attribute of a caught exception the model does not keep: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+PLR 7.8: an exception raised while another is handled has it as its
+__context__, which the model does not keep. It was some definite value:
+`isinstance(e.__context__, KeyError)` was false (a false proof, not at
+43e67a737c5). Reading __context__, __traceback__, __suppress_context__ or
+__notes__ of a caught exception is reported as not encoded.

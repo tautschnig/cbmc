@@ -1,0 +1,16 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 6.3.4, 8.7: binding a call's arguments: a callee with *args still
+needs its named positionals and takes each once (the check skipped such
+callees), the keys of a `**{...}` display of str constants are keywords
+(a missing keyword-only argument, a positional-only one by name: a
+TypeError), and *args is a tuple, held as a list (isinstance, ==, inside
+a tuple display). The negations of lines 34 and 36 were proven at
+43e67a737c5 and before this change, of line 35 before it (false proofs).

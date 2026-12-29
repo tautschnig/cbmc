@@ -1934,6 +1934,7 @@ codet python_convertert::convert_function_def(const jsont &stmt)
     code_typet::parametert p{va_type};
     p.set_identifier("python::" + qualified_func_name + "::" + varargs_name);
     p.set_base_name(varargs_name);
+    note_vararg_param(p.get_identifier(), varargs_name, stmt);
     // PLR §8.7: record the index of the *args param so the call
     // site can locate it for packing/unpacking even when closure
     // captures are appended later.
@@ -6418,6 +6419,7 @@ codet python_convertert::convert_class_def(const jsont &stmt)
           p.set_identifier(
             "python::" + class_name + "::" + method_name + "::" + va_name);
           p.set_base_name(va_name);
+          note_vararg_param(p.get_identifier(), va_name, item);
           function_vararg_index[method_key] = parameters.size();
           parameters.push_back(p);
         }
@@ -8929,4 +8931,36 @@ python_convertert::split_symbolic_outer_subscript(const jsont &stmt)
   }
   block.add(std::move(chain));
   return std::optional<codet>{std::move(block)};
+}
+
+void python_convertert::note_vararg_param(
+  const irep_idt &id,
+  const std::string &name,
+  const jsont &def)
+{
+  bool bound = false;
+  std::function<void(const jsont &)> walk = [&](const jsont &n)
+  {
+    if(bound)
+      return;
+    if(n.is_array())
+    {
+      for(const auto &e : as_array(n))
+        walk(e);
+      return;
+    }
+    if(!n.is_object())
+      return;
+    if(
+      is_node_type(n, "Name") && json_string(json_member(n, "id")) == name &&
+      (is_node_type(json_member(n, "ctx"), "Store") ||
+       is_node_type(json_member(n, "ctx"), "Del")))
+      bound = true;
+    for(const auto &[k, v] : to_json_object(n))
+      if(v.is_object() || v.is_array())
+        walk(v);
+  };
+  walk(json_member(def, "body"));
+  if(!bound)
+    tuple_vararg_params.insert(id);
 }

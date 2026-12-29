@@ -234,6 +234,7 @@ python_convertert::builtin_operand_kind(const exprt &e) const
     const std::string k = container_kind_through_pointer(e);
     return k == "list"                      ? K::LIST
            : k == "set" || k == "frozenset" ? K::SET
+           : k == "tuple"                   ? K::TUPLE
                                             : K::UNKNOWN;
   }
   return K::UNKNOWN;

@@ -277,9 +277,9 @@ void python_convertert::validate_call_signature(
 
   // PLR §8.7: missing required positional argument, and "multiple
   // values for argument" (a param bound both by position and by
-  // keyword). Bail on *args-spread / **kwargs-spread (cannot count
-  // statically) and on a vararg callee.
-  if(!function_vararg_index.count(func_key))
+  // keyword). Bail on *args-spread / **kwargs-spread that cannot be
+  // counted statically. (A vararg callee binds its named positional
+  // parameters the same way: the extra positionals go to *args.)
   {
     auto rp = function_required_positional.find(func_key);
     const symbolt *fs = symbol_table.lookup(func_key);
@@ -317,8 +317,34 @@ void python_convertert::validate_call_signature(
           const jsont &an = json_member(kw, "arg");
           if(an.is_null())
           {
-            kw_spread = true;
-            break;
+            // (`**{"a": 1}`, a display of str constants: its keys)
+            const jsont &dv = json_member(kw, "value");
+            bool known = is_node_type(dv, "Dict");
+            if(known)
+              for(const auto &k : as_array(json_member(dv, "keys")))
+                known = known && is_node_type(k, "Constant") &&
+                        json_member(k, "value").is_string();
+            if(!known)
+            {
+              kw_spread = true;
+              break;
+            }
+            for(const auto &k : as_array(json_member(dv, "keys")))
+            {
+              const std::string kn = json_member(k, "value").value;
+              // (a positional-only parameter cannot be bound by name)
+              auto po = function_posonly_params.find(func_key);
+              if(
+                po != function_posonly_params.end() &&
+                po->second.count(kn) > 0 &&
+                !function_has_kwargs.count(func_key))
+              {
+                emit_conditional_exception(true_exprt{}, "TypeError");
+                return;
+              }
+              kw_names.insert(kn);
+            }
+            continue;
           }
           kw_names.insert(json_string(an));
         }
@@ -3226,10 +3252,33 @@ exprt python_convertert::convert_tuple(const jsont &expr)
     // boxed); another list or dict (a display, say) is boxed into an object
     // of its own, which every copy of the tuple refers to (held by value,
     // `x, y = t; x.append(1)` changed a copy).
+    // (a tuple held as a list, *args: boxed with the TUPLE tag)
+    const bool list_tuple = is_python_list_type(e.type()) &&
+                            builtin_operand_kind(e) == builtin_kindt::TUPLE;
     if(
       escaped_heap_object(e) || is_python_list_type(e.type()) ||
       is_python_dict_type(e.type()))
       e = wrap_value(e);
+    if(list_tuple)
+    {
+      static unsigned lt_ctr = 0;
+      const std::string tn = "__tuple_of_list_" + std::to_string(lt_ctr++);
+      const irep_idt tid{qualify_name(tn)};
+      symbolt ts{tid, python_value_type(), "python"};
+      ts.base_name = tn;
+      ts.is_lvalue = true;
+      ts.is_state_var = true;
+      ts.is_static_lifetime = current_function.empty();
+      symbol_table.add(ts);
+      const symbol_exprt t = symbol_table.lookup_ref(tid).symbol_expr();
+      pending_checks.push_back(code_frontend_assignt{t, e});
+      pending_checks.push_back(code_frontend_assignt{
+        python_value_tag(t),
+        from_integer(
+          static_cast<int>(python_type_tagt::TUPLE),
+          python_value_tag(t).type())});
+      e = t;
+    }
     element_types.push_back(e.type());
     elements.push_back(e);
   }
@@ -4429,6 +4478,27 @@ exprt python_convertert::emit_getattr_fallback(
 // "An attribute reference is a primary followed by a period and a name."
 exprt python_convertert::convert_attribute(const jsont &expr)
 {
+  // PLR 7.8, 3.3: the attributes of a caught exception the model does not
+  // keep (the exception being handled when it was raised, its traceback,
+  // its notes): some value of an unknown type (a definite one was false
+  // for `isinstance(e.__context__, KeyError)`)
+  {
+    static const std::set<std::string> unkept = {
+      "__context__", "__traceback__", "__suppress_context__", "__notes__"};
+    if(
+      unkept.count(json_string(json_member(expr, "attr"))) != 0 &&
+      caught_exception(json_member(expr, "value")) != nullptr)
+    {
+      source_locationt nloc = get_location(expr);
+      nloc.set_property_class("python-not-encoded");
+      nloc.set_comment(
+        "an attribute of a caught exception the model does not keep");
+      code_assertt na{false_exprt{}};
+      na.add_source_location() = nloc;
+      pending_checks.push_back(std::move(na));
+      return side_effect_expr_nondett{python_value_type(), get_location(expr)};
+    }
+  }
   // Native backend string-id handles: a read of a HANDLE-typed field
   // denotes the string strtab(h). One choke point instead of ~20 member
   // construction sites.

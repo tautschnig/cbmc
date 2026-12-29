@@ -58,6 +58,9 @@ std::string python_convertert::known_container_kind(const exprt &e) const
     const auto it = container_kinds.find(to_symbol_expr(e).get_identifier());
     if(it != container_kinds.end())
       return it->second;
+    // (PLR 8.7: *args is a tuple, held as a list)
+    if(tuple_vararg_params.count(to_symbol_expr(e).get_identifier()) != 0)
+      return "tuple";
   }
   return {};
 }

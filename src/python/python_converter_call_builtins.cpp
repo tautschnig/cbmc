@@ -8658,6 +8658,8 @@ exprt python_convertert::isinstance_of(
       et.id() == ID_unsignedbv && to_unsignedbv_type(et).get_width() == 8;
     // (a set of elements that are not small ints is held in a list)
     const std::string ck = container_kind_through_pointer(obj);
+    if(ck == "tuple")
+      return of_kind(value_kindt::TUPLE);
     if(ck == "set" || ck == "frozenset")
       return of_kind(ck == "set" ? value_kindt::SET : value_kindt::FROZENSET);
     return of_kind(bytes ? value_kindt::BYTES : value_kindt::LIST);
