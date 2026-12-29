@@ -787,7 +787,13 @@ std::optional<exprt> python_convertert::try_method_call(
             return true; // bytes / char pointer surrogate
           return false;
         };
-        if(!subj.is_nil() && !looks_like_string(subj.type()))
+        // (PLR 8.4: a TypeError the program may catch; uncaught, the
+        // property)
+        if(
+          !subj.is_nil() && !looks_like_string(subj.type()) &&
+          exception_is_caught("TypeError"))
+          emit_conditional_exception(true_exprt{}, "TypeError");
+        else if(!subj.is_nil() && !looks_like_string(subj.type()))
         {
           source_locationt tloc = get_location(expr);
           tloc.set_property_class("type-error");
@@ -795,9 +801,7 @@ std::optional<exprt> python_convertert::try_method_call(
             "re." + method_name + "() argument must be string or bytes");
           code_assertt te{false_exprt{}};
           te.add_source_location() = tloc;
-          code_blockt te_block;
-          te_block.add(std::move(te));
-          pending_checks.push_back(std::move(te_block));
+          pending_checks.push_back(std::move(te));
         }
         else if(
           python_raising_ops_check && !subj.is_nil() &&

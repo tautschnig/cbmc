@@ -74,6 +74,11 @@ exprt python_convertert::emit_listcomp_loop(
     for(const auto &c : as_array(ifs))
     {
       exprt cv = convert_expression(c);
+      // (the truth test's own checks, an instance's __bool__ call and its
+      // exceptions, belong to the condition)
+      exprt truth = nil_exprt{};
+      if(!cv.is_nil())
+        truth = cv.type() == bool_typet{} ? cv : python_truthiness(cv);
       std::vector<codet> cc;
       cc.swap(pending_checks);
       if(!cc.empty())
@@ -86,12 +91,8 @@ exprt python_convertert::emit_listcomp_loop(
         else
           cond_checks.push_back(code_ifthenelset{cond, std::move(b)});
       }
-      if(!cv.is_nil())
-      {
-        const exprt truth =
-          cv.type() == bool_typet{} ? cv : python_truthiness(cv);
+      if(truth.is_not_nil())
         cond = (cond == true_exprt{}) ? truth : exprt{and_exprt{cond, truth}};
-      }
     }
   saved.swap(pending_checks);
   if(previous.has_value())

@@ -1907,21 +1907,9 @@ std::optional<exprt> python_convertert::try_builtin_call_impl(
       exprt arg = convert_expression(*as_array(args).begin());
       if(!arg.is_nil())
       {
-        // Check for __bool__ dunder
-        if(arg.type().id() == ID_struct)
-        {
-          std::string tag = id2string(to_struct_type(arg.type()).get_tag());
-          std::string cls =
-            tag.substr(0, 13) == "python_class_" ? tag.substr(13) : tag;
-          irep_idt bid{"python::" + cls + "::__bool__"};
-          const symbolt *bsym = symbol_table.lookup(bid);
-          if(bsym != nullptr)
-            return side_effect_expr_function_callt{
-              bsym->symbol_expr(),
-              {address_of_exprt{arg}},
-              bool_typet{},
-              get_location(expr)};
-        }
+        // (an instance: __bool__ or __len__ by python_truthiness, along the
+        // MRO, with their result rules; a call typed bool here did not
+        // match the method's return type)
         return python_truthiness(arg);
       }
     }
@@ -7919,6 +7907,55 @@ exprt python_convertert::string_of_float(
   return result;
 }
 
+exprt python_convertert::bitmap_set_elements(const exprt &v)
+{
+  const typet lt = python_list_type(python_int_type());
+  const auto &data_t = to_array_type(to_struct_type(lt).components()[1].type());
+  static unsigned bsl_ctr = 0;
+  const std::string tn = "__set_elements_" + std::to_string(bsl_ctr++);
+  const irep_idt tid{qualify_name(tn)};
+  symbolt ts{tid, lt, "python"};
+  ts.base_name = tn;
+  ts.is_lvalue = true;
+  ts.is_state_var = true;
+  ts.is_static_lifetime = current_function.empty();
+  symbol_table.add(ts);
+  const symbol_exprt l = symbol_table.lookup_ref(tid).symbol_expr();
+  const signedbv_typet i64{64};
+  const member_exprt len{l, "length", i64};
+  const member_exprt data{l, "data", data_t};
+  const exprt s = evaluate_once(v);
+  const member_exprt bm{s, "bitmap", unsignedbv_typet{64}};
+  const member_exprt off{s, "offset", i64};
+  pending_checks.push_back(code_frontend_assignt{len, from_integer(0, i64)});
+  for(int k = 0; k < 64; ++k)
+  {
+    const exprt bit = notequal_exprt{
+      bitand_exprt{
+        lshr_exprt{bm, from_integer(k, unsignedbv_typet{64})},
+        from_integer(1, unsignedbv_typet{64})},
+      from_integer(0, unsignedbv_typet{64})};
+    code_blockt add;
+    // (more elements than the list holds: the model bound)
+    source_locationt aloc = current_statement_location;
+    aloc.set_property_class("python-model-bound");
+    aloc.set_comment("container capacity exceeded (verifier model bound)");
+    const exprt fits = binary_relation_exprt{
+      len, ID_lt, from_integer(PYTHON_MAX_LIST_LENGTH, i64)};
+    code_assertt a{fits};
+    a.add_source_location() = aloc;
+    add.add(std::move(a));
+    add.add(code_assumet{fits});
+    add.add(code_frontend_assignt{
+      index_exprt{data, len},
+      typecast_exprt::conditional_cast(
+        plus_exprt{from_integer(k, i64), off}, python_int_type())});
+    add.add(code_frontend_assignt{len, plus_exprt{len, from_integer(1, i64)}});
+    pending_checks.push_back(code_ifthenelset{bit, std::move(add)});
+  }
+  return exprt{l};
+}
+
 std::optional<exprt>
 python_convertert::iterable_view(const exprt &v, const std::string &func_name)
 {
@@ -7956,55 +7993,7 @@ python_convertert::iterable_view(const exprt &v, const std::string &func_name)
   if(
     is_python_set_type(v.type()) && list_readers.count(func_name) != 0 &&
     func_name != "reversed")
-  {
-    const typet lt = python_list_type(python_int_type());
-    const auto &data_t =
-      to_array_type(to_struct_type(lt).components()[1].type());
-    static unsigned bsl_ctr = 0;
-    const std::string tn = "__set_elements_" + std::to_string(bsl_ctr++);
-    const irep_idt tid{qualify_name(tn)};
-    symbolt ts{tid, lt, "python"};
-    ts.base_name = tn;
-    ts.is_lvalue = true;
-    ts.is_state_var = true;
-    ts.is_static_lifetime = current_function.empty();
-    symbol_table.add(ts);
-    const symbol_exprt l = symbol_table.lookup_ref(tid).symbol_expr();
-    const signedbv_typet i64{64};
-    const member_exprt len{l, "length", i64};
-    const member_exprt data{l, "data", data_t};
-    const exprt s = evaluate_once(v);
-    const member_exprt bm{s, "bitmap", unsignedbv_typet{64}};
-    const member_exprt off{s, "offset", i64};
-    pending_checks.push_back(code_frontend_assignt{len, from_integer(0, i64)});
-    for(int k = 0; k < 64; ++k)
-    {
-      const exprt bit = notequal_exprt{
-        bitand_exprt{
-          lshr_exprt{bm, from_integer(k, unsignedbv_typet{64})},
-          from_integer(1, unsignedbv_typet{64})},
-        from_integer(0, unsignedbv_typet{64})};
-      code_blockt add;
-      // (more elements than the list holds: the model bound)
-      source_locationt aloc = current_statement_location;
-      aloc.set_property_class("python-model-bound");
-      aloc.set_comment("container capacity exceeded (verifier model bound)");
-      const exprt fits = binary_relation_exprt{
-        len, ID_lt, from_integer(PYTHON_MAX_LIST_LENGTH, i64)};
-      code_assertt a{fits};
-      a.add_source_location() = aloc;
-      add.add(std::move(a));
-      add.add(code_assumet{fits});
-      add.add(code_frontend_assignt{
-        index_exprt{data, len},
-        typecast_exprt::conditional_cast(
-          plus_exprt{from_integer(k, i64), off}, python_int_type())});
-      add.add(
-        code_frontend_assignt{len, plus_exprt{len, from_integer(1, i64)}});
-      pending_checks.push_back(code_ifthenelset{bit, std::move(add)});
-    }
-    return exprt{l};
-  }
+    return bitmap_set_elements(v);
   if(is_python_string_type(v.type()) && list_readers.count(func_name) != 0)
   {
     std::optional<std::string> sv = extract_string_value(v);

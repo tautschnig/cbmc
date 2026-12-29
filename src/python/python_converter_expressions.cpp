@@ -2100,14 +2100,19 @@ exprt python_convertert::convert_subscript_of(const jsont &expr, exprt value)
       log_overapprox(
         "string subscript with non-integer index — emitting type-error "
         "property and returning nondet python_string");
-      source_locationt tloc = get_location(expr);
-      tloc.set_property_class("type-error");
-      tloc.set_comment("string indices must be integers");
-      code_assertt te{false_exprt{}};
-      te.add_source_location() = tloc;
-      code_blockt te_block;
-      te_block.add(std::move(te));
-      pending_checks.push_back(std::move(te_block));
+      // (PLR 8.4: a TypeError the program may catch; uncaught, the
+      // property)
+      if(exception_is_caught("TypeError"))
+        emit_conditional_exception(true_exprt{}, "TypeError");
+      else
+      {
+        source_locationt tloc = get_location(expr);
+        tloc.set_property_class("type-error");
+        tloc.set_comment("string indices must be integers");
+        code_assertt te{false_exprt{}};
+        te.add_source_location() = tloc;
+        pending_checks.push_back(std::move(te));
+      }
       return side_effect_expr_nondett{python_string_type(), get_location(expr)};
     }
     // PLR §6.10.1: string subscript out-of-range raises IndexError. Set the

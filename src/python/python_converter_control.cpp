@@ -3086,6 +3086,54 @@ skip_string_unroll:;
     json_member(target, "elts").is_array())
     unpack_tagged_sequence(
       json_member(target, "elts"), elem_val, body_block, loc);
+  else if(
+    is_node_type(target, "Tuple") && is_list &&
+    json_member(target, "elts").is_array() &&
+    !(is_python_tuple_type(elem_val.type()) &&
+      elem_val.type().id() == ID_struct &&
+      to_struct_type(elem_val.type()).components().size() ==
+        as_array(json_member(target, "elts")).size() &&
+      std::all_of(
+        as_array(json_member(target, "elts")).begin(),
+        as_array(json_member(target, "elts")).end(),
+        [&](const jsont &e) { return is_node_type(e, "Name"); })))
+  {
+    // PLR 8.3, 7.2: the target list is assigned the element as an
+    // assignment would (its unpacking rules: ValueError for another
+    // length, TypeError for a value that is not iterable, a str's
+    // characters, ...): the element bound to a name, then `target = name`.
+    // A tuple element of another length, or another value, bound every
+    // name to some value.
+    static unsigned for_elem_ctr = 0;
+    const std::string en = "__for_element_" + std::to_string(for_elem_ctr++);
+    const irep_idt eid{qualify_name(en)};
+    symbolt es{eid, elem_val.type(), "python"};
+    es.base_name = en;
+    es.is_lvalue = true;
+    es.is_state_var = true;
+    es.is_static_lifetime = current_function.empty();
+    symbol_table.add(es);
+    body_block.add(code_frontend_assignt{
+      symbol_table.lookup_ref(eid).symbol_expr(), elem_val});
+    json_objectt name;
+    name["_type"] = json_stringt("Name");
+    name["id"] = json_stringt(en);
+    json_objectt lctx;
+    lctx["_type"] = json_stringt("Load");
+    name["ctx"] = lctx;
+    json_objectt an;
+    an["_type"] = json_stringt("Assign");
+    json_arrayt tgts;
+    tgts.push_back(target);
+    an["targets"] = tgts;
+    an["value"] = name;
+    for(const char *k :
+        {"lineno", "col_offset", "end_lineno", "end_col_offset"})
+      if(!json_member(stmt, k).is_null())
+        an[k] = json_member(stmt, k);
+    synthetic_nodes.push_back(an);
+    body_block.add(convert_statement(synthetic_nodes.back()));
+  }
   else if(is_node_type(target, "Tuple") && is_list)
   {
     const jsont &elts = json_member(target, "elts");

@@ -3048,12 +3048,25 @@ codet python_convertert::convert_assign(const jsont &stmt)
         // only (Any / str / containers never fire).
         if(provably_non_iterable_scalar(rhs))
         {
-          source_locationt tloc = loc;
-          tloc.set_property_class("type-error");
-          tloc.set_comment("cannot unpack non-iterable object");
-          code_assertt te{false_exprt{}};
-          te.add_source_location() = tloc;
-          block.add(std::move(te));
+          // (PLR 8.4: a TypeError the program may catch; uncaught, the
+          // type-error property)
+          for(auto &c : pending_checks)
+            block.add(std::move(c));
+          pending_checks.clear();
+          if(exception_is_caught("TypeError"))
+            emit_conditional_exception(true_exprt{}, "TypeError");
+          else
+          {
+            source_locationt tloc = loc;
+            tloc.set_property_class("type-error");
+            tloc.set_comment("cannot unpack non-iterable object");
+            code_assertt te{false_exprt{}};
+            te.add_source_location() = tloc;
+            pending_checks.push_back(std::move(te));
+          }
+          for(auto &c : pending_checks)
+            block.add(std::move(c));
+          pending_checks.clear();
           return std::move(block);
         }
         std::string rtag;
@@ -3066,12 +3079,25 @@ codet python_convertert::convert_assign(const jsont &stmt)
           !class_mro_defines(rtag.substr(13), "__iter__") &&
           !class_mro_defines(rtag.substr(13), "__getitem__"))
         {
-          source_locationt tloc = loc;
-          tloc.set_property_class("type-error");
-          tloc.set_comment("cannot unpack non-iterable object");
-          code_assertt te{false_exprt{}};
-          te.add_source_location() = tloc;
-          block.add(std::move(te));
+          // (PLR 8.4: a TypeError the program may catch; uncaught, the
+          // type-error property)
+          for(auto &c : pending_checks)
+            block.add(std::move(c));
+          pending_checks.clear();
+          if(exception_is_caught("TypeError"))
+            emit_conditional_exception(true_exprt{}, "TypeError");
+          else
+          {
+            source_locationt tloc = loc;
+            tloc.set_property_class("type-error");
+            tloc.set_comment("cannot unpack non-iterable object");
+            code_assertt te{false_exprt{}};
+            te.add_source_location() = tloc;
+            pending_checks.push_back(std::move(te));
+          }
+          for(auto &c : pending_checks)
+            block.add(std::move(c));
+          pending_checks.clear();
           return std::move(block);
         }
       }
@@ -3097,6 +3123,40 @@ codet python_convertert::convert_assign(const jsont &stmt)
             break;
           }
           ++i;
+        }
+      }
+      // PLR 7.2: a starred target needs an iterable (TypeError for a number
+      // or None) of at least as many items as the other targets
+      if(has_starred && elts.is_array())
+      {
+        const std::size_t others = as_array(elts).size() - 1;
+        if(
+          provably_non_iterable_scalar(rhs) ||
+          is_python_none(rhs, symbol_table))
+          emit_conditional_exception(true_exprt{}, "TypeError");
+        else if(is_python_value_type(rhs.type()))
+        {
+          const exprt v = evaluate_once(rhs);
+          rhs = v;
+          emit_conditional_exception(
+            disjunction(
+              {python_value_is(v, python_type_tagt::INT),
+               python_value_is(v, python_type_tagt::FLOAT),
+               python_value_is(v, python_type_tagt::BOOL),
+               python_value_is(v, python_type_tagt::COMPLEX),
+               python_value_is(v, python_type_tagt::NONE)}),
+            "TypeError");
+          const member_exprt vlen{
+            python_value_list(v), "length", signedbv_typet{64}};
+          emit_conditional_exception(
+            and_exprt{
+              python_value_is_sequence(v),
+              binary_relation_exprt{
+                vlen,
+                ID_lt,
+                from_integer(
+                  static_cast<long long>(others), signedbv_typet{64})}},
+            "ValueError");
         }
       }
       // PLR 7.2: a tuple value is unpacked as the list of its elements.
@@ -3140,6 +3200,22 @@ codet python_convertert::convert_assign(const jsont &stmt)
           member_exprt rhs_len{rhs_snap, "length", signedbv_typet{64}};
           std::size_t n_elts = as_array(elts).size();
           std::size_t n_trailing = n_elts - star_idx - 1;
+          // (fewer items than the other targets: ValueError)
+          {
+            for(auto &c : pending_checks)
+              block.add(std::move(c));
+            pending_checks.clear();
+            emit_conditional_exception(
+              binary_relation_exprt{
+                rhs_len,
+                ID_lt,
+                from_integer(
+                  static_cast<long long>(n_elts - 1), signedbv_typet{64})},
+              "ValueError");
+            for(auto &c : pending_checks)
+              block.add(std::move(c));
+            pending_checks.clear();
+          }
 
           auto emit_simple = [&](const jsont &elt_node, exprt rhs_val)
           {
@@ -3538,6 +3614,26 @@ codet python_convertert::convert_assign(const jsont &stmt)
               log_overapprox(
                 "unpacking a non-constant str: nondet target values");
               val = side_effect_expr_nondett{python_string_type(), loc};
+              // (another number of characters: ValueError)
+              if(ci == 0)
+              {
+                exprt slen = native_or_member_string_length(rhs);
+                if(slen.type() != signedbv_typet{64})
+                  slen = typecast_exprt{slen, signedbv_typet{64}};
+                for(auto &c : pending_checks)
+                  block.add(std::move(c));
+                pending_checks.clear();
+                emit_conditional_exception(
+                  notequal_exprt{
+                    slen,
+                    from_integer(
+                      static_cast<long long>(as_array(elts).size()),
+                      signedbv_typet{64})},
+                  "ValueError");
+                for(auto &c : pending_checks)
+                  block.add(std::move(c));
+                pending_checks.clear();
+              }
               string_constants.erase(eid);
             }
             block.add(code_frontend_assignt{
@@ -3547,6 +3643,11 @@ codet python_convertert::convert_assign(const jsont &stmt)
           continue;
         }
       }
+      // PLR 7.2: a dict unpacks its keys, a set of small ints its elements
+      if(elts.is_array() && is_python_dict_type(rhs.type()))
+        rhs = dict_keys_list(rhs, loc);
+      else if(elts.is_array() && is_python_set_type(rhs.type()))
+        rhs = bitmap_set_elements(rhs);
       if(elts.is_array() && is_python_list_type(rhs.type()))
       {
         const auto &list_st = to_struct_type(rhs.type());
@@ -3590,15 +3691,27 @@ codet python_convertert::convert_assign(const jsont &stmt)
           if(!to_integer(to_constant_expr(rhs.operands()[0]), v))
             const_len = v;
         }
+        // (PLR 7.2: another length raises ValueError; assuming the length
+        // cut the paths where it is another, a false proof of every
+        // `except ValueError`)
         if(
           const_len.has_value() &&
           *const_len != mp_integer{static_cast<long long>(target_count)})
           emit_conditional_exception(true_exprt{}, "ValueError");
         else
-          block.add(code_assumet{equal_exprt{
+        {
+          const exprt other_length = notequal_exprt{
             rhs_len,
             from_integer(
-              static_cast<long long>(target_count), signedbv_typet{64})}});
+              static_cast<long long>(target_count), signedbv_typet{64})};
+          for(auto &c : pending_checks)
+            block.add(std::move(c));
+          pending_checks.clear();
+          emit_conditional_exception(other_length, "ValueError");
+          for(auto &c : pending_checks)
+            block.add(std::move(c));
+          pending_checks.clear();
+        }
         std::size_t i = 0;
         for(const auto &elt : as_array(elts))
         {
@@ -7744,6 +7857,29 @@ void python_convertert::unpack_tagged_sequence(
             python_value_is(rhs, python_type_tagt::FLOAT),
             python_value_is(rhs, python_type_tagt::BOOL)}},
         "TypeError");
+      // a str unpacks its characters: another number raises ValueError
+      {
+        exprt slen = native_or_member_string_length(python_value_str(rhs));
+        if(slen.type() != signedbv_typet{64})
+          slen = typecast_exprt{slen, signedbv_typet{64}};
+        emit_conditional_exception(
+          and_exprt{
+            python_value_is(rhs, python_type_tagt::STR),
+            notequal_exprt{slen, from_integer(n, signedbv_typet{64})}},
+          "ValueError");
+      }
+      // (a tagged dict's keys and a tagged set's elements are not read
+      // here: their unpacking is not encoded)
+      {
+        source_locationt nloc = loc;
+        nloc.set_property_class("python-not-encoded");
+        nloc.set_comment("unpacking a runtime-typed dict or set");
+        code_assertt na{not_exprt{or_exprt{
+          python_value_is(rhs, python_type_tagt::DICT),
+          python_value_is(rhs, python_type_tagt::SET)}}};
+        na.add_source_location() = nloc;
+        pending_checks.push_back(std::move(na));
+      }
       for(std::size_t k = before; k < pending_checks.size(); ++k)
         block.add(std::move(pending_checks[k]));
       pending_checks.erase(

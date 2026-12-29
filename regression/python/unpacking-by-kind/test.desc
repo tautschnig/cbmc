@@ -1,0 +1,17 @@
+CORE
+main.py
+--unwind 4
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 7.2, 8.3: unpacking a value into a target list: another length raises
+ValueError (the lowering assumed the length of a list known at run time
+only, cutting the paths where it differs), a starred target needs as
+many items as the other targets, a value that is not iterable raises
+TypeError (a type-error property before, which no handler could catch), a
+dict unpacks its keys, and a for loop's target list is assigned each
+element as an assignment would. The negation of line 27 was proven at
+43e67a737c5 and before this change (a false proof).

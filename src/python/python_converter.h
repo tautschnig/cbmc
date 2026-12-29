@@ -1559,6 +1559,10 @@ private:
   /// The list of the elements of the tuple \p v (of their common type, or
   /// tagged); nil for a tuple longer than the list model holds.
   exprt tuple_as_list(const exprt &v);
+  /// The elements of the set of small ints \p v (a python_set) in increasing
+  /// order, CPython's iteration order for them, as a list (the model bound
+  /// beyond the list's capacity).
+  exprt bitmap_set_elements(const exprt &v);
   /// PLR 3.2: whether the set of small ints \p bitmap_set (a python_set)
   /// and the set held in the list \p list_set have the same elements.
   exprt
@@ -3746,6 +3750,12 @@ private:
     UNKNOWN
   };
   builtin_kindt builtin_operand_kind(const exprt &e) const;
+  /// PLR 3.3.1, 4.1: the truth of an instance of class \p cls (\p self its
+  /// address) when \p guard holds: its __bool__ along the MRO, which must
+  /// return a bool (TypeError), else its __len__, an int >= 0 (TypeError,
+  /// ValueError), else true. The call is a statement guarded by \p guard.
+  exprt
+  instance_truth(const exprt &self, const std::string &cls, const exprt &guard);
   /// PLR 6.10.1, 6.10.2: the condition under which the comparison \p op
   /// (an ast comparison operator name) of \p left and \p right raises
   /// TypeError by the built-in types' rules: an ordering of types that do

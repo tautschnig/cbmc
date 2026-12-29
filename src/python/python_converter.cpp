@@ -5628,6 +5628,114 @@ exprt python_convertert::string_equal(const exprt &a_in, const exprt &b_in)
   return r;
 }
 
+exprt python_convertert::instance_truth(
+  const exprt &self,
+  const std::string &cls,
+  const exprt &guard)
+{
+  std::vector<std::string> mro{cls};
+  {
+    const auto mi = class_mro.find(cls);
+    if(mi != class_mro.end() && !mi->second.empty())
+      mro = mi->second;
+  }
+  const symbolt *ms = nullptr;
+  bool is_bool = false;
+  for(const char *m : {"__bool__", "__len__"})
+  {
+    for(const auto &c : mro)
+    {
+      const symbolt *s =
+        symbol_table.lookup(irep_idt{"python::" + c + "::" + m});
+      if(s != nullptr && s->type.id() == ID_code)
+      {
+        ms = s;
+        break;
+      }
+    }
+    if(ms != nullptr)
+    {
+      is_bool = std::string{m} == "__bool__";
+      break;
+    }
+  }
+  if(ms == nullptr)
+    return true_exprt{};
+  const code_typet &mt = to_code_type(ms->type);
+  if(mt.parameters().empty())
+    return side_effect_expr_nondett{bool_typet{}, source_locationt{}};
+  static unsigned truth_ctr = 0;
+  auto fresh = [&](const std::string &stem, const typet &t)
+  {
+    const std::string nm = stem + std::to_string(truth_ctr++);
+    const irep_idt id{qualify_name(nm)};
+    symbolt ts{id, t, "python"};
+    ts.base_name = nm;
+    ts.is_lvalue = true;
+    ts.is_state_var = true;
+    ts.is_static_lifetime = current_function.empty();
+    symbol_table.add(ts);
+    return symbol_table.lookup_ref(id).symbol_expr();
+  };
+  const typet &rt = mt.return_type();
+  const symbol_exprt truth = fresh("__instance_truth_", bool_typet{});
+  const symbol_exprt ret = fresh("__instance_truth_result_", rt);
+  code_blockt call_block;
+  call_block.add(code_frontend_assignt{
+    ret,
+    side_effect_expr_function_callt{
+      ms->symbol_expr(),
+      {typecast_exprt::conditional_cast(self, mt.parameters().front().type())},
+      rt,
+      current_statement_location}});
+  exprt value = false_exprt{}, type_error = false_exprt{},
+        value_error = false_exprt{};
+  const bool int_result = rt.id() == ID_signedbv || rt.id() == ID_integer;
+  if(rt.id() == ID_bool)
+    value = ret;
+  else if(is_python_value_type(rt))
+  {
+    const exprt is_b = python_value_is(ret, python_type_tagt::BOOL);
+    const exprt bv = notequal_exprt{
+      python_value_bool(ret), from_integer(0, python_value_bool(ret).type())};
+    if(is_bool)
+    {
+      type_error = not_exprt{is_b};
+      value = bv;
+    }
+    else
+    {
+      const exprt is_i = python_value_is(ret, python_type_tagt::INT);
+      const exprt iv = python_value_int(ret);
+      type_error = not_exprt{or_exprt{is_i, is_b}};
+      value_error = and_exprt{
+        is_i, binary_relation_exprt{iv, ID_lt, from_integer(0, iv.type())}};
+      value =
+        if_exprt{is_i, notequal_exprt{iv, from_integer(0, iv.type())}, bv};
+    }
+  }
+  else if(!is_bool && int_result)
+  {
+    value_error = binary_relation_exprt{ret, ID_lt, from_integer(0, rt)};
+    value = notequal_exprt{ret, from_integer(0, rt)};
+  }
+  else
+    type_error = true_exprt{};
+  call_block.add(code_frontend_assignt{truth, value});
+  pending_checks.push_back(code_frontend_assignt{truth, false_exprt{}});
+  pending_checks.push_back(code_ifthenelset{guard, std::move(call_block)});
+  // PLR 3.3.1: __bool__ returns a bool, __len__ an int >= 0
+  const exprt te =
+    simplify_expr(and_exprt{guard, type_error}, namespacet{symbol_table});
+  if(!te.is_false())
+    emit_conditional_exception(te, "TypeError");
+  const exprt ve =
+    simplify_expr(and_exprt{guard, value_error}, namespacet{symbol_table});
+  if(!ve.is_false())
+    emit_conditional_exception(ve, "ValueError");
+  return truth;
+}
+
 exprt python_convertert::python_truthiness(const exprt &e)
 {
   const typet &t = e.type();
@@ -5692,7 +5800,46 @@ exprt python_convertert::python_truthiness(const exprt &e)
     // disjunct; UNKNOWN classes contribute a nondet conjunct (sound in
     // both directions); TRUTHY (or unclassified/foreign) instances keep
     // the presence-is-truthy default via the residual arm.
+    // (the methods are not called here: a dispatch over every class could
+    // recurse without bound through infeasible paths, a method applying
+    // the truth test to a tagged field of its own class; the classes'
+    // truthiness classification gives the value, and the static types of
+    // their __bool__ the TypeError of a result that is no bool, PLR 3.3.1)
     exprt class_truthy = pv_class_truthiness(e);
+    for(const auto &[c, tid] : class_tag_ids)
+    {
+      if(class_types.count(c) == 0)
+        continue;
+      std::vector<std::string> mro{c};
+      const auto mi = class_mro.find(c);
+      if(mi != class_mro.end() && !mi->second.empty())
+        mro = mi->second;
+      const symbolt *bm = nullptr;
+      for(const auto &b : mro)
+        if(
+          const symbolt *s =
+            symbol_table.lookup(irep_idt{"python::" + b + "::__bool__"}))
+        {
+          bm = s;
+          break;
+        }
+      // (no __bool__, a __len__ returning a negative constant: ValueError)
+      if(bm == nullptr)
+      {
+        bool negative = false;
+        for(const auto &b : mro)
+          negative = negative || class_len_negative.count(b) != 0;
+        if(negative)
+          emit_conditional_exception(
+            python_value_is_class_of(e, {c}), "ValueError");
+      }
+      if(bm == nullptr || bm->type.id() != ID_code)
+        continue;
+      const typet &rt = to_code_type(bm->type).return_type();
+      if(rt.id() != ID_bool && !is_python_value_type(rt) && rt.id() != ID_empty)
+        emit_conditional_exception(
+          python_value_is_class_of(e, {c}), "TypeError");
+    }
     // COMPLEX-tagged python_value: dereference __class_ptr as a
     // python_complex struct and apply PLR §6.10.1: 0+0j is
     // falsy, anything else is truthy.
@@ -5839,22 +5986,8 @@ exprt python_convertert::python_truthiness(const exprt &e)
         }
         return nullptr;
       };
-      for(const char *m : {"__bool__", "__len__"})
-      {
-        const symbolt *ms = method_of(m);
-        if(ms == nullptr)
-          continue;
-        const code_typet &mt = to_code_type(ms->type);
-        if(mt.parameters().empty())
-          break;
-        const exprt self = typecast_exprt::conditional_cast(
-          address_of_exprt{e}, mt.parameters().front().type());
-        const exprt call = evaluate_once(side_effect_expr_function_callt{
-          ms->symbol_expr(), {self}, mt.return_type(), source_locationt{}});
-        if(call.type().id() == ID_bool)
-          return call;
-        return python_truthiness(call);
-      }
+      if(method_of("__bool__") != nullptr || method_of("__len__") != nullptr)
+        return instance_truth(address_of_exprt{e}, cls, true_exprt{});
     }
     // No dunder available — class instances default to truthy.
     return true_exprt{};

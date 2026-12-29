@@ -1,0 +1,16 @@
+CORE
+main.py
+--unwind 4
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 3.3.1, 4.1: a truth test calls __bool__, which must return a bool
+(TypeError), else __len__, an int >= 0 (ValueError), along the MRO
+(instance_truth). bool() called __bool__ with a result typed bool
+whatever the method returned (a crash for a tagged result); a
+comprehension filter's truth checks were dropped; a tagged instance's
+truth never raised. The negation of line 38 was proven at 43e67a737c5 and
+before this change (a false proof).
