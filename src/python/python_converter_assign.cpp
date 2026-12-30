@@ -5554,12 +5554,17 @@ codet python_convertert::convert_assign(const jsont &stmt)
     // A dict holding a set of objects with __eq__ (see may_hold_set).
     if(is_python_dict_type(typed_rhs.type()) && may_hold_set(typed_rhs))
       set_semantic_symbols.insert(sym.name);
-    track_container_kind(sym.name, typed_rhs);
+    // (the kind of the value bound, before its cast to the name's storage:
+    // a set display cast to an escaped name's list lost its set kind)
+    track_container_kind(
+      sym.name, known_container_kind(typed_rhs).empty() ? rhs : typed_rhs);
     if(is_python_list_type(typed_rhs.type()))
     {
       // A list holding a set (set_semantic_symbols); its order is any order,
       // so its value is not folded.
-      if(may_be_list_backed_set(typed_rhs))
+      if(
+        may_be_list_backed_set(typed_rhs) ||
+        (is_python_list_type(rhs.type()) && may_be_list_backed_set(rhs)))
         set_semantic_symbols.insert(sym.name);
       if(typed_rhs.id() == ID_struct && !may_be_list_backed_set(typed_rhs))
         list_literals[sym.name] = typed_rhs;

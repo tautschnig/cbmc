@@ -1,0 +1,15 @@
+CORE
+main.py
+
+^EXIT=10$
+^SIGNAL=0$
+^\[python-not-encoded\.\d+\] file main.py line 2 a set of other elements than small ints held as a value of any type: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+PLR 3.2: a set of strs is held as a list, and a boxed value of the set
+kind is a bitmap set: the set was boxed as a list, so
+`isinstance(t[0], set)` was False (a false proof at 43e67a737c5; the
+set's own kind was lost too once it was stored in a list). Boxing such a
+set is reported as not encoded.

@@ -4425,9 +4425,21 @@ exprt python_convertert::rebuild_list_as_pv(const exprt &list_expr)
   if(wrapped_elems.size() > PYTHON_MAX_LIST_LENGTH)
     wrapped_elems.resize(PYTHON_MAX_LIST_LENGTH);
 
-  return struct_exprt{
+  exprt out = struct_exprt{
     {src_len, build_list_data(std::move(wrapped_elems), pv_data_type)},
     pv_list_type};
+  // (the same object: its kind marks too; a set display rebuilt for an
+  // escaped name was a list)
+  for(const char *mark :
+      {"#python_set_semantic", "#python_frozenset", "#python_list_display"})
+    if(list_expr.get_bool(mark))
+      out.set(mark, true);
+  const std::string kind = known_container_kind(list_expr);
+  if(may_be_list_backed_set(list_expr) || kind == "set")
+    out.set("#python_set_semantic", true);
+  if(kind == "frozenset")
+    out.set("#python_frozenset", true);
+  return out;
 }
 
 /// PLR §4.1 (Truth Value Testing): return a bool-typed expression
@@ -6106,6 +6118,79 @@ exprt python_convertert::wrap_value(const exprt &e)
   // PLR 3.2: a tuple, boxed in one layout (box_tuple).
   if(is_python_tuple_type(e.type()))
     return box_tuple(e);
+
+  // PLR 3.2: a set held as a list (its elements were not known small ints)
+  // is boxed as a set: SET-tagged values are bitmap sets, so a set of ints
+  // that are in [0, 64) at run time becomes one; another set is not
+  // encoded (boxed as a list, its kind was list: `isinstance(t[0], set)`
+  // and `(s,) == ({1},)` were False)
+  if(is_python_list_type(e.type()) && e.type().id() == ID_struct)
+  {
+    const std::string kind = container_kind_through_pointer(e);
+    if(may_be_list_backed_set(e) || kind == "set" || kind == "frozenset")
+    {
+      const auto &src_st = to_struct_type(e.type());
+      const auto &src_data_type = to_array_type(src_st.components()[1].type());
+      const typet &et = src_data_type.element_type();
+      const signedbv_typet i64{64};
+      const unsignedbv_typet u64{64};
+      const exprt v = evaluate_once(e);
+      const member_exprt len{v, "length", i64};
+      const member_exprt data{v, "data", src_data_type};
+      source_locationt nloc = current_statement_location;
+      nloc.set_property_class("python-not-encoded");
+      const bool tagged = is_python_value_type(et);
+      if(et.id() == ID_signedbv || et.id() == ID_integer || tagged)
+      {
+        exprt bm = from_integer(0, u64);
+        exprt::operandst fits;
+        for(std::size_t i = 0; i < PYTHON_MAX_LIST_LENGTH; i++)
+        {
+          const exprt idx = from_integer(i, i64);
+          const exprt el = index_exprt{data, idx};
+          // (a tagged element: an int's or a bool's value)
+          const exprt x =
+            tagged
+              ? exprt{if_exprt{
+                  python_value_is(el, python_type_tagt::BOOL),
+                  typecast_exprt{python_value_bool(el), i64},
+                  typecast_exprt::conditional_cast(python_value_int(el), i64)}}
+              : typecast_exprt::conditional_cast(el, i64);
+          const exprt present = binary_relation_exprt{idx, ID_lt, len};
+          exprt in_range = and_exprt{
+            binary_relation_exprt{x, ID_ge, from_integer(0, i64)},
+            binary_relation_exprt{x, ID_lt, from_integer(64, i64)}};
+          if(tagged)
+            in_range = and_exprt{
+              or_exprt{
+                python_value_is(el, python_type_tagt::INT),
+                python_value_is(el, python_type_tagt::BOOL)},
+              in_range};
+          fits.push_back(or_exprt{not_exprt{present}, in_range});
+          bm = bitor_exprt{
+            bm,
+            if_exprt{
+              present,
+              shl_exprt{from_integer(1, u64), typecast_exprt{x, u64}},
+              from_integer(0, u64)}};
+        }
+        nloc.set_comment(
+          "a set of other elements than small ints held as a value of any "
+          "type");
+        code_assertt na{conjunction(fits)};
+        na.add_source_location() = nloc;
+        pending_checks.push_back(std::move(na));
+        exprt set_v =
+          struct_exprt{{bm, from_integer(0, i64)}, python_set_type()};
+        return wrap_value(set_v);
+      }
+      nloc.set_comment(
+        "a set of other elements than small ints held as a value of any type");
+      code_assertt na{false_exprt{}};
+      na.add_source_location() = nloc;
+      pending_checks.push_back(std::move(na));
+    }
+  }
 
   // List: convert to list[python_value_type] and store pointer
   if(is_python_list_type(e.type()))
@@ -10753,10 +10838,12 @@ exprt python_convertert::convert_expression_impl(const jsont &expr)
           for(unsigned long long b : bits)
             bitmap_ull |= 1ULL << b;
           const mp_integer bitmap{bitmap_ull};
-          const std::size_t popcount = bits.size();
+          // (bit i is the element offset + i: the offset is 0, as every
+          // set operation takes it; the element count was stored there,
+          // so `{x for x in [1, 1]}` held 2)
           result = struct_exprt{
             {from_integer(bitmap, unsignedbv_typet{64}),
-             from_integer(popcount, signedbv_typet{64})},
+             from_integer(0, signedbv_typet{64})},
             python_set_type()};
         }
         else if(!entries->empty())

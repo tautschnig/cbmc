@@ -1532,8 +1532,22 @@ std::optional<exprt> python_convertert::try_builtin_call_impl(
                 if_exprt{
                   python_value_is(arg, python_type_tagt::CLASS),
                   class_len,
-                  side_effect_expr_nondett{
-                    python_int_type(), source_locationt{}}}}}};
+                  if_exprt{
+                    python_value_is(arg, python_type_tagt::SET),
+                    // (a SET-tagged value is a bitmap set: its elements'
+                    // count)
+                    typecast_exprt::conditional_cast(
+                      popcount_exprt{
+                        member_exprt{
+                          dereference_exprt{typecast_exprt{
+                            python_value_class_ptr(arg),
+                            pointer_typet{python_set_type(), 64}}},
+                          "bitmap",
+                          unsignedbv_typet{64}},
+                        unsignedbv_typet{64}},
+                      list_len.type()),
+                    side_effect_expr_nondett{
+                      python_int_type(), source_locationt{}}}}}}};
           // Representation invariant, reasserted at the boxed READ
           // boundary: len() is NEVER negative (PLR 6.10 -- CPython
           // even raises for a negative __len__), and every

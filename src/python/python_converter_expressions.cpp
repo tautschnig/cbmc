@@ -3360,6 +3360,22 @@ exprt python_convertert::convert_list(const jsont &expr)
         {
           if(is_python_list_type(esym->type))
           {
+            // (a set held as a list has no boxed form by reference: see
+            // wrap_value)
+            const std::string kind = known_container_kind(esym->symbol_expr());
+            if(
+              may_be_list_backed_set(esym->symbol_expr()) || kind == "set" ||
+              kind == "frozenset")
+            {
+              source_locationt nloc = current_statement_location;
+              nloc.set_property_class("python-not-encoded");
+              nloc.set_comment(
+                "a set of other elements than small ints held as a value of "
+                "any type");
+              code_assertt na{false_exprt{}};
+              na.add_source_location() = nloc;
+              pending_checks.push_back(std::move(na));
+            }
             elements.push_back(make_python_value(
               python_type_tagt::LIST, address_of_exprt{esym->symbol_expr()}));
             continue;

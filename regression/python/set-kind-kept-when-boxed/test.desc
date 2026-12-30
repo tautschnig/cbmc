@@ -1,0 +1,17 @@
+CORE
+main.py
+--unwind 8
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 3.2, sets. A set comprehension of small ints stored its element count
+in the bitmap's offset (bit i is the element offset + i), so
+`{x for x in [1, 1]} != {1}` was proven. A set held as a list was boxed
+with the list tag: `isinstance(t[0], set)` and `t == ({0, 1, 2}, 1)` were
+False. It is boxed as a bitmap set when its elements are ints in [0, 64)
+at run time; len() of a boxed set counts its bits. False proofs at
+43e67a737c5: lines 2 and 5 (the tuple comparison, now some value: two
+boxed sets compare by identity or some value, plan 16.1).
