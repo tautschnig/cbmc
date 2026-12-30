@@ -598,6 +598,89 @@ exprt python_convertert::builtin_comparison_type_error(
   return simplify_expr(disjunction(conds), namespacet{symbol_table});
 }
 
+exprt python_convertert::scalar_identity(
+  const exprt &l,
+  const exprt &r,
+  const source_locationt &loc)
+{
+  enum class kindt
+  {
+    BOOL,
+    INT,
+    FLOAT,
+    STR,
+    OTHER
+  };
+  auto kind = [&](const typet &t)
+  {
+    if(t.id() == ID_bool || t.id() == ID_c_bool)
+      return kindt::BOOL;
+    if(t.id() == ID_signedbv || t.id() == ID_integer)
+      return kindt::INT;
+    if(t.id() == ID_floatbv)
+      return kindt::FLOAT;
+    if(is_python_string_type(t))
+      return kindt::STR;
+    return kindt::OTHER;
+  };
+  const kindt kl = kind(l.type());
+  const kindt kr = kind(r.type());
+  if(kl == kindt::OTHER || kr == kindt::OTHER)
+    return nil_exprt{};
+  if(is_python_none_constant(l) || is_python_none_constant(r))
+    return nil_exprt{};
+  // PLR 3.1: an object's type is that of the object, so objects of two
+  // types are two objects (`1 is True` is False)
+  if(kl != kr)
+    return false_exprt{};
+  // (the bools are two objects, False and True)
+  if(kl == kindt::BOOL)
+    return equal_exprt{
+      typecast_exprt::conditional_cast(l, bool_typet{}),
+      typecast_exprt::conditional_cast(r, bool_typet{})};
+  // the same expression: the same object
+  if(l == r && !has_subexpr(l, ID_side_effect))
+    return true_exprt{};
+  // PLR 3.1: for an immutable type, a computed value may be any existing
+  // object of the same type and value: two equal ints, floats (the same
+  // bits) or strs may or may not be one object. CPython keeps one object
+  // for each int in [-5, 256]; object() sentinels are identity tokens of
+  // the int type (python_object_identity_base).
+  log.warning() << "`is` on equal int/float/str values is implementation-"
+                   "defined (PLR 3.1): some value, except small ints and "
+                   "object() sentinels"
+                << messaget::eom;
+  exprt same_value;
+  exprt one_object = false_exprt{};
+  // (a str's buffer is no identity: equal constants share one, as
+  // 'ab'.upper().lower() and 'ab' do, which CPython makes two objects)
+  if(kl == kindt::STR)
+    same_value = string_equal(l, r);
+  else if(kl == kindt::INT)
+  {
+    const exprt li = typecast_exprt::conditional_cast(l, integer_typet{});
+    same_value =
+      equal_exprt{li, typecast_exprt::conditional_cast(r, integer_typet{})};
+    const integer_typet Z;
+    const mp_integer base = python_object_identity_base();
+    one_object = or_exprt{
+      and_exprt{
+        binary_relation_exprt{li, ID_ge, from_integer(-5, Z)},
+        binary_relation_exprt{li, ID_le, from_integer(256, Z)}},
+      and_exprt{
+        binary_relation_exprt{li, ID_ge, from_integer(base, Z)},
+        binary_relation_exprt{
+          li, ID_lt, from_integer(base + (mp_integer{1} << 32), Z)}}};
+  }
+  else if(l.type() == r.type())
+    same_value = equal_exprt{l, r};
+  else
+    return nil_exprt{};
+  return and_exprt{
+    std::move(same_value),
+    or_exprt{one_object, side_effect_expr_nondett{bool_typet{}, loc}}};
+}
+
 exprt python_convertert::convert_compare(const jsont &expr)
 {
   const jsont &ops = json_member(expr, "ops");
@@ -4654,6 +4737,14 @@ exprt python_convertert::convert_compare(const jsont &expr)
           goto done_cmp;
         }
       }
+      {
+        exprt sid = scalar_identity(current_left, right, get_location(expr));
+        if(sid.is_not_nil())
+        {
+          cmp = std::move(sid);
+          goto done_cmp;
+        }
+      }
       if(current_left.type() != right.type())
         right = safe_typecast(right, current_left.type());
       // PLR §6.10.3: identity on non-None scalars is implementation-
@@ -4789,6 +4880,14 @@ exprt python_convertert::convert_compare(const jsont &expr)
         cmp = not_exprt{
           container_identity(current_left, right, get_location(expr))};
         goto done_cmp;
+      }
+      {
+        exprt sid = scalar_identity(current_left, right, get_location(expr));
+        if(sid.is_not_nil())
+        {
+          cmp = not_exprt{std::move(sid)};
+          goto done_cmp;
+        }
       }
       if(current_left.type() != right.type())
         right = safe_typecast(right, current_left.type());

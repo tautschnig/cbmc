@@ -1,0 +1,13 @@
+CORE
+main.py
+
+^EXIT=10$
+^SIGNAL=0$
+^\[assertion\.\d+\] .* line 4 Python assertion: FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+--
+PLR 3.1: two equal ints computed apart may or may not be one object
+(CPython makes two for 1000): `x is y` is some value, so the assertion
+may fail. It was value equality, proven (a false proof at 43e67a737c5).

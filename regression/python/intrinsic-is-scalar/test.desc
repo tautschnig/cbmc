@@ -3,14 +3,13 @@ main.py
 
 ^EXIT=0$
 ^SIGNAL=0$
-^`is` on non-None scalar operands is modeled as value equality; CPython object identity for equal int/float/str values is implementation-defined and not modeled$
+^`is` on equal int/float/str values is implementation-defined \(PLR 3\.1\): some value, except small ints and object\(\) sentinels$
 ^VERIFICATION SUCCESSFUL$
 --
 ^warning: ignoring
 --
-differential2 §3/A (is & small-int interning). Current behaviour: `is`
-on non-None scalars is modeled as value equality and a warning is
-emitted. For a is b with both 256 the value model coincidentally
-agrees with CPython (cached small int), so verification succeeds; the
-warning documents that identity is not modeled. The divergent case is
-intrinsic-is-scalar-knownbug.
+differential2 §3/A (is & small-int interning). PLR 3.1: two equal ints
+may or may not be one object; CPython keeps one object for each int in
+[-5, 256], so `a is b` with both 256 holds, and a warning documents that
+other equal values give some value. The case of two distinct large ints
+is intrinsic-is-scalar-knownbug.

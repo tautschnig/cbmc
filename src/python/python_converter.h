@@ -4156,6 +4156,13 @@ private:
   /// constant), ints, bools, None and float constants; nil otherwise.
   exprt
   format_conversion(const exprt &v, int conv, const source_locationt &loc);
+  /// PLR 6.10.3 and 3.1: `l is r` of bools, ints, floats and strs. Objects
+  /// of two types are two objects; the bools are two objects; two equal
+  /// values of an immutable type may or may not be one object (some
+  /// value); the same expression is the same object. Nil for other
+  /// operands.
+  exprt
+  scalar_identity(const exprt &l, const exprt &r, const source_locationt &loc);
   /// Library reference (str.format, Format String Syntax): `tmpl.format(...)`
   /// of the constant template \p tmpl, the call \p call. The arguments are
   /// evaluated once each, in order; the template is lowered as the f-string
