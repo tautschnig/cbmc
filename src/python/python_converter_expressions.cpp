@@ -4556,6 +4556,61 @@ void python_convertert::resolve_class_storage_reads()
   }
 }
 
+void python_convertert::fail_closed_function_value_stores()
+{
+  namespacet ns{symbol_table};
+  std::function<bool(const typet &, unsigned)> holds_code =
+    [&](const typet &t, unsigned depth) -> bool
+  {
+    if(depth > 4)
+      return false;
+    if(t.id() == ID_code)
+      return true;
+    if(t.id() == ID_array)
+      return holds_code(to_array_type(t).element_type(), depth + 1);
+    if(t.id() == ID_struct)
+    {
+      for(const auto &c : to_struct_type(t).components())
+        if(holds_code(c.type(), depth + 1))
+          return true;
+    }
+    return false;
+  };
+  std::function<void(codet &)> walk = [&](codet &c)
+  {
+    // (an assignment to a symbol of code type: symbolic execution cannot
+    // perform it; arrays of functions are dispatched elsewhere)
+    if(
+      c.get_statement() == ID_assign && c.operands().size() == 2 &&
+      c.op0().type().id() == ID_code && holds_code(c.op0().type(), 0))
+    {
+      source_locationt nloc = c.source_location();
+      nloc.set_property_class("python-not-encoded");
+      nloc.set_comment(
+        "a function value stored in a variable (not represented)");
+      code_assertt na{false_exprt{}};
+      na.add_source_location() = nloc;
+      c = std::move(na);
+      return;
+    }
+    for(auto &op : c.operands())
+      if(op.id() == ID_code)
+        walk(to_code(op));
+  };
+  std::vector<irep_idt> bodies;
+  for(const auto &sp : symbol_table.symbols)
+    if(
+      sp.second.mode == "python" && sp.second.type.id() == ID_code &&
+      sp.second.value.id() == ID_code)
+      bodies.push_back(sp.first);
+  for(const auto &id : bodies)
+  {
+    codet body = to_code(symbol_table.lookup_ref(id).value);
+    walk(body);
+    symbol_table.get_writeable_ref(id).value = std::move(body);
+  }
+}
+
 exprt python_convertert::convert_attribute(const jsont &expr)
 {
   // PLR 7.8, 3.3: the attributes of a caught exception the model does not

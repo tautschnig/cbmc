@@ -1,0 +1,16 @@
+CORE
+main.py
+--unwind 6
+^EXIT=10$
+^SIGNAL=0$
+^\[python-not-encoded\.\d+\] file main.py line 2 a function value stored in a variable \(not represented\): FAILURE$
+^VERIFICATION FAILED$
+--
+^warning: ignoring
+assignment to 'symbol' not handled
+--
+A loop variable over a list of lambdas holds a function value, which the
+model does not represent (fat-closure plan). The assignment to the
+code-typed variable stopped symbolic execution with "assignment to
+'symbol' not handled" and no verdict, also at 43e67a737c5. Such an
+assignment is reported as not encoded (fail_closed_function_value_stores).

@@ -5329,6 +5329,11 @@ public:
   /// once every class is known (a method of a class is converted before its
   /// subclasses are defined) in every converted body.
   void resolve_class_storage_reads();
+  /// Replace every assignment to a symbol of code type (a function value
+  /// stored in a variable, such as a loop variable over a list of lambdas)
+  /// by a not-encoded property: symbolic execution stopped there with no
+  /// verdict.
+  void fail_closed_function_value_stores();
   std::optional<symbol_exprt> mro_owner_class_object(
     const std::string &class_name,
     const std::string &attr) const;

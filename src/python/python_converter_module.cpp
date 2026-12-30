@@ -4536,6 +4536,7 @@ bool python_convertert::convert()
 
   finalise_slot_types();
   resolve_class_storage_reads();
+  fail_closed_function_value_stores();
   dispatch_overridden_methods();
   declare_function_locals();
 
