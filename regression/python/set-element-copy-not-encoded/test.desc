@@ -3,7 +3,7 @@ main.py
 
 ^EXIT=10$
 ^SIGNAL=0$
-^\[python-not-encoded\.\d+\] file main.py line 4 a change in place of a list, dict or set that another field, element or return may refer to \(held by value there\): FAILURE$
+^\[python-not-encoded\.\d+\] file main.py line 4 a change in place of a list, dict or set that another field, element, return or dict view may refer to \(held by value there\): FAILURE$
 ^VERIFICATION FAILED$
 --
 ^warning: ignoring

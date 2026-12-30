@@ -105,6 +105,89 @@ void python_convertert::infer_container_element_classes(const jsont &body)
   // assignment); an "elem:" slot is an element of the container slot after
   // the prefix. (name, container slot): the name bound to an element.
   std::vector<std::pair<std::string, const jsont *>> change_sites;
+  // Library reference (dict views): `d.keys()`, `d.values()` and
+  // `d.items()` are dynamic views of d, which the model copies where the
+  // view is made. A view used up within its expression (iterated, a
+  // membership test's operand, an argument of a built-in that builds a new
+  // object, a method's receiver) sees d as it is; the others (bound,
+  // stored, returned, passed on, wrapped in an iterator) are kept_views,
+  // and view_sources holds their dicts' slots: changes of those are
+  // reported (the floor below).
+  std::set<const jsont *> kept_views;
+  std::vector<std::string> view_sources;
+  {
+    static const std::set<std::string> consuming = {
+      "len",
+      "list",
+      "sorted",
+      "set",
+      "frozenset",
+      "tuple",
+      "sum",
+      "min",
+      "max",
+      "any",
+      "all",
+      "dict",
+      "str",
+      "repr",
+      "bool"};
+    auto is_view_call = [this](const jsont &x)
+    {
+      if(!is_node_type(x, "Call"))
+        return false;
+      const jsont &f = json_member(x, "func");
+      if(!is_node_type(f, "Attribute"))
+        return false;
+      const std::string a = json_string(json_member(f, "attr"));
+      const jsont &as = json_member(x, "args");
+      const jsont &ks = json_member(x, "keywords");
+      return (a == "keys" || a == "values" || a == "items") &&
+             (!as.is_array() || as_array(as).empty()) &&
+             (!ks.is_array() || as_array(ks).empty());
+    };
+    std::function<void(const jsont &, const jsont *, const std::string &)>
+      walk = [&](const jsont &x, const jsont *parent, const std::string &key)
+    {
+      if(x.is_array())
+      {
+        for(const auto &e : as_array(x))
+          walk(e, parent, key);
+        return;
+      }
+      if(!x.is_object())
+        return;
+      if(is_view_call(x))
+      {
+        bool used_up = false;
+        if(parent != nullptr)
+        {
+          const std::string pt = json_string(json_member(*parent, "_type"));
+          if(
+            (pt == "For" || pt == "AsyncFor" || pt == "comprehension") &&
+            key == "iter")
+            used_up = true;
+          else if(
+            pt == "Compare" || pt == "BinOp" || pt == "UnaryOp" ||
+            pt == "Starred" || pt == "Expr" ||
+            (pt == "Attribute" && key == "value"))
+            used_up = true;
+          else if(
+            pt == "Call" && key == "args" &&
+            is_node_type(json_member(*parent, "func"), "Name") &&
+            consuming.count(json_string(
+              json_member(json_member(*parent, "func"), "id"))) != 0)
+            used_up = true;
+        }
+        if(!used_up)
+          kept_views.insert(&x);
+      }
+      for(const auto &[k, v] : to_json_object(x))
+        if(v.is_object() || v.is_array())
+          walk(v, &x, k);
+    };
+    walk(body, nullptr, "");
+  }
   std::vector<std::pair<std::string, std::string>> element_reads;
   // (name, element slot): `for name in [a, b]` binds the name to a and b
   std::vector<std::pair<std::string, std::string>> display_bindings;
@@ -1724,6 +1807,13 @@ void python_convertert::infer_container_element_classes(const jsont &body)
           "intersection_update",
           "difference_update",
           "symmetric_difference_update"};
+        if(kept_views.count(&n) != 0)
+        {
+          const std::string s =
+            slot(json_member(json_member(n, "func"), "value"));
+          if(!s.empty())
+            view_sources.push_back(s);
+        }
         if(
           is_node_type(n, "Call") &&
           is_node_type(json_member(n, "func"), "Attribute") &&
@@ -2653,19 +2743,26 @@ void python_convertert::infer_container_element_classes(const jsont &body)
     }
     return any;
   };
+  // the dicts a kept view refers to: each change of one, or of one of its
+  // elements, may be seen through the view
+  std::set<std::string> viewed_roots;
+  for(const auto &v : view_sources)
+    viewed_roots.insert(uf.find(v));
   for(const auto &[s, node] : change_sites)
   {
     bool fire = false;
     if(s.rfind("elem:", 0) == 0)
     {
       const std::string c = uf.find(s.substr(5));
+      fire = viewed_roots.count(c) != 0;
       for(const auto &[h, e] : holders)
         fire = fire || (uf.find(h) == c && floor_roots.count(uf.find(e)) != 0);
     }
     else
-      fire = floor_roots.count(uf.find(s)) != 0 &&
-             !(element_only_roots.count(uf.find(s)) != 0 &&
-               changed_before_stored(uf.find(s), node));
+      fire = viewed_roots.count(uf.find(s)) != 0 ||
+             (floor_roots.count(uf.find(s)) != 0 &&
+              !(element_only_roots.count(uf.find(s)) != 0 &&
+                changed_before_stored(uf.find(s), node)));
     if(fire)
       shared_by_value_changes.insert(node);
   }

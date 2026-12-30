@@ -31,8 +31,8 @@ void python_convertert::check_shared_by_value_change(const jsont &node)
   source_locationt nloc = get_location(node);
   nloc.set_property_class("python-not-encoded");
   nloc.set_comment(
-    "a change in place of a list, dict or set that another field, element "
-    "or return may refer to (held by value there)");
+    "a change in place of a list, dict or set that another field, element, "
+    "return or dict view may refer to (held by value there)");
   code_assertt na{false_exprt{}};
   na.add_source_location() = nloc;
   pending_checks.push_back(std::move(na));
