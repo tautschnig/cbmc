@@ -1,0 +1,6 @@
+assert list(map(str, [1, 2])) == ["1", "2"]
+assert list(map(int, ["1"])) == [1]
+assert sorted(map(abs, [-3, 1])) == [1, 3]
+assert list(map(len, ["ab", "c"])) == [2, 1]
+assert list(filter(None, [0, 1, 2])) == [1, 2]
+assert list(filter(lambda v: v > 1, [0, 1, 2])) == [2]

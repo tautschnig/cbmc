@@ -765,6 +765,102 @@ std::optional<exprt> python_convertert::try_builtin_call_impl(
       }
     }
   }
+  // map(f, xs) and filter(f, xs) of a function without effects (a pure
+  // built-in, a lambda calling none, None for filter) and one iterable:
+  // the list comprehensions `[f(x) for x in xs]` and `[x for x in xs if
+  // f(x)]` (the eager list a consumer gets; laziness is not observable
+  // without effects)
+  if(
+    (func_name == "map" || func_name == "filter") && args.is_array() &&
+    as_array(args).size() == 2 &&
+    (!json_member(expr, "keywords").is_array() ||
+     as_array(json_member(expr, "keywords")).empty()))
+  {
+    static const std::set<std::string> pure_callables = {
+      "str",  "int",    "float", "bool",      "abs", "len",   "repr",
+      "ord",  "chr",    "hex",   "oct",       "bin", "round", "tuple",
+      "list", "sorted", "set",   "frozenset", "sum", "min",   "max"};
+    const jsont &fn = *as_array(args).begin();
+    const jsont &src = *std::next(as_array(args).begin());
+    bool pure = false;
+    bool none_filter = false;
+    if(is_node_type(fn, "Name"))
+    {
+      const std::string n = json_string(json_member(fn, "id"));
+      pure = pure_callables.count(n) != 0 &&
+             symbol_table.lookup(irep_idt{"python::" + n}) == nullptr;
+    }
+    else if(is_node_type(fn, "Lambda"))
+    {
+      const jsont &la = json_member(json_member(fn, "args"), "args");
+      pure = la.is_array() && as_array(la).size() == 1 &&
+             !has_effectful_call(json_member(fn, "body"));
+      for(const char *k : {"posonlyargs", "kwonlyargs", "defaults"})
+      {
+        const jsont &x = json_member(json_member(fn, "args"), k);
+        pure = pure && (!x.is_array() || as_array(x).empty());
+      }
+      pure = pure && json_member(json_member(fn, "args"), "vararg").is_null() &&
+             json_member(json_member(fn, "args"), "kwarg").is_null();
+    }
+    else if(
+      func_name == "filter" && is_node_type(fn, "Constant") &&
+      json_member(fn, "value").is_null())
+      pure = none_filter = true;
+    if(pure && !is_node_type(src, "Starred"))
+    {
+      static unsigned map_var = 0;
+      const std::string var = "__mapped_" + std::to_string(map_var++);
+      auto located = [&](json_objectt n)
+      {
+        for(const char *k :
+            {"lineno", "col_offset", "end_lineno", "end_col_offset"})
+          if(!json_member(expr, k).is_null())
+            n[k] = json_member(expr, k);
+        return n;
+      };
+      auto name = [&](const char *ctx)
+      {
+        json_objectt n;
+        n["_type"] = json_stringt("Name");
+        n["id"] = json_stringt(var);
+        json_objectt c;
+        c["_type"] = json_stringt(ctx);
+        n["ctx"] = c;
+        return located(n);
+      };
+      json_objectt applied;
+      if(!none_filter)
+      {
+        applied["_type"] = json_stringt("Call");
+        applied["func"] = fn;
+        json_arrayt as;
+        as.push_back(name("Load"));
+        applied["args"] = as;
+        applied["keywords"] = json_arrayt{};
+        applied = located(applied);
+      }
+      json_objectt gen;
+      gen["_type"] = json_stringt("comprehension");
+      gen["target"] = name("Store");
+      gen["iter"] = src;
+      json_arrayt ifs;
+      if(func_name == "filter")
+        ifs.push_back(none_filter ? jsont{name("Load")} : jsont{applied});
+      gen["ifs"] = ifs;
+      gen["is_async"] = json_numbert("0");
+      json_objectt comp;
+      comp["_type"] = json_stringt("ListComp");
+      comp["elt"] = func_name == "map" ? jsont{applied} : jsont{name("Load")};
+      json_arrayt gens;
+      gens.push_back(gen);
+      comp["generators"] = gens;
+      synthetic_nodes.push_back(located(comp));
+      exprt out = convert_expression(synthetic_nodes.back());
+      if(out.is_not_nil())
+        return out;
+    }
+  }
   if(func_name == "map")
   {
     if(args.is_array() && as_array(args).size() >= 2)
@@ -829,11 +925,12 @@ std::optional<exprt> python_convertert::try_builtin_call_impl(
         }
         return std::move(tmp);
       }
-      if(is_python_list_type(list_arg.type()))
-        return side_effect_expr_nondett{list_arg.type(), get_location(expr)};
     }
+    // (the results of a callable the model does not apply: values of any
+    // type; a list of the iterable's element type claimed `map(str, [1])`
+    // gave ints)
     return side_effect_expr_nondett{
-      python_list_type(python_int_type()), get_location(expr)};
+      python_list_type(python_value_type()), get_location(expr)};
   }
   // PLib builtins: zip(*iterables)
   else if(func_name == "zip")
