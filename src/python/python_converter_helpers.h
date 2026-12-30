@@ -236,14 +236,37 @@ py_format_exact(const py_format_valuet &v, const std::string &spec)
   {
     if(!py_str_presentation_ok(*s))
       return std::nullopt;
+    // precision and width count code points (UTF-8: the bytes that do not
+    // continue a sequence)
+    body.clear();
+    std::size_t points = 0;
     for(unsigned char c : v.s)
-      if(c >= 0x80)
-        return std::nullopt; // code points, not bytes: ASCII only
-    body = v.s;
-    if(s->precision.has_value() && body.size() > *s->precision)
-      body = body.substr(0, *s->precision);
+    {
+      const bool starts = (c & 0xC0) != 0x80;
+      if(starts && s->precision.has_value() && points == *s->precision)
+        break;
+      if(starts)
+        ++points;
+      body += static_cast<char>(c);
+    }
+    head.clear();
     fill = s->fill;
     align = s->align == 0 ? '<' : s->align;
+    if(s->width <= points)
+      return body;
+    const std::size_t pad = s->width - points;
+    switch(align)
+    {
+    case '<':
+      return body + std::string(pad, fill);
+    case '>':
+      return std::string(pad, fill) + body;
+    case '^':
+      return std::string(pad / 2, fill) + body +
+             std::string(pad - pad / 2, fill);
+    default: // ('=' is not valid for a str)
+      return std::nullopt;
+    }
   }
   const std::size_t len = head.size() + body.size();
   if(s->width <= len)

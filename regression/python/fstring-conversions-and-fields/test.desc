@@ -1,0 +1,17 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+PLR 2.4.3: the conversion of a replacement field applies before its format
+spec, format(repr(v), spec). The conversion, a number in the AST, was read
+as absent, so `!r` and `!a` were dropped. A str's width and precision
+count code points (the formatting of a non-ASCII str composed bytes).
+Every field is evaluated, also after a field the model does not track
+(`f"{[1]}{xs[9]}"` raised no IndexError). repr() and ascii() of strs,
+ints, bools, floats and None give the conversion's str. The cases at
+lines 2, 3, 5, 7, 8 and the IndexError were false proofs at 43e67a737c5.

@@ -1,0 +1,17 @@
+CORE
+main.py
+
+^EXIT=0$
+^SIGNAL=0$
+^VERIFICATION SUCCESSFUL$
+--
+^warning: ignoring
+--
+Library reference, str.format and Format String Syntax: `tmpl.format(...)`
+of a constant template is lowered as the f-string with a field
+`{arg!conv:spec}` per replacement field (convert_str_format). The
+arguments are evaluated once each, in order, also those no field uses; a
+malformed template raises ValueError, a missing argument IndexError or
+KeyError. The old fold ignored the spec of a str argument and the
+conversion: `"{:>5}".format("a") != "    a"`, the `!r:>5`, `[i]` and `.1`
+cases were false proofs at 43e67a737c5 (probed one at a time).

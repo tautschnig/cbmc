@@ -16,6 +16,7 @@
 #include <util/c_types.h>
 #include <util/config.h>
 #include <util/cprover_prefix.h>
+#include <util/expr_util.h>
 #include <util/floatbv_expr.h>
 #include <util/ieee_float.h>
 #include <util/json.h>
@@ -280,6 +281,417 @@ std::optional<exprt> python_convertert::native_affix_or_padding(
     sign,
     concat(concat(first, zeros), substr(s, from_integer(1, int_t), len(s))),
     concat(zeros, s)};
+}
+
+namespace
+{
+/// A piece of a str.format template (library reference, Format String
+/// Syntax): literal text, or a replacement field.
+struct format_piecet
+{
+  bool is_field = false;
+  std::string text;
+  /// The field's argument: by automatic numbering, by position, or by
+  /// keyword.
+  bool automatic = false;
+  bool by_keyword = false;
+  std::size_t position = 0;
+  std::string keyword;
+  /// `.name` (true) and `[key]` (false) accessors, in order.
+  std::vector<std::pair<bool, std::string>> accessors;
+  /// The conversion character, or -1.
+  int conversion = -1;
+  /// The format spec (it may hold nested replacement fields).
+  std::string spec;
+};
+
+/// Splits \p s like CPython's MarkupIterator: `{{` and `}}` are braces, a
+/// field extends to its matching `}`. Returns false for a malformed
+/// template (ValueError); \p out then holds the pieces before the error.
+bool split_format_template(
+  const std::string &s,
+  std::vector<format_piecet> &out)
+{
+  std::string lit;
+  const std::size_t n = s.size();
+  auto end_text = [&]()
+  {
+    if(!lit.empty())
+    {
+      format_piecet p;
+      p.text = lit;
+      out.push_back(p);
+      lit.clear();
+    }
+  };
+  std::size_t i = 0;
+  while(i < n)
+  {
+    const char c = s[i++];
+    if(c != '{' && c != '}')
+    {
+      lit += c;
+      continue;
+    }
+    if(i < n && s[i] == c)
+    {
+      lit += c;
+      ++i;
+      continue;
+    }
+    end_text();
+    // (a single '}', or a '{' at the end)
+    if(c == '}' || i >= n)
+      return false;
+    const std::size_t start = i;
+    int count = 1;
+    while(i < n)
+    {
+      if(s[i] == '{')
+        ++count;
+      else if(s[i] == '}' && --count == 0)
+        break;
+      ++i;
+    }
+    if(i >= n)
+      return false;
+    const std::string f = s.substr(start, i - start);
+    ++i;
+    format_piecet p;
+    p.is_field = true;
+    // the field name ends at '!' or ':' outside brackets
+    std::size_t j = 0;
+    char stop = 0;
+    while(j < f.size())
+    {
+      const char d = f[j++];
+      if(d == '{')
+        return false;
+      if(d == '[')
+      {
+        while(j < f.size() && f[j] != ']')
+          ++j;
+        continue;
+      }
+      if(d == '!' || d == ':')
+      {
+        stop = d;
+        break;
+      }
+    }
+    const std::string name = stop != 0 ? f.substr(0, j - 1) : f;
+    if(stop == '!')
+    {
+      if(j >= f.size())
+        return false;
+      p.conversion = static_cast<unsigned char>(f[j++]);
+      if(j < f.size())
+      {
+        if(f[j++] != ':')
+          return false;
+        p.spec = f.substr(j);
+      }
+    }
+    else if(stop == ':')
+      p.spec = f.substr(j);
+    std::size_t k = 0;
+    while(k < name.size() && name[k] != '.' && name[k] != '[')
+      ++k;
+    const std::string first = name.substr(0, k);
+    if(first.empty())
+      p.automatic = true;
+    else if(first.find_first_not_of("0123456789") == std::string::npos)
+    {
+      if(first.size() > 18)
+        return false;
+      p.position = std::stoull(first);
+    }
+    else
+    {
+      p.by_keyword = true;
+      p.keyword = first;
+    }
+    while(k < name.size())
+    {
+      const char d = name[k++];
+      if(d == '.')
+      {
+        std::size_t e = k;
+        while(e < name.size() && name[e] != '.' && name[e] != '[')
+          ++e;
+        if(e == k)
+          return false;
+        p.accessors.emplace_back(true, name.substr(k, e - k));
+        k = e;
+      }
+      else if(d == '[')
+      {
+        const std::size_t e = name.find(']', k);
+        if(e == std::string::npos || e == k)
+          return false;
+        p.accessors.emplace_back(false, name.substr(k, e - k));
+        k = e + 1;
+        if(k < name.size() && name[k] != '.' && name[k] != '[')
+          return false;
+      }
+      else
+        return false;
+    }
+    out.push_back(p);
+  }
+  end_text();
+  return true;
+}
+} // namespace
+
+exprt python_convertert::convert_str_format(
+  const std::string &tmpl,
+  const jsont &call)
+{
+  const jsont &args = json_member(call, "args");
+  const jsont &kws = json_member(call, "keywords");
+  std::vector<const jsont *> positional;
+  std::vector<std::pair<std::string, const jsont *>> keywords;
+  if(args.is_array())
+    for(const auto &a : as_array(args))
+    {
+      if(is_node_type(a, "Starred"))
+        return nil_exprt{};
+      positional.push_back(&a);
+    }
+  if(kws.is_array())
+    for(const auto &k : as_array(kws))
+    {
+      if(!json_member(k, "arg").is_string())
+        return nil_exprt{};
+      keywords.emplace_back(
+        json_string(json_member(k, "arg")), &json_member(k, "value"));
+    }
+  const source_locationt loc = get_location(call);
+  // PLR 6.3.4: the arguments, once each, in order (those no field uses
+  // too)
+  std::vector<exprt> values;
+  auto evaluate = [&](const jsont *n)
+  {
+    exprt v = convert_expression(*n);
+    if(!v.is_nil() && has_subexpr(v, ID_side_effect))
+      v = evaluate_once(v);
+    values.push_back(v);
+  };
+  for(const jsont *n : positional)
+    evaluate(n);
+  for(const auto &kw : keywords)
+    evaluate(kw.second);
+  for(const auto &v : values)
+    if(v.is_nil())
+      return nil_exprt{};
+
+  auto located = [&](json_objectt n)
+  {
+    for(const char *k :
+        {"lineno", "col_offset", "end_lineno", "end_col_offset"})
+      if(!json_member(call, k).is_null())
+        n[k] = json_member(call, k);
+    return n;
+  };
+  auto constant = [&](const std::string &text)
+  {
+    json_objectt c;
+    c["_type"] = json_stringt("Constant");
+    c["value"] = json_stringt(text);
+    return located(c);
+  };
+  json_objectt load;
+  load["_type"] = json_stringt("Load");
+  // the first error in rendering order (ValueError, IndexError, KeyError)
+  std::string error;
+  enum
+  {
+    INIT,
+    AUTO,
+    MANUAL
+  } numbering = INIT;
+  std::size_t next_auto = 0;
+  // The field's value: a copy of the argument's node (marked by the
+  // argument's number, bound to its value below), under its accessors.
+  auto field_value = [&](const format_piecet &p) -> std::optional<jsont>
+  {
+    std::size_t arg = 0;
+    if(p.by_keyword)
+    {
+      auto it = std::find_if(
+        keywords.begin(),
+        keywords.end(),
+        [&](const auto &kw) { return kw.first == p.keyword; });
+      if(it == keywords.end())
+      {
+        error = "KeyError";
+        return std::nullopt;
+      }
+      arg = positional.size() + std::size_t(it - keywords.begin());
+    }
+    else
+    {
+      if(p.automatic ? numbering == MANUAL : numbering == AUTO)
+      {
+        error = "ValueError";
+        return std::nullopt;
+      }
+      numbering = p.automatic ? AUTO : MANUAL;
+      const std::size_t pos = p.automatic ? next_auto++ : p.position;
+      if(pos >= positional.size())
+      {
+        error = "IndexError";
+        return std::nullopt;
+      }
+      arg = pos;
+    }
+    jsont v = arg < positional.size()
+                ? *positional[arg]
+                : *keywords[arg - positional.size()].second;
+    to_json_object(v)["_format_arg"] = json_numbert(std::to_string(arg));
+    for(const auto &[attribute, name] : p.accessors)
+    {
+      json_objectt w;
+      if(attribute)
+      {
+        w["_type"] = json_stringt("Attribute");
+        w["attr"] = json_stringt(name);
+      }
+      else
+      {
+        w["_type"] = json_stringt("Subscript");
+        if(name.find_first_not_of("0123456789") == std::string::npos)
+        {
+          json_objectt c;
+          c["_type"] = json_stringt("Constant");
+          c["value"] = json_numbert(name);
+          w["slice"] = located(c);
+        }
+        else
+          w["slice"] = constant(name);
+      }
+      w["value"] = v;
+      w["ctx"] = load;
+      v = located(w);
+    }
+    return v;
+  };
+  std::vector<format_piecet> pieces;
+  if(!split_format_template(tmpl, pieces))
+    error = "ValueError";
+  const std::string parse_error = error;
+  error.clear();
+  json_arrayt parts;
+  for(const auto &p : pieces)
+  {
+    if(!p.is_field)
+    {
+      parts.push_back(constant(p.text));
+      continue;
+    }
+    auto v = field_value(p);
+    if(!v.has_value())
+      break;
+    if(
+      p.conversion != -1 && p.conversion != 's' && p.conversion != 'r' &&
+      p.conversion != 'a')
+    {
+      error = "ValueError";
+      break;
+    }
+    json_objectt fv;
+    fv["_type"] = json_stringt("FormattedValue");
+    fv["value"] = *v;
+    fv["conversion"] = json_numbert(std::to_string(p.conversion));
+    if(p.spec.empty())
+      fv["format_spec"] = jsont{};
+    else
+    {
+      // the spec's own fields: one level (a deeper one is ValueError)
+      std::vector<format_piecet> sub;
+      json_arrayt spec_parts;
+      if(!split_format_template(p.spec, sub))
+        error = "ValueError";
+      for(const auto &q : sub)
+      {
+        if(!q.is_field)
+        {
+          spec_parts.push_back(constant(q.text));
+          continue;
+        }
+        if(q.spec.find('{') != std::string::npos)
+          error = "ValueError";
+        auto w = error.empty() ? field_value(q) : std::nullopt;
+        if(!w.has_value())
+          break;
+        json_objectt sv;
+        sv["_type"] = json_stringt("FormattedValue");
+        sv["value"] = *w;
+        sv["conversion"] = json_numbert(std::to_string(q.conversion));
+        if(q.spec.empty())
+          sv["format_spec"] = jsont{};
+        else
+        {
+          json_objectt qs;
+          qs["_type"] = json_stringt("JoinedStr");
+          json_arrayt qv;
+          qv.push_back(constant(q.spec));
+          qs["values"] = qv;
+          sv["format_spec"] = located(qs);
+        }
+        spec_parts.push_back(located(sv));
+      }
+      if(!error.empty())
+        break;
+      json_objectt js;
+      js["_type"] = json_stringt("JoinedStr");
+      js["values"] = spec_parts;
+      fv["format_spec"] = located(js);
+    }
+    parts.push_back(located(fv));
+  }
+  if(error.empty())
+    error = parse_error;
+  json_objectt joined;
+  joined["_type"] = json_stringt("JoinedStr");
+  joined["values"] = parts;
+  synthetic_nodes.push_back(located(joined));
+  const jsont &node = synthetic_nodes.back();
+  // bind the copies of the arguments to the values evaluated above
+  std::vector<const jsont *> bound;
+  std::function<void(const jsont &)> bind = [&](const jsont &n)
+  {
+    if(n.is_array())
+    {
+      for(const auto &e : as_array(n))
+        bind(e);
+      return;
+    }
+    if(!n.is_object())
+      return;
+    const jsont &mark = json_member(n, "_format_arg");
+    if(mark.is_number())
+    {
+      preconverted_values[&n] = values[std::stoul(mark.value)];
+      bound.push_back(&n);
+      return;
+    }
+    for(const auto &[k, w] : to_json_object(n))
+      if(w.is_object() || w.is_array())
+        bind(w);
+  };
+  bind(node);
+  exprt result = convert_expression(node);
+  for(const jsont *n : bound)
+    preconverted_values.erase(n);
+  if(!error.empty())
+  {
+    // the fields before the error were formatted; the call raises
+    emit_conditional_exception(true_exprt{}, error.c_str());
+    return side_effect_expr_nondett{python_string_type(), loc};
+  }
+  return result;
 }
 
 exprt python_convertert::native_string_predicate(
@@ -3162,257 +3574,16 @@ std::optional<exprt> python_convertert::try_string_method(
       }
       return side_effect_expr_nondett{python_string_type(), get_location(expr)};
     }
-    // PLib stdtypes: str.format() — substitute {} placeholders
+    // Library reference (str.format, Format String Syntax): the template's
+    // replacement fields are those of an f-string over the arguments, so
+    // the call is lowered as one (convert_str_format)
     if(method_name == "format")
     {
-      auto fmt_sv = extract_string_value(obj);
-      if(fmt_sv.has_value())
+      if(auto fmt_sv = extract_string_value(obj))
       {
-        std::string fmt = fmt_sv.value();
-        // Simple {} substitution with string args
-        std::string result;
-        std::size_t arg_idx = 0;
-        exprt::operandst arg_exprs;
-        if(args.is_array())
-        {
-          for(const auto &a : as_array(args))
-            arg_exprs.push_back(convert_expression(a));
-        }
-        bool all_const = true;
-        for(std::size_t i = 0; i < fmt.size(); i++)
-        {
-          // PLR §6.1.3: '{{' is an escape for a literal '{',
-          // and '}}' is an escape for a literal '}'.
-          if(fmt[i] == '{' && i + 1 < fmt.size() && fmt[i + 1] == '{')
-          {
-            result += '{';
-            ++i;
-            continue;
-          }
-          if(fmt[i] == '}' && i + 1 < fmt.size() && fmt[i + 1] == '}')
-          {
-            result += '}';
-            ++i;
-            continue;
-          }
-          if(fmt[i] == '{' && i + 1 < fmt.size())
-          {
-            // Find closing }
-            auto close = fmt.find('}', i + 1);
-            if(close == std::string::npos)
-            {
-              result += fmt[i];
-              continue;
-            }
-            std::string spec = fmt.substr(i + 1, close - i - 1);
-            i = close; // skip to }
-
-            // Determine which arg to use
-            std::size_t use_idx = arg_idx;
-            std::string fmt_spec;
-            if(spec.empty())
-            {
-              // {} — use next arg
-              use_idx = arg_idx++;
-            }
-            else if(std::isdigit(spec[0]))
-            {
-              // {0}, {1}, {0:d}, etc.
-              auto colon = spec.find(':');
-              use_idx = std::stoul(spec.substr(
-                0, colon != std::string::npos ? colon : spec.size()));
-              if(colon != std::string::npos)
-                fmt_spec = spec.substr(colon + 1);
-            }
-            else if(spec[0] == ':')
-            {
-              // {:d}, {:.2f}, etc.
-              fmt_spec = spec.substr(1);
-              use_idx = arg_idx++;
-            }
-            else
-            {
-              // PLR §6.1.4: format with a named placeholder
-              // like '{name}'. If no keyword arg with this
-              // name is provided, raise KeyError. We check
-              // the call's 'keywords' field for a matching
-              // arg name; missing → KeyError.
-              std::string key_name = spec;
-              auto colon_pos = key_name.find(':');
-              std::string named_fmt_spec;
-              if(colon_pos != std::string::npos)
-              {
-                named_fmt_spec = key_name.substr(colon_pos + 1);
-                key_name = key_name.substr(0, colon_pos);
-              }
-              bool found_kw = false;
-              std::string kw_value;
-              bool kw_value_const = false;
-              const jsont &kws = json_member(expr, "keywords");
-              if(kws.is_array())
-              {
-                for(const auto &kw : as_array(kws))
-                {
-                  if(json_string(json_member(kw, "arg")) == key_name)
-                  {
-                    found_kw = true;
-                    // Try to extract the kwarg's value as a
-                    // constant string for fold.
-                    exprt v_expr = convert_expression(json_member(kw, "value"));
-                    auto sv = extract_string_value(v_expr);
-                    if(sv.has_value())
-                    {
-                      kw_value = sv.value();
-                      kw_value_const = true;
-                    }
-                    break;
-                  }
-                }
-              }
-              if(!found_kw)
-              {
-                pending_checks.push_back(raise_if(true_exprt{}, "KeyError"));
-                all_const = false;
-                continue;
-              }
-              if(kw_value_const)
-              {
-                result += kw_value;
-              }
-              else
-              {
-                all_const = false;
-              }
-              continue;
-            }
-
-            if(use_idx >= arg_exprs.size())
-            {
-              // PLR §6.1.4: format() raises IndexError
-              // when a positional placeholder index has
-              // no matching argument (e.g. '{1}'.format('a')
-              // or '{} {}'.format('a')).
-              pending_checks.push_back(raise_if(true_exprt{}, "IndexError"));
-              all_const = false;
-              continue;
-            }
-
-            // PLR §6.1.3: validate the format presentation code against the
-            // arg's concrete type ({:d} on a str -> ValueError, {:s} on an int
-            // -> ValueError, ...). The type char is the trailing letter of the
-            // spec; gated on a concrete arg type (symbolic/Any never flagged).
-            if(!fmt_spec.empty())
-            {
-              const char last = fmt_spec.back();
-              const char code = std::isalpha(static_cast<unsigned char>(last))
-                                  ? static_cast<char>(std::tolower(
-                                      static_cast<unsigned char>(last)))
-                                  : char{0};
-              if(code != 0)
-              {
-                const char *exc = format_code_violation(
-                  code,
-                  value_format_category(arg_exprs[use_idx].type()),
-                  false);
-                if(exc != nullptr)
-                  emit_conditional_exception(true_exprt{}, exc);
-              }
-            }
-
-            // Extract value
-            // Detect None argument by AST inspection (not type)
-            // since Python's None becomes a signedbv sentinel
-            // value indistinguishable from an int by type.
-            bool is_none_arg = false;
-            if(args.is_array() && use_idx < as_array(args).size())
-            {
-              auto ait_n = as_array(args).begin();
-              std::advance(ait_n, use_idx);
-              if(is_node_type(*ait_n, "Constant"))
-              {
-                const jsont &v = json_member(*ait_n, "value");
-                if(v.is_null())
-                  is_none_arg = true;
-              }
-            }
-            if(is_none_arg)
-            {
-              result += "None";
-              continue;
-            }
-            auto sv = extract_string_value(arg_exprs[use_idx]);
-            if(sv.has_value())
-            {
-              result += sv.value();
-            }
-            else if(
-              arg_exprs[use_idx].type().id() == ID_bool &&
-              arg_exprs[use_idx].is_constant())
-            {
-              // PLR §6.1.4: format() of a bool yields its
-              // str() spelling ("True" / "False"), not the
-              // numeric value 1 / 0.
-              bool bv = to_constant_expr(arg_exprs[use_idx]).is_true();
-              result += bv ? "True" : "False";
-            }
-            else
-            {
-              auto fv = try_eval_double(arg_exprs[use_idx]);
-              if(fv.has_value())
-              {
-                double d = fv.value();
-                const bool arg_is_float =
-                  arg_exprs[use_idx].type().id() == ID_floatbv;
-                if(fmt_spec == "d" || fmt_spec == "n")
-                {
-                  // explicit integer presentation
-                  result += std::to_string(static_cast<long long>(d));
-                }
-                else if(fmt_spec.empty())
-                {
-                  // default format == str(): a FLOAT arg uses CPython
-                  // repr (py_float_repr) -- the ostream path dropped the
-                  // ".0" ("{}".format(1.0) -> "1") and truncated
-                  // precision ("{}".format(1.23456789) -> "1.23457"),
-                  // WRONG constants (false proofs; ESBMC str_format_*).
-                  if(arg_is_float)
-                    result += py_float_repr(d);
-                  else if(d == std::floor(d) && std::abs(d) < 1e15)
-                    result += std::to_string(static_cast<long long>(d));
-                  else
-                    result += py_float_repr(d);
-                }
-                else if(fmt_spec[0] == '.')
-                {
-                  // .Nf format
-                  int prec = std::stoi(fmt_spec.substr(1));
-                  std::ostringstream oss;
-                  oss << std::fixed << std::setprecision(prec) << d;
-                  result += oss.str();
-                }
-                else
-                  all_const = false;
-              }
-              else
-                all_const = false;
-            }
-          }
-          else
-            result += fmt[i];
-        }
-        if(all_const)
-        {
-          return python_string_literal(result);
-        }
-        // Symbolic int fast path: template is just "{}"
-        // or "{0}" with no format spec, single int arg.
-        if(
-          (fmt == "{}" || fmt == "{0}") && arg_exprs.size() == 1 &&
-          (arg_exprs[0].type().id() == ID_signedbv ||
-           arg_exprs[0].type().id() == ID_integer))
-        {
-          return python_string_of_int(arg_exprs[0], get_location(expr));
-        }
+        exprt out = convert_str_format(*fmt_sv, expr);
+        if(out.is_not_nil())
+          return out;
       }
     }
     return side_effect_expr_nondett{python_string_type(), get_location(expr)};

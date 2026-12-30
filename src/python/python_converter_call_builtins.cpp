@@ -2125,6 +2125,22 @@ std::optional<exprt> python_convertert::try_builtin_call_impl(
     if(args.is_array() && !as_array(args).empty())
     {
       exprt arg = convert_expression(*as_array(args).begin());
+      // a str, int, bool, float constant or None: as the conversion `!r`
+      // gives it
+      if(!arg.is_nil() && arg.type().id() != ID_struct)
+      {
+        exprt out = format_conversion(
+          arg, func_name == "repr" ? 'r' : 'a', get_location(expr));
+        if(out.is_not_nil())
+          return out;
+      }
+      else if(!arg.is_nil() && is_python_string_type(arg.type()))
+      {
+        exprt out = format_conversion(
+          arg, func_name == "repr" ? 'r' : 'a', get_location(expr));
+        if(out.is_not_nil())
+          return out;
+      }
       // PLR §6.10.1: repr(complex) follows the same format as
       // str(complex) — both produce '(real+imagj)' or 'Nj' for
       // pure-imag — so dispatch to the same constant-fold path.

@@ -657,18 +657,27 @@ bool python_convertert::has_effectful_call(const jsont &node) const
 python_convertert::preevaluated_operandst::preevaluated_operandst(
   python_convertert &c,
   const std::vector<const jsont *> &nodes,
-  const std::string &prefix)
+  const std::string &prefix,
+  bool every)
   : converter(c)
 {
   for(const jsont *n : nodes)
   {
     if(
-      n == nullptr || !n->is_object() || !c.has_effectful_call(*n) ||
+      n == nullptr || !n->is_object() ||
+      (!every && !c.has_effectful_call(*n)) ||
       c.preconverted_values.count(n) != 0)
       continue;
     exprt v = c.convert_expression(*n);
     if(v.is_nil())
       continue;
+    if(every && !has_subexpr(v, ID_side_effect) && !c.has_effectful_call(*n))
+    {
+      // (a pure operand: its value is read again as it is)
+      c.preconverted_values[n] = v;
+      bound.push_back(n);
+      continue;
+    }
     static unsigned ctr = 0;
     const std::string nm = prefix + std::to_string(ctr++);
     const irep_idt id{c.qualify_name(nm)};

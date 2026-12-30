@@ -10835,14 +10835,24 @@ exprt python_convertert::convert_expression_impl(const jsont &expr)
   }
   else if(node_type == "JoinedStr")
   {
-    // PLR 2.4.3: the replacement fields, once each, left to right (the
-    // formatting below reads a field in each form it tries)
+    // PLR 2.4.3: the replacement fields, once each, left to right, those of
+    // a field's format spec after its value. Every field is evaluated (its
+    // exceptions), also when the formatting below does not read it.
     std::vector<const jsont *> fields;
     if(json_member(expr, "values").is_array())
       for(const auto &v : as_array(json_member(expr, "values")))
         if(is_node_type(v, "FormattedValue"))
+        {
           fields.push_back(&json_member(v, "value"));
-    const preevaluated_operandst pre{*this, fields, "__fstring_field_"};
+          const jsont &fs = json_member(v, "format_spec");
+          if(
+            is_node_type(fs, "JoinedStr") &&
+            json_member(fs, "values").is_array())
+            for(const auto &w : as_array(json_member(fs, "values")))
+              if(is_node_type(w, "FormattedValue"))
+                fields.push_back(&json_member(w, "value"));
+        }
+    const preevaluated_operandst pre{*this, fields, "__fstring_field_", true};
     // PLR §2.4.3: f-strings — concatenate literal parts with formatted values
     const jsont &values = json_member(expr, "values");
     if(!values.is_array() || as_array(values).empty())
@@ -10955,8 +10965,11 @@ exprt python_convertert::convert_expression_impl(const jsont &expr)
         const jsont &conversion = json_member(v, "conversion");
         const jsont &format_spec = json_member(v, "format_spec");
         bool no_spec = !format_spec.is_object() || format_spec.is_null();
-        bool no_conv = !conversion.is_object() ||
-                       (conversion.is_number() && conversion.value == "-1");
+        // (the conversion is the code point of 's', 'r' or 'a', or -1; it
+        // was read as absent whenever it was a number, so `!r` was dropped)
+        const int conv_code =
+          conversion.is_number() ? std::stoi(conversion.value) : -1;
+        bool no_conv = conv_code == -1;
         // Extract a constant format-spec string if present.
         // f"{x:05}" gives format_spec = JoinedStr([Constant("05")]).
         std::string spec_str;
@@ -10977,6 +10990,47 @@ exprt python_convertert::convert_expression_impl(const jsont &expr)
               }
             }
           }
+        }
+        // PLR 2.4.3: a conversion applies before the format spec,
+        // format(repr(v), spec). The value is tracked when format_conversion
+        // knows the converted str and the spec is absent or constant.
+        if(!no_conv)
+        {
+          exprt fv = convert_expression(json_member(v, "value"));
+          exprt cv = fv.is_nil()
+                       ? static_cast<exprt>(nil_exprt{})
+                       : format_conversion(fv, conv_code, get_location(v));
+          exprt out = nil_exprt{};
+          if(cv.is_not_nil() && no_spec)
+            out = cv;
+          else if(cv.is_not_nil() && spec_constant)
+          {
+            if(!spec_str.empty())
+            {
+              const char last = spec_str.back();
+              const char code = std::isalpha(static_cast<unsigned char>(last))
+                                  ? static_cast<char>(std::tolower(
+                                      static_cast<unsigned char>(last)))
+                                  : char{0};
+              if(code != 0)
+                if(
+                  const char *exc = format_code_violation(
+                    code, value_format_category(cv.type()), false))
+                  emit_conditional_exception(true_exprt{}, exc);
+            }
+            out = format_value_spec(cv, spec_str, get_location(v));
+          }
+          if(out.is_nil())
+          {
+            parts_ok = false;
+            break;
+          }
+          auto lit = extract_string_value(out);
+          parts.push_back(out);
+          part_len.push_back(
+            lit.has_value() ? std::optional<mp_integer>{cp_count(*lit)}
+                            : std::nullopt);
+          continue;
         }
         // PLR §2.4.3: validate the format presentation code against the
         // value's concrete type (a numeric code on a str -> ValueError, etc.).
@@ -11208,6 +11262,12 @@ exprt python_convertert::convert_expression_impl(const jsont &expr)
           break;
         }
         exprt inner = convert_expression(json_member(v, "value"));
+        if(is_python_none_constant(inner))
+        {
+          parts.push_back(python_string_literal("None"));
+          part_len.push_back(mp_integer{4});
+          continue;
+        }
         // Bool: emit literal "True" / "False" for constants;
         // for symbolic bools, emit a length-1-or-larger nondet
         // string (the test only checks len > 0).
@@ -11770,6 +11830,46 @@ bool python_convertert::fold_covers_call_shape(
   return true;
 }
 
+exprt python_convertert::format_conversion(
+  const exprt &v,
+  int conv,
+  const source_locationt &loc)
+{
+  if(conv != 's' && conv != 'r' && conv != 'a')
+    return nil_exprt{};
+  const irep_idt &id = v.type().id();
+  if(is_python_string_type(v.type()))
+  {
+    if(conv == 's')
+      return v;
+    // (an ASCII str's repr and ascii() are the same)
+    if(auto sv = extract_string_value(v))
+      if(auto r = py_str_repr(*sv))
+        return python_string_literal(*r);
+    return nil_exprt{};
+  }
+  // (the repr of a bool, an int, a float and None is its str)
+  if(is_python_none_constant(v))
+    return python_string_literal("None");
+  if(id == ID_bool || id == ID_c_bool)
+  {
+    if(v.is_true())
+      return python_string_literal("True");
+    if(v.is_false())
+      return python_string_literal("False");
+    return if_exprt{
+      typecast_exprt::conditional_cast(v, bool_typet{}),
+      python_string_literal("True"),
+      python_string_literal("False")};
+  }
+  if(id == ID_signedbv || id == ID_integer)
+    return python_string_of_int(v, loc);
+  if(id == ID_floatbv && v.is_constant())
+    if(auto d = try_eval_double(v))
+      return python_string_literal(py_float_repr(*d));
+  return nil_exprt{};
+}
+
 exprt python_convertert::format_value_spec(
   const exprt &v,
   const std::string &spec,
@@ -11973,6 +12073,9 @@ exprt python_convertert::format_value_spec(
   {
     if(!py_str_presentation_ok(*parsed))
       return nil_exprt{};
+    // (no width, no precision: the str itself)
+    if(parsed->width == 0 && !parsed->precision.has_value())
+      return v;
     exprt body = v;
     if(parsed->precision.has_value())
     {
@@ -11987,11 +12090,17 @@ exprt python_convertert::format_value_spec(
                         string_typet{})
                     : string_substr(v, from_integer(0, i64), cut);
     }
-    return aligned(
+    const exprt composed = aligned(
       parsed->align == 0 ? '<' : parsed->align,
       parsed->fill,
       python_string_literal(""),
       body);
+    // The refined strings' lengths count bytes, the width and the
+    // precision code points: composed for an ASCII value only
+    if(!native)
+      return if_exprt{
+        refined_is_ascii(v), composed, bounded_nondet_string(loc)};
+    return composed;
   }
   return nil_exprt{};
 }

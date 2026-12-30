@@ -3549,10 +3549,14 @@ private:
   class preevaluated_operandst
   {
   public:
+    /// With \p every, each operand is converted here (a pure one too,
+    /// registered by its value): a lowering that may not read every
+    /// operand still evaluates each (its exceptions) once, in order.
     preevaluated_operandst(
       python_convertert &c,
       const std::vector<const jsont *> &nodes,
-      const std::string &prefix);
+      const std::string &prefix,
+      bool every = false);
     ~preevaluated_operandst();
     preevaluated_operandst(const preevaluated_operandst &) = delete;
     preevaluated_operandst &operator=(const preevaluated_operandst &) = delete;
@@ -4146,6 +4150,21 @@ private:
     const exprt &v,
     const std::string &spec,
     const source_locationt &loc);
+  /// PLR 2.4.3, library reference (Format String Syntax): the conversion
+  /// \p conv (the code point of 's', 'r' or 'a') of the value \p v, as
+  /// str(), repr() or ascii() give it: exact for strs (repr of an ASCII
+  /// constant), ints, bools, None and float constants; nil otherwise.
+  exprt
+  format_conversion(const exprt &v, int conv, const source_locationt &loc);
+  /// Library reference (str.format, Format String Syntax): `tmpl.format(...)`
+  /// of the constant template \p tmpl, the call \p call. The arguments are
+  /// evaluated once each, in order; the template is lowered as the f-string
+  /// with a replacement field `{arg!conv:spec}` for each of its fields (the
+  /// field's accessors applied to the argument), so the formatting is the
+  /// f-string's. A malformed template raises ValueError, a missing
+  /// argument IndexError or KeyError, after the fields before it. Nil for
+  /// `*args` and `**kwargs`.
+  exprt convert_str_format(const std::string &tmpl, const jsont &call);
   /// Typed-key dunder variants (model-class convention): candidates for
   /// dunder \p base of class \p cls for a key expression \p key, the
   /// variant for the key's static type first (`<base minus trailing __>
