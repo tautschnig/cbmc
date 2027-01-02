@@ -1263,9 +1263,14 @@ jobs:
       - name: Smoke test cbmc
         run: docker run -v ${PWD}/.github/workflows/smoke_test_assets:/mnt/smoke -t cbmc cbmc /mnt/smoke/test.goto
       - name: Smoke test cbmc with CaDiCaL
+        # The assertion in test.c is discharged by the simplifier, so without
+        # --cover location cbmc would not call a SAT solver at all. "Solving
+        # with <solver>" is a progress message, printed from verbosity 9 on.
+        # If CaDiCaL is not compiled in, cbmc warns, uses MiniSat 2 instead
+        # and still exits with 0, hence the grep for the message.
         shell: bash
         run: |
-          docker run --rm -v ${PWD}/.github/workflows/smoke_test_assets:/mnt/smoke cbmc cbmc --verbosity 10 --cover location --sat-solver cadical /mnt/smoke/test.goto 2>&1 | tee "$RUNNER_TEMP/cadical-smoke.log"
+          docker run --rm -v ${PWD}/.github/workflows/smoke_test_assets:/mnt/smoke cbmc cbmc --verbosity 9 --cover location --sat-solver cadical /mnt/smoke/test.goto 2>&1 | tee "$RUNNER_TEMP/cadical-smoke.log"
           grep -q "Solving with CaDiCaL" "$RUNNER_TEMP/cadical-smoke.log"
       - name: Smoke test jbmc
         run: |
