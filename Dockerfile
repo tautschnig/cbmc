@@ -11,6 +11,11 @@ ENV DEBCONF_NONINTERACTIVE_SEEN=true
 # The apt cache mounts (with docker-clean removed so downloaded packages are
 # kept) let the package downloads persist across CI builds via the buildx
 # cache, rather than being re-fetched every time.
+#
+# ca-certificates is needed for CMake's HTTPS download of the CaDiCaL sources
+# (see src/solvers/CMakeLists.txt) once CMake verifies TLS certificates, which
+# it does by default from CMake 3.31 on. maven currently pulls the package in
+# as well, but the CaDiCaL download should not depend on that.
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt,sharing=locked \
     rm -f /etc/apt/apt.conf.d/docker-clean && \
@@ -49,6 +54,12 @@ WORKDIR /tmp/cbmc
 # so an identical-but-reinstalled toolchain still hits.  CCACHE_MAXSIZE bounds
 # the persisted cache, and the surrounding `ccache -z`/`ccache -s` print the
 # hit rate to the build log.
+#
+# sat_impl must match the Ubuntu packages built by
+# .github/workflows/release-packages.yaml, so that the image's cbmc defaults to
+# MiniSat 2 and also offers CaDiCaL (--sat-solver cadical).  The allocator
+# deliberately differs from those packages' jemalloc: the system allocator
+# keeps the image independent of what this build stage installs.
 RUN --mount=type=cache,target=/ccache \
     export CCACHE_DIR=/ccache CCACHE_COMPILERCHECK=content CCACHE_MAXSIZE=500M && \
     cmake -S . -Bbuild -G Ninja -DCMAKE_BUILD_TYPE=Release \
