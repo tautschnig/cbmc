@@ -1263,10 +1263,10 @@ jobs:
       - name: Smoke test cbmc
         run: docker run -v ${PWD}/.github/workflows/smoke_test_assets:/mnt/smoke -t cbmc cbmc /mnt/smoke/test.goto
       - name: Smoke test cbmc with CaDiCaL
+        shell: bash
         run: |
-          OUTPUT=$(docker run --rm -v ${PWD}/.github/workflows/smoke_test_assets:/mnt/smoke cbmc cbmc --verbosity 10 --cover location --sat-solver cadical /mnt/smoke/test.goto 2>&1)
-          printf '%s\n' "$OUTPUT"
-          printf '%s\n' "$OUTPUT" | grep -q "Solving with CaDiCaL"
+          docker run --rm -v ${PWD}/.github/workflows/smoke_test_assets:/mnt/smoke cbmc cbmc --verbosity 10 --cover location --sat-solver cadical /mnt/smoke/test.goto 2>&1 | tee "$RUNNER_TEMP/cadical-smoke.log"
+          grep -q "Solving with CaDiCaL" "$RUNNER_TEMP/cadical-smoke.log"
       - name: Smoke test jbmc
         run: |
           javac .github/workflows/smoke_test_assets/Test.java
